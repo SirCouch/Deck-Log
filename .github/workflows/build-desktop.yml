@@ -1,0 +1,62 @@
+name: Build desktop app
+
+# Builds the Windows installer for Deck Log and attaches it to a release.
+# Run it by hand from the Actions tab, or push a tag such as v0.3.0.
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Test
+        run: |
+          npm test
+          python -m unittest discover -s test -p "test_*.py"
+
+      # Installed apps download parser data for new game versions from replay/defs on the
+      # default branch. Keep this URL in step with where update-replay-parser.yml writes.
+      - name: Point the app at this repository for parser updates
+        shell: bash
+        run: |
+          node -e "const fs=require('fs');const p=require('./package.json');p.decklog={updateBase:'https://raw.githubusercontent.com/${{ github.repository }}/${{ github.event.repository.default_branch }}/replay'};fs.writeFileSync('package.json',JSON.stringify(p,null,2))"
+
+      - name: Install
+        run: npm ci
+
+      - name: Build installer and portable zip
+        run: npx electron-builder --win --publish never
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deck-log-windows
+          path: |
+            dist/*.exe
+            dist/*.zip
+
+      - name: Publish a release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          if [ "$GITHUB_REF_TYPE" != "tag" ]; then tag="desktop-$GITHUB_RUN_NUMBER"; fi
+          gh release create "$tag" dist/*.exe dist/*.zip \
+            --target "$GITHUB_SHA" --title "Deck Log desktop ($tag)" \
+            --notes "Windows installer and portable zip. The build is not code-signed, so Windows SmartScreen asks before the first run: choose More info, then Run anyway."

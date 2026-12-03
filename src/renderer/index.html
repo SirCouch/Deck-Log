@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Deck Log</title>
+<link rel="stylesheet" href="app.css">
+<script src="calc.js" defer></script>
+<script src="app.js" defer></script>
+<script src="replays.js" defer></script>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div class="brand"><span class="brand-name">Deck Log</span><span class="brand-sub">World of Warships stats</span></div>
+    <nav class="seg nav" aria-label="Sections"><button type="button" data-act="view" data-v="stats">Stats</button><button type="button" data-act="view" data-v="replays">Replays</button></nav>
+    <div class="top-actions">
+      <select class="ctl" id="region" aria-label="Server"><option value="na">NA</option><option value="eu">EU</option><option value="asia">Asia</option></select>
+      <button class="btn" type="button" data-act="settings">Settings</button>
+    </div>
+    <div class="search" id="search" role="search">
+      <input id="q" type="search" autocomplete="off" placeholder="Search a player" aria-label="Search a player" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="search">
+      <ul class="suggest" id="suggest" hidden></ul>
+    </div>
+  </header>
+  <input type="file" id="rp-file" multiple accept=".wowsreplay,.json" hidden>
+  <div id="banner"></div>
+  <main id="app"></main>
+  <footer class="foot">
+    <p>Stats come live from the <a href="https://developers.wargaming.net/" target="_blank" rel="noopener">Wargaming public API</a>. Personal Rating uses the formula and expected values published by <a href="https://wows-numbers.com/personal/rating" target="_blank" rel="noopener">WoWS Numbers</a>. Replay files are read with the open-source <a href="https://github.com/Monstrofil/replays_unpack" target="_blank" rel="noopener">replays_unpack</a> parser, run on this device by <a href="https://pyodide.org/" target="_blank" rel="noopener">Pyodide</a>. Deck Log is a personal tool and is not affiliated with any of them. <span id="speed"></span></p>
+  </footer>
+</div>
+
+<dialog id="settings" aria-labelledby="s-title">
+  <div id="s-form">
+    <h2 id="s-title">Settings</h2>
+    <label class="field"><span>Wargaming application ID</span>
+      <input id="s-app" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="32 letters and numbers">
+      <small>Free from <a href="https://developers.wargaming.net/applications/" target="_blank" rel="noopener">developers.wargaming.net</a>: add an application, choose the Mobile type, copy its ID. It is saved on this computer only.</small>
+    </label>
+    <label class="field"><span>Appearance</span>
+      <select id="s-theme"><option value="auto">Match system</option><option value="light">Light</option><option value="dark">Dark</option></select>
+    </label>
+    <div class="dacts">
+      <button class="btn danger" type="button" id="s-clear">Clear saved stats</button>
+      <span><button class="btn quiet" type="button" id="s-close">Cancel</button> <button class="btn primary" type="button" id="s-save">Save settings</button></span>
+    </div>
+  </div>
+</dialog>
+
+</body>
+</html>

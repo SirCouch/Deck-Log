@@ -1,0 +1,45 @@
+name: Update replay parser data
+
+# Replay files change format with every game patch. The open-source parser
+# project (Monstrofil/replays_unpack) publishes the new definitions; this job
+# repackages them into replay/. Installed copies of the desktop app download new
+# replay/defs/*.zip files from this branch, so they can read replays from new
+# game versions without a new installer.
+
+on:
+  schedule:
+    - cron: "41 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-replay-parser
+  cancel-in-progress: true
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch the parser project
+        run: |
+          git clone --depth 1 https://github.com/Monstrofil/replays_unpack.git /tmp/replays_unpack
+          git -C /tmp/replays_unpack log -1 --format='parser at %h, %cd' --date=short
+
+      - name: Rebuild engine and game definitions
+        run: python3 tools/replay/build_bundle.py /tmp/replays_unpack replay
+
+      - name: Commit if changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add replay
+          if git diff --cached --quiet; then
+            echo "No change."
+          else
+            git commit -m "Update replay parser data"
+            git push
+          fi

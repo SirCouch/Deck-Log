@@ -1,0 +1,57 @@
+{
+  "name": "deck-log",
+  "productName": "Deck Log",
+  "version": "0.3.0",
+  "description": "World of Warships stat tracker and replay analyser",
+  "author": "Deck Log",
+  "license": "MIT",
+  "private": true,
+  "main": "src/main/main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/*.test.js test/*.test.mjs",
+    "dist": "electron-builder --win --publish never"
+  },
+  "decklog": {
+    "updateBase": ""
+  },
+  "devDependencies": {
+    "electron": "^45.6.1",
+    "electron-builder": "^26.0.0"
+  },
+  "build": {
+    "appId": "app.decklog.desktop",
+    "productName": "Deck Log",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/main/**",
+      "src/preload/**",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "src/renderer",
+        "to": "renderer"
+      },
+      {
+        "from": "replay",
+        "to": "replay"
+      }
+    ],
+    "win": {
+      "target": [
+        "nsis",
+        "zip"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true
+    },
+    "publish": null
+  }
+}
