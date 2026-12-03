@@ -87,3 +87,91 @@ test('recentModel splits daily snapshots into days and periods', () => {
   assert.deepEqual([...m.acts].map(([d, v]) => [d, v[0]]).sort(), [[C.ymd(-2), 10], [C.ymd(0), 15]].sort());
   assert.deepEqual(m.periods.map(x => [x.label, x.s[0]]), [['Since yesterday', 15], ['Since ' + C.ymdLabel(C.ymd(-3)), 25]]);
 });
+
+test('landBetween sees an island across the line, but not one a ship is touching', () => {
+  // a 100 x 100 map image over a 1000-unit battle area: one pixel is 10 units
+  const w = 100, h = 100, mask = new Uint8Array(w * h);
+  for (let y = 40; y < 60; y++) for (let x = 45; x < 55; x++) mask[y * w + x] = 1;      // an island in the middle
+  const land = { w, h, mask };
+  assert.equal(C.landBetween(land, 1000, [-400, 0], [400, 0]), true, 'straight through the island');
+  assert.equal(C.landBetween(land, 1000, [-400, 300], [400, 300]), false, 'passes north of it');
+  assert.equal(C.landBetween(land, 1000, [-400, 0], [-60, 0]), false, 'stops short of it');
+  assert.equal(C.landBetween(land, 1000, [-60, 0], [-400, 0]), false, 'either direction');
+  assert.equal(C.landBetween(land, 1000, [-20, 0], [-400, 0]), false, 'a ship moored on the shore is not hidden by it');
+  const pin = { w, h, mask: new Uint8Array(w * h) };
+  pin.mask[50 * w + 50] = 1;
+  assert.equal(C.landBetween(pin, 1000, [-400, 0], [400, 0]), false, 'one stray pixel is not an island');
+});
+
+const at = hoursAgo => {                          // a local 'YYYY-MM-DDTHH:MM:SS' like the replay engine writes
+  const d = new Date(Date.now() - hoursAgo * C.HOUR), p = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+};
+const battle = (hoursAgo, o = {}) => Object.assign({
+  date: at(hoursAgo), result: 'win', damage: 60000, survived: true, salvos: 10, shells: 90, hits: 30,
+  range: [[40, 20], [50, 10], [0, 0], [0, 0]], lead: [-20, -10, 0, 10, 20], miss: [50, 60, 70, 80, 90], steady: [40, 40, 40], turn: [100, 100], inside: [5, 5],
+  taken: [6, 2, 2], ap: [[1, 4, 0], [0, 0, 0], [2, 0, 1]], inc: 20, incBroad: 5, near: 100, nearN: 10, cover: 3, coverN: 10, push: 40,
+}, o);
+
+test('trendStats pools battles: rates from totals, typical values from every salvo', () => {
+  const s = C.trendStats([battle(1), battle(2, { result: 'loss', damage: 20000, survived: false, shells: 10, hits: 10, lead: [100, 100, 100, 100, 100], miss: [], cover: 7, coverN: 10, push: null })]);
+  assert.equal(s.n, 2);
+  assert.equal(s.winRate, 50);
+  assert.equal(s.damage, 40000);
+  assert.equal(s.survived, 50);
+  assert.equal(s.hitRate, 40, '40 hits of 100 shells');
+  assert.equal(s.lead, 60, 'median of all ten salvos: (20 + 100) / 2');
+  assert.equal(s.miss, 70, 'five salvos are enough');
+  assert.deepEqual(s.range[0], { shells: 80, hits: 40, rate: 50 });
+  assert.equal(s.range[2].rate, null);
+  assert.equal(s.reviewed, 10);
+  assert.equal(s.turnShare, 40);
+  assert.equal(s.steady, 40);
+  assert.equal(s.turning, null, 'four turning salvos are too few for a median');
+  assert.equal(s.takenPer, 10);
+  assert.equal(s.angled, 60);
+  assert.equal(s.broad, 20);
+  assert.equal(s.apDamaging, 37.5, '3 damaging of 8 AP hits');
+  assert.equal(s.incBroad, 25);
+  assert.equal(s.near, 10);
+  assert.equal(s.cover, 50);
+  assert.equal(s.push, 40, 'a battle without a push value is left out of the average');
+});
+
+test('trendStats of nothing is empty, not zero', () => {
+  const s = C.trendStats([]);
+  assert.equal(s.n, 0);
+  for (const k of ['winRate', 'damage', 'hitRate', 'lead', 'miss', 'broad', 'cover', 'near', 'push', 'takenPer']) assert.equal(s[k], null, k);
+});
+
+test('trendPeriods counts back from now', () => {
+  const recs = [battle(2), battle(30), battle(24 * 10), battle(24 * 40)];
+  const p = C.trendPeriods(recs, Date.now());
+  assert.deepEqual(p.map(x => [x.label, x.s.n]), [['Last 24 hours', 1], ['Last 7 days', 2], ['Last 14 days', 3], ['Last 30 days', 3], ['All analysed battles', 4]]);
+});
+
+test('trendDays groups by local calendar day, newest first', () => {
+  const recs = [{ ...battle(0), date: '2026-12-02T23:05:47' }, { ...battle(0), date: '2026-12-02T00:10:00' }, { ...battle(0), date: '2026-12-01T13:24:33' }];
+  const days = C.trendDays(recs);
+  assert.deepEqual([...days].map(([d, s]) => [d, s.n]), [['2026-12-02', 2], ['2026-12-01', 1]]);
+});
+
+test('localDay steps whole calendar days', () => {
+  const noon = new Date(2026, 2, 8, 12).getTime();             // across a daylight-saving change in many zones
+  assert.equal(C.localDay(0, noon), '2026-03-08');
+  assert.equal(C.localDay(-1, noon), '2026-03-07');
+  assert.equal(C.localDay(-29, noon), '2026-02-07');
+  assert.equal(C.dayLabel('2026-12-02', true), 'Wed, Dec 2');
+});
+
+test('win rate leaves out battles that ended without a result', () => {
+  const s = C.trendStats([battle(1), battle(2, { result: 'loss' }), battle(3, { result: null }), battle(4, { result: null })]);
+  assert.equal(s.n, 4);
+  assert.equal(s.winRate, 50, 'one win of two battles with a result');
+  assert.equal(C.trendStats([battle(1, { result: null })]).winRate, null);
+});
+
+test('trendDays leaves out battles whose date could not be read', () => {
+  const days = C.trendDays([battle(0, { date: '2026-12-02T23:05:47' }), battle(0, { date: '02.12.2026 23:05:47x' }), battle(0, { date: '' }), battle(0, { date: undefined })]);
+  assert.deepEqual([...days.keys()], ['2026-12-02']);
+});

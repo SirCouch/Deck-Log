@@ -5,7 +5,9 @@ const os = require('os');
 const path = require('path');
 const F = require('../src/main/files.js');
 
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'decklog-test-'));
+const made = [];
+const tmp = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'decklog-test-')); made.push(d); return d; };
+test.after(() => { for (const d of made) fs.rmSync(d, { recursive: true, force: true }); });
 const touch = (file, bytes, mtime) => {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, Buffer.alloc(bytes));

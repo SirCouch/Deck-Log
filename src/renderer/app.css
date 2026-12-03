@@ -194,6 +194,11 @@ dialog h2{font:600 26px/1 var(--display);margin-bottom:14px}
 
 /* ---------- replays ---------- */
 .rp-head h1{font:600 34px/1.05 var(--display);margin-top:18px}
+.rp-top{display:flex;align-items:flex-end;justify-content:space-between;gap:10px 16px;flex-wrap:wrap}
+.days.signed{padding-top:0;background:linear-gradient(var(--line),var(--line)) 0 50%/100% 1px no-repeat}
+.days.signed .day{position:relative}
+.days.signed .day i{position:absolute;left:0;right:0;margin:0 auto}
+.day i.neg{border-radius:0 0 4px 4px}
 .rp-head .sub,.panel>.sub{max-width:70ch}
 .rp-head .sub{color:var(--muted);margin-top:6px}
 .drop{display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center;margin-top:14px;padding:14px;border:1px dashed var(--line);border-radius:8px}
@@ -227,6 +232,9 @@ dialog h2{font:600 26px/1 var(--display);margin-bottom:14px}
 .rp-map .grid line{stroke:var(--line-soft);stroke-width:1.5}
 .rp-map .glab text{fill:var(--muted);font-size:21px}
 .rp-map .cap{fill:none;stroke:var(--muted);stroke-width:2.5}
+.land{pointer-events:none}
+.sight{fill:none;stroke:var(--text);stroke-width:2;opacity:.4}
+.sight.blocked{stroke:var(--danger);stroke-dasharray:9 7;opacity:.85}
 .trail{fill:none;stroke-width:5;stroke-linejoin:round;stroke-linecap:round}
 .trail.ta{stroke:var(--sa)}.trail.tb{stroke:var(--sb)}
 .start{fill:var(--surface);stroke-width:4}
@@ -298,6 +306,8 @@ svg.lc{display:block;width:100%;height:auto;touch-action:pan-y}
 .lg.sh.ka{background:var(--sa)}.lg.sh.kb{background:var(--sb)}
 .lg.cx{background:linear-gradient(var(--text),var(--text)) center/100% 2.5px no-repeat,linear-gradient(var(--text),var(--text)) center/2.5px 100% no-repeat;width:12px;height:12px;vertical-align:-2px}
 .lg.pr{height:0;border-top:3px solid var(--sa);vertical-align:3px}
+.lg.sight{height:0;border-top:2px solid var(--text);opacity:.55;vertical-align:3px}
+.lg.sight.blocked{border-top:2px dashed var(--danger);opacity:1}
 
 .rv-fig .cx.halo{stroke:var(--surface);stroke-width:6}
 .deskbar{margin-top:14px;padding:14px;border:1px solid var(--line);border-left:4px solid var(--bar);border-radius:6px;background:var(--surface)}

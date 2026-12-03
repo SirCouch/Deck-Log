@@ -7,6 +7,7 @@ const path = require('path');
 const fs = require('fs');
 const fsp = fs.promises;
 const { replayPath, assetPath, readJson, writeAtomic, versionsIn, listReplays, guessReplayFolder } = require('./files');
+const { findGameRoot, gameMaps } = require('./gamefiles');
 
 const pkg = require('../../package.json');
 const ROOT = app.isPackaged ? process.resourcesPath : path.join(__dirname, '..', '..');
@@ -53,13 +54,27 @@ function knownVersions() {
   idx.versions = [...new Set((idx.versions || []).concat(versionsIn(userFile('defs'))))];
   return idx;
 }
+// Map images come from the game install that holds the replay folder (DECKLOG_GAME_DIR for tests).
+let maps = null, mapsRoot = null;
+function gameMap(key) {
+  const root = process.env.DECKLOG_GAME_DIR || findGameRoot(settings.replayFolder);
+  if (root !== mapsRoot) { mapsRoot = root; maps = root ? gameMaps(root) : null; }
+  return maps ? maps.map(key).catch(() => null) : Promise.resolve(null);
+}
 async function serve(request) {
   try {
     const url = new URL(request.url);
     if (url.host !== 'app') throw new Error('other host');
-    if (url.pathname === '/replay/defs/index.json') {
-      await checkDefs(url.searchParams.has('recheck'));
+    if (url.pathname === '/replay/defs/index.json') {          // waits for the network only when a replay's version is missing
+      if (url.searchParams.has('recheck')) await checkDefs(true);
       return new Response(JSON.stringify(knownVersions()), { headers: { 'content-type': TYPES['.json'], 'cache-control': 'no-cache' } });
+    }
+    const mapReq = /^\/maps\/([\w-]+)\.(png|json)$/.exec(url.pathname);
+    if (mapReq) {                                   // .json always answers, so a missing map is not a failed request
+      const info = await gameMap(mapReq[1]);
+      if (mapReq[2] === 'json') return new Response(JSON.stringify({ found: !!info, size: info ? info.size : null }), { headers: { 'content-type': TYPES['.json'], 'cache-control': 'no-cache' } });
+      if (!info) throw new Error('no map');
+      return new Response(info.png, { headers: { 'content-type': TYPES['.png'], 'cache-control': 'max-age=3600' } });
     }
     const file = assetPath(url.pathname, { page: PAGE_DIR, replay: REPLAY_DIR, userData: app.getPath('userData') });
     if (!file || !(await fsp.stat(file)).isFile()) throw new Error('missing');

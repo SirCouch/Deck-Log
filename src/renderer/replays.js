@@ -5,12 +5,12 @@
    what the recording player's client saw.
    ===================================================================== */
 'use strict';
-const RP = { ready: false, list: [], cur: null, a: null, b: null, t: null, status: '', errors: [], pending: 0, charts: {}, rv: { who: 'a', filter: 'all', i: 0 }, shot: null };
+const RP = { ready: false, list: [], cur: null, a: null, b: null, t: null, status: '', errors: [], pending: 0, charts: {}, rv: { who: 'a', filter: 'all', i: 0 }, shot: null, map: null, sight: true,
+  tab: LS.get('rpTab', 'list'), trend: { who: '', cls: '', ship: '', metric: LS.get('rpMetric', 'hitRate'), day: null }, trendPrep: '',
+  trends: null, trendMapsFor: null, trendBroken: '' };
 const RP_ENGINE = 3;                   // summary format this page understands
 const KM = 0.03;                       // world units -> km
-const OUTCOMES = { 0: 'Penetration', 1: 'Ricochet', 2: 'Citadel', 3: 'No penetration', 4: 'Overpenetration' };
 const RANGES = [[0, 6], [6, 10], [10, 14], [14, 99]];
-const med = a => { if (!a.length) return null; const s = a.slice().sort((x, y) => x - y), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
 const sum = (a, f) => a.reduce((t, x) => t + f(x), 0);
 const clockOf = s => { s = Math.max(0, Math.round(s)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
 const km = (v, d = 1) => v == null ? dash : v.toFixed(d) + ' km';
@@ -37,11 +37,12 @@ function rpTravel(x, z, courseDeg, kn, acc, om, secs, step) {
 }
 const pname = p => (p.clan ? `[${p.clan}] ` : '') + p.name;
 const pship = p => `${ROMAN[p.tier] || ''} ${p.shipInfoName || p.shipName || 'Ship'}`.trim();
+const rpShipName = r => (state.ships.get(r.ship) || {}).n || r.shipName || 'Ship ' + r.ship;      // a library entry's ship, Wargaming's name first
 
 /* ---------- the game's replay folder, watched by the desktop shell ---------- */
 // Files are matched by name, which the game builds from the battle's date, time, ship and map.
 // queued: being analysed now. dismissed: removed from the library, so not imported again by itself.
-RP.desk = { ready: false, folder: '', auto: true, files: [], note: '', queued: new Set(), dismissed: new Set() };
+RP.desk = { ready: false, folder: '', auto: true, files: [], note: '', queued: new Set(), dismissed: new Set(), stop: false };
 async function rpDeskBoot(s) {
   if (RP.desk.ready) return;
   RP.desk.ready = true;
@@ -73,8 +74,9 @@ async function rpDeskImport(entries, live) {
   const todo = entries.filter(f => !known.has(f.name) && !queued.has(f.name));
   if (!todo.length) return;
   todo.forEach(f => queued.add(f.name));
-  RP.errors = []; RP.pending += todo.length; RP.status = 'Starting'; rpStatus();
+  RP.errors = []; RP.pending += todo.length; RP.status = 'Starting'; rpShowProgress();
   for (const f of todo) {
+    if (RP.desk.stop) { queued.delete(f.name); RP.pending--; continue; }       // Stop: the rest stay waiting in the folder
     try {
       const bytes = await DESK.readReplay(f.rel);
       const a = await rpAnalyze({ name: f.name, arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) });
@@ -82,14 +84,17 @@ async function rpDeskImport(entries, live) {
       if (live) RP.desk.note = `New battle analysed: ${a.meta.mapName}, ${rpDate(a.meta.date)}`;
     } catch (e) { RP.errors.push(`${f.name}: ${e.message}`); }
     queued.delete(f.name);
-    RP.pending--; rpStatus();
+    RP.pending--; rpShowProgress();
   }
+  if (!queued.size) RP.desk.stop = false;
   if (!RP.pending) RP.status = '';
   if (live) rpDeskRefresh();
-  if (state.view === 'replays' && !RP.cur) render();
+  rpShowProgress();
   // a finished battle also means new stats: refresh the open player once Wargaming has caught up
   if (live && state.player && !state.player.pending && !state.demo) setTimeout(() => { const p = state.player; if (p && !p.pending && !state.loading) openPlayer(p.region, p.id, p.nick, true); }, 45000);
 }
+// The library redraws as each battle is added, so the list and the folder bar's counts stay current.
+function rpShowProgress() { if (state.view === 'replays' && !RP.cur) render(); else rpStatus(); }
 function rpDeskBar() {
   const d = RP.desk, known = new Set(RP.list.map(x => x.file)), waiting = rpDeskWaiting();
   if (!d.folder) {
@@ -99,14 +104,22 @@ function rpDeskBar() {
   return `<div class="deskbar"><p><b>Replay folder</b> <span class="path">${esc(d.folder)}</span> <button class="btn quiet" data-act="rp-folder">Change</button></p>
     <p><label class="check"><input type="checkbox" id="rp-auto"${d.auto ? ' checked' : ''}> Analyse each new battle when it ends</label></p>
     <p>${int(d.files.length)} replay${d.files.length === 1 ? '' : 's'} in the folder, ${int(d.files.filter(f => known.has(f.name)).length)} analysed.
-      ${waiting.length ? `<button class="btn" data-act="rp-import">Analyse the newest ${Math.min(10, waiting.length)}</button>` : ''}</p>
+      ${d.queued.size ? `${int(d.queued.size)} being analysed. <button class="btn quiet" data-act="rp-stop"${d.stop ? ' disabled' : ''}>${d.stop ? 'Stopping after the current one' : 'Stop'}</button>`
+        : `${waiting.length ? `<button class="btn" data-act="rp-import">Analyse the newest ${Math.min(10, waiting.length)}</button>` : ''}
+      ${waiting.length > 10 ? `<button class="btn quiet" data-act="rp-import" data-v="all">Analyse all ${int(waiting.length)}</button>` : ''}`}</p>
     ${d.note ? `<p class="note">${esc(d.note)}</p>` : ''}</div>`;
 }
 
-async function rpBoot() {
-  if (RP.ready) return;
-  RP.list = (await DB.get('rp:index')) || [];
-  RP.ready = true;
+let rpBooting = null;
+function rpBoot() {
+  return rpBooting || (rpBooting = (async () => {
+    RP.list = (await DB.get('rp:index')) || [];
+    // trend records used to sit inside the index; they have their own keys now, so the index stays small
+    const inside = RP.list.filter(r => r.tr);
+    for (const r of inside) { await DB.put('rp:tr:' + r.id, r.tr); delete r.tr; }
+    if (inside.length) await DB.set('rp:index', RP.list);
+    RP.ready = true;
+  })());
 }
 
 /* ---------- the analysis worker ---------- */
@@ -164,7 +177,10 @@ async function rpStore(a) {
     name: me ? me.name : '', ship: me ? me.ship : 0, shipName: me ? me.shipName : '', cls: me ? me.cls : '', tier: me ? me.tier : 0,
     hit: aim && aim.shells ? aim.hitRate : null, lead: aim ? aim.lead : null, broad: ang && ang.n >= 5 ? ang.buckets[2] / ang.n * 100 : null,
   };
-  await DB.set('rp:' + a.id, a);
+  const tr = await rpTrendFor(a);
+  await DB.put('rp:' + a.id, a);                // about half a megabyte each: not kept in memory after a bulk import
+  await DB.put('rp:tr:' + a.id, tr);
+  if (RP.trends) RP.trends.set(a.id, tr);
   rpDismiss(a.file, false);                // added again by hand
   RP.list = [entry].concat(RP.list.filter(x => x.id !== a.id)).sort((x, y) => (x.date < y.date ? 1 : -1));
   await DB.set('rp:index', RP.list);
@@ -175,9 +191,43 @@ function rpHydrate(a) {
   for (const p of a.players) { const s = state.ships.get(p.ship); if (s) p.shipInfoName = s.n; }
   return cur;
 }
-function rpOpen(a) {
+/* ---------- the battle map, from the game install ---------- */
+// The desktop shell serves maps/<map>.png and .json from the World of Warships install. The image
+// covers the battle area exactly, islands on a transparent sea, so its alpha channel is a land mask.
+const rpMaps = new Map();
+function rpLoadMap(key) {
+  if (!key) return Promise.resolve(null);
+  if (!rpMaps.has(key)) {
+    const job = (async () => {
+      const base = 'maps/' + encodeURIComponent(key), r = await fetch(base + '.json');
+      const { found, size } = r.ok ? await r.json() : {};
+      if (!found) return null;
+      const img = new Image();
+      img.src = base + '.png';
+      await img.decode();
+      const w = img.naturalWidth, h = img.naturalHeight, c = document.createElement('canvas');
+      c.width = w; c.height = h;
+      const g = c.getContext('2d', { willReadFrequently: true });
+      g.drawImage(img, 0, 0);
+      const px = g.getImageData(0, 0, w, h).data, mask = new Uint8Array(w * h);
+      for (let i = 0; i < mask.length; i++) mask[i] = px[i * 4 + 3] > 127 ? 1 : 0;
+      return { key, size: size > 0 ? size : null, href: base + '.png', w, h, mask };
+    })().catch(() => null);
+    rpMaps.set(key, job);
+    job.then(v => { if (!v) rpMaps.delete(key); });      // try again next time, e.g. once the replay folder is set
+  }
+  return rpMaps.get(key);
+}
+// This replay's map, when the size of its battle area is known (from the game, or the engine's table).
+const rpMapUsable = (mp, m) => mp && mp.key === m.map && (mp.size || m.sizeKnown) ? mp : null;
+const rpMapOf = cur => rpMapUsable(RP.map, cur.raw.meta);
+const rpSize = cur => { const mp = rpMapOf(cur); return (mp && mp.size) || cur.raw.meta.size; };
+let rpOpenSeq = 0;
+async function rpOpen(a) {
+  const seq = ++rpOpenSeq, map = await rpLoadMap(a.meta && a.meta.map);
+  if (seq !== rpOpenSeq) return;                             // another replay was opened meanwhile
   const cur = rpHydrate(a), m = a.meta;
-  RP.cur = cur; RP.a = m.me || (a.players[0] && a.players[0].e); RP.b = rpSuggest(cur, RP.a); RP.t = null;
+  RP.cur = cur; RP.map = map; RP.a = m.me || (a.players[0] && a.players[0].e); RP.b = rpSuggest(cur, RP.a); RP.t = null;
   RP.rv = { who: 'a', filter: 'all', i: 0 }; RP.shot = null;
   state.view = 'replays'; render(); window.scrollTo(0, 0);
 }
@@ -204,22 +254,25 @@ function rpTeamStart(cur, team) {
   for (const p of cur.raw.players) { const tr = cur.raw.tracks[p.e]; if (p.team === team && tr && tr.length) { x += tr[1]; z += tr[2]; n++; } }
   return n ? [x / n, z / n] : null;
 }
-function rpPosition(cur, e) {
+function rpPosition(cur, e, mp = rpMapOf(cur)) {
   const m = cur.raw.meta, p = cur.P.get(e), tr = cur.raw.tracks[e] || [];
   const foes = cur.raw.players.filter(q => q.team !== p.team).map(q => cur.raw.tracks[q.e] || []);
   const own = rpTeamStart(cur, p.team), opp = rpTeamStart(cur, cur.raw.players.find(q => q.team !== p.team) ? cur.raw.players.find(q => q.team !== p.team).team : -1);
   const ax = own && opp ? [opp[0] - own[0], opp[1] - own[1]] : null, axl = ax ? ax[0] * ax[0] + ax[1] * ax[1] : 0;
-  const series = [], fwd = [];
-  let sailed = 0, last = null;
+  const series = [], fwd = [], W = (mp && mp.size) || m.size;
+  let sailed = 0, last = null, looked = 0, covered = 0;
   for (let i = 0; i < tr.length; i += 4) {
     const t = tr[i];
     if (t < m.start) continue;
     if (last && t - last[0] <= 6) sailed += Math.hypot(tr[i + 1] - last[1], tr[i + 2] - last[2]);
     last = [t, tr[i + 1], tr[i + 2]];
     if ((i >> 2) % 3) continue;
-    let best = Infinity;
-    for (const f of foes) { const q = rpPosAt(f, t, 4); if (q) best = Math.min(best, Math.hypot(q[0] - tr[i + 1], q[1] - tr[i + 2])); }
-    if (best < Infinity) series.push([t - m.start, best * KM]);
+    let best = Infinity, near = null;
+    for (const f of foes) { const q = rpPosAt(f, t, 4); if (q) { const d = Math.hypot(q[0] - tr[i + 1], q[1] - tr[i + 2]); if (d < best) { best = d; near = q; } } }
+    if (best < Infinity) {
+      series.push([t - m.start, best * KM]);
+      if (mp) { looked++; if (landBetween(mp, W, [tr[i + 1], tr[i + 2]], near)) covered++; }
+    }
     if (axl) fwd.push(((tr[i + 1] - own[0]) * ax[0] + (tr[i + 2] - own[1]) * ax[1]) / axl * 100);
   }
   const shots = cur.S.filter(s => s.o === e && !s.sec);
@@ -228,6 +281,7 @@ function rpPosition(cur, e) {
     sailed: sailed * KM, alive: (p.died != null ? p.died : m.end) - m.start, died: p.died != null,
     forward: fwd.length ? sum(fwd, x => x) / fwd.length : null, maxForward: fwd.length ? Math.max(...fwd) : null,
     firstShot: shots.length ? shots[0].t - m.start : null,
+    cover: looked ? covered / looked * 100 : null, looked, covered,
   };
 }
 function rpAim(cur, e) {
@@ -238,15 +292,15 @@ function rpAim(cur, e) {
   return {
     S, T, salvos: S.length, shells: official ? official.shots : shells,
     hitRate: official ? official.hits / official.shots * 100 : (shells ? hits / shells * 100 : null), official: !!official,
-    range: med(T.map(s => s.rng / 1000)), lead: moving.length >= 5 ? med(moving.map(s => s.ahead)) : null, nMoving: moving.length,
-    long: T.length >= 5 ? med(T.map(s => s.long)) : null, miss: T.length >= 5 ? med(T.map(s => s.miss)) : null,
+    range: median(T.map(s => s.rng / 1000)), lead: moving.length >= 5 ? median(moving.map(s => s.ahead)) : null, nMoving: moving.length,
+    long: T.length >= 5 ? median(T.map(s => s.long)) : null, miss: T.length >= 5 ? median(T.map(s => s.miss)) : null,
     ...(() => {
       const R = T.filter(s => s.T != null), tn = R.filter(turning), st = R.filter(s => !turning(s)), ok = a => a.length >= 4;
       return {
         review: R, turnN: tn.length, reviewN: R.length,
-        missSteady: ok(st) ? med(st.map(s => s.miss)) : null, missTurn: ok(tn) ? med(tn.map(s => s.miss)) : null,
-        straightOff: ok(tn) ? med(tn.map(s => gap(s.slx, s.slz, s.ax, s.az))) : null, turnOff: ok(tn) ? med(tn.map(s => gap(s.tlx, s.tlz, s.ax, s.az))) : null,
-        inside: ok(tn) ? med(tn.map(insideTurn)) : null,
+        missSteady: ok(st) ? median(st.map(s => s.miss)) : null, missTurn: ok(tn) ? median(tn.map(s => s.miss)) : null,
+        straightOff: ok(tn) ? median(tn.map(s => gap(s.slx, s.slz, s.ax, s.az))) : null, turnOff: ok(tn) ? median(tn.map(s => gap(s.tlx, s.tlz, s.ax, s.az))) : null,
+        inside: ok(tn) ? median(tn.map(insideTurn)) : null,
       };
     })(),
     byRange: RANGES.map(([lo, hi]) => { const g = S.filter(s => s.rng / 1000 >= lo && s.rng / 1000 < hi); return { n: g.length, shells: sum(g, s => s.n), hits: sum(g, s => s.hits) }; }),
@@ -277,14 +331,14 @@ function rpStatus() {
 function rpLibrary() {
   const rows = RP.list.map(r => `<tr class="row" data-act="rp-open" data-v="${esc(r.id)}" tabindex="0">
       <td><b>${esc(r.mapName)}</b><br><small>${esc(rpDate(r.date))}</small></td>
-      <td>${r.cls ? `<span class="cls">${r.cls}</span> ` : ''}${esc(r.shipName || '')}<br><small>${esc(r.name)}</small></td>
+      <td>${r.cls ? `<span class="cls">${r.cls}</span> ` : ''}${esc(rpShipName(r))}<br><small>${esc(r.name)}</small></td>
       <td>${r.result === 'win' ? 'Win' : r.result === 'loss' ? 'Loss' : r.result === 'draw' ? 'Draw' : dash}</td>
       <td>${r.damage != null ? int(r.damage) : dash}</td>
       <td class="wide">${r.hit != null ? pct(r.hit, 0) : dash}</td>
       <td class="wide">${r.lead != null ? rpSigned(r.lead, 'ahead', 'behind') : dash}</td>
       <td class="wide">${r.broad != null ? pct(r.broad, 0) : dash}</td>
       <td><button class="btn quiet" data-act="rp-del" data-v="${esc(r.id)}" aria-label="Remove ${esc(r.mapName)}">Remove</button></td></tr>`).join('');
-  return `<section class="rp-head"><h1>Replays</h1>
+  return `<section class="rp-head">${rpTop()}
       <p class="sub">The game saves a .wowsreplay file after every battle, in the replays folder of your World of Warships install. Add some here to compare how you and anyone else in the battle aimed, positioned and angled. Files are read on this computer and are not uploaded.</p>
       ${rpDeskBar()}
       <div class="drop" id="drop"><button class="btn" data-act="rp-add">Add replay files</button><span>or drop them anywhere on this window</span>
@@ -296,9 +350,155 @@ function rpLibrary() {
 const rpDate = iso => { const d = new Date(iso); return isNaN(d) ? iso : d.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' }) + ', ' + d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }); };
 const rpSigned = (v, pos, neg) => Math.abs(v) < 0.5 ? 'on centre' : `${int(Math.abs(v))} m ${v > 0 ? pos : neg}`;
 
+/* ---------- trends: the recording player's battles over time ---------- */
+// Every analysed battle keeps a small record of how the player who recorded it aimed, angled and
+// positioned (calc.js trendStats lists the fields). The Trends view adds them up over periods.
+const TREND_V = 2;                       // raise when rpTrendRecord changes; older records are rebuilt
+function rpTrendRecord(cur, e, map) {
+  const m = cur.raw.meta, p = cur.P.get(e), a = rpAim(cur, e), g = rpAngle(cur, e), pos = rpPosition(cur, e, map);
+  const off = p.res && p.res.shots ? p.res : null, R = a.review;
+  const nums = (list, f) => list.map(s => f(s)).filter(Number.isFinite).map(x => Math.round(x));
+  return {
+    v: TREND_V, map: m.map || '', mapped: !!map, result: m.result || null, damage: m.damage != null ? m.damage : (p.res ? p.res.dmg : null), survived: p.died == null,
+    salvos: a.salvos, shells: off ? off.shots : sum(a.S, s => s.n), hits: off ? off.hits : sum(a.S, s => s.hits),
+    range: a.byRange.map(b => [b.shells, b.hits]),
+    lead: nums(a.T.filter(s => s.tspd != null && s.tspd >= 20), s => s.ahead), miss: nums(a.T, s => s.miss),
+    steady: nums(R.filter(s => !turning(s)), s => s.miss), turn: nums(R.filter(turning), s => s.miss), inside: nums(R.filter(turning), insideTurn),
+    taken: g.buckets.slice(), ap: g.ap.map(x => [x.dmg, x.bounce, x.over]), inc: g.inc, incBroad: g.incB[2],
+    near: Math.round(sum(pos.series, s => s[1]) * 10) / 10, nearN: pos.series.length, cover: pos.covered, coverN: pos.looked,
+    push: pos.forward != null ? Math.round(pos.forward) : null,
+  };
+}
+async function rpTrendFor(a) {               // never throws: a battle it cannot read is marked and left out
+  try {
+    const m = a.meta || {}, cur = rpHydrate(a), me = cur.P.get(m.me);
+    return me ? rpTrendRecord(cur, me.e, rpMapUsable(await rpLoadMap(m.map), m)) : { v: TREND_V, none: true };
+  } catch (e) { return { v: TREND_V, none: true }; }
+}
+// Trend records live under rp:tr:<id>, outside the index, and are read when Trends first opens. A
+// battle gets a record built from its stored summary when it has none, an older one, or one made
+// without the map (no game install found then) while the map can be found now. That last check runs
+// again whenever the replay folder changes.
+let rpTrendJob = null;
+const rpTrendOk = r => { const t = RP.trends && RP.trends.get(r.id); return !!t && t.v === TREND_V; };
+const rpTrendsNeedWork = () => !RP.trendBroken && (!RP.trends || RP.trendMapsFor !== RP.desk.folder || !RP.list.every(rpTrendOk));
+function rpTrendsPrepare() {
+  if (rpTrendJob) return rpTrendJob;
+  RP.trendPrep = 'Loading the trends';
+  rpTrendJob = (async () => {
+    try {
+      await rpBoot();
+      if (!RP.trends) RP.trends = new Map((await DB.range('rp:tr:')).map(([k, v]) => [k.slice('rp:tr:'.length), v]));
+      const recheck = RP.trendMapsFor !== RP.desk.folder, found = new Map();
+      RP.trendMapsFor = RP.desk.folder;
+      const hasMap = async key => { if (!found.has(key)) { const mp = await rpLoadMap(key); found.set(key, !!(mp && mp.size)); } return found.get(key); };
+      const stale = [];
+      for (const r of RP.list) {
+        const t = RP.trends.get(r.id);
+        if (!t || t.v !== TREND_V || (recheck && t.mapped === false && t.map && await hasMap(t.map))) stale.push(r);
+      }
+      for (let i = 0; i < stale.length; i++) {
+        RP.trendPrep = `Adding ${int(stale.length - i)} battle${stale.length - i === 1 ? '' : 's'} to the trends`;
+        const el = $('#rp-tprep'); if (el) el.textContent = RP.trendPrep;
+        const a = await DB.read('rp:' + stale[i].id).catch(() => null);
+        const rec = a && a.v === RP_ENGINE ? await rpTrendFor(a) : { v: TREND_V, none: true };
+        RP.trends.set(stale[i].id, rec);
+        await DB.put('rp:tr:' + stale[i].id, rec);
+      }
+    } catch (e) { RP.trendBroken = String((e && e.message) || e); }          // shown, not retried in a loop
+  })().finally(() => {
+    rpTrendJob = null; RP.trendPrep = '';
+    if (state.view === 'replays' && !RP.cur && RP.tab === 'trends') render();
+  });
+  return rpTrendJob;
+}
+const RP_TREND_METRICS = {      // key in trendStats: [label, format, words for above / below the line when signed]
+  hitRate: ['Shell hit rate', v => pct(v, 0)],
+  lead: ['Salvo centre on moving targets', v => rpSigned(v, 'ahead', 'behind'), ['ahead of the target', 'behind it']],
+  miss: ['Typical distance from the target’s centre', v => int(v) + ' m'],
+  turning: ['Typical miss on turning targets', v => int(v) + ' m'],
+  inside: ['Salvo centre against the target’s turn', v => rpSigned(v, 'inside', 'outside'), ['inside the turn', 'outside it']],
+  broad: ['Hits taken broadside', v => pct(v, 0)],
+  angled: ['Hits taken angled', v => pct(v, 0)],
+  apDamaging: ['Armour-piercing hits taken that did damage', v => pct(v, 0)],
+  cover: ['Island between you and the nearest enemy', v => pct(v, 0)],
+  near: ['Distance to the nearest spotted enemy', v => km(v)],
+  damage: ['Damage', v => int(v)],
+  winRate: ['Win rate', v => pct(v, 0)],
+};
+const rpTop = () => `<div class="rp-top"><h1>Replays</h1><div class="seg" role="group" aria-label="Replays view">
+  <button data-act="rp-tab" data-v="list" aria-pressed="${RP.tab !== 'trends'}">Battles</button><button data-act="rp-tab" data-v="trends" aria-pressed="${RP.tab === 'trends'}">Trends</button></div></div>`;
+function rpTrendsView() {
+  if (rpTrendsNeedWork()) rpTrendsPrepare();
+  const trOf = r => RP.trends && RP.trends.get(r.id);
+  const t = RP.trend, usable = RP.list.filter(r => { const x = trOf(r); return x && x.v === TREND_V && !x.none && r.name; }), names = new Map();
+  for (const r of usable) names.set(r.name, (names.get(r.name) || 0) + 1);
+  const who = names.has(t.who) ? t.who : ([...names].sort((x, y) => y[1] - x[1])[0] || [''])[0];
+  const mine = usable.filter(r => r.name === who), classes = TYPE_ORDER.filter(c => mine.some(r => r.cls === c));
+  const cls = classes.includes(t.cls) ? t.cls : '', ofCls = mine.filter(r => !cls || r.cls === cls);
+  const ships = [...new Map(ofCls.map(r => [String(r.ship), r])).values()].sort((x, y) => (y.tier - x.tier) || rpShipName(x).localeCompare(rpShipName(y)));
+  const ship = ships.some(r => String(r.ship) === String(t.ship)) ? String(t.ship) : '';
+  const recs = ofCls.filter(r => !ship || String(r.ship) === ship).map(r => Object.assign({ date: r.date }, trOf(r)));
+  const opt = (v, l, cur) => `<option value="${esc(v)}"${String(cur) === String(v) ? ' selected' : ''}>${esc(l)}</option>`;
+  const head = `<section class="rp-head">${rpTop()}
+    <p class="sub">How the battles you recorded add up over time: the same measures as each battle’s Aim, Salvo review, Angling and Positioning sections, for the player who recorded the replay. Analyse more replays under Battles to fill it in.</p>
+    <div class="filters">
+      ${names.size > 1 ? `<select class="ctl" id="rp-tw" aria-label="Player">${[...names.keys()].map(n => opt(n, n, who)).join('')}</select>` : ''}
+      <select class="ctl" id="rp-tc" aria-label="Ship class">${opt('', 'All classes', cls)}${classes.map(c => opt(c, TYPE_NAMES[c], cls)).join('')}</select>
+      <select class="ctl" id="rp-ts" aria-label="Ship">${opt('', 'All ships', ship)}${ships.map(r => opt(r.ship, `${ROMAN[r.tier] || ''} ${rpShipName(r)}`.trim(), ship)).join('')}</select>
+    </div>
+    <p class="count" id="rp-tprep">${esc(RP.trendPrep || (RP.trendBroken && 'The trends could not be loaded: ' + RP.trendBroken))}</p></section>`;
+  if (!recs.length) return head + `<p class="count">${RP.trendPrep ? '' : 'No analysed battles yet. Analyse some replays under Battles first.'}</p>`;
+
+  const P = trendPeriods(recs, Date.now()), v = (x, f) => x == null ? dash : f(x);
+  const pc = x => v(x, y => pct(y, 0)), mt = x => v(x, y => int(y) + ' m');
+  const tbl = (title, sub, cols) => `<section class="panel"><h2>${title}</h2>${sub ? `<p class="sub">${sub}</p>` : ''}<table>
+    <thead><tr><th>Period</th>${cols.map(c => `<th${c[2] ? ' class="wide"' : ''}>${c[0]}</th>`).join('')}</tr></thead>
+    <tbody>${P.map(p => `<tr><td>${p.label}</td>${cols.map(c => `<td${c[2] ? ' class="wide"' : ''}>${p.s.n ? c[1](p.s) : dash}</td>`).join('')}</tr>`).join('')}</tbody></table></section>`;
+  let h = head
+    + tbl('Battles', '', [['Battles', s => int(s.n)], ['Win rate', s => v(s.winRate, wrCell)], ['Avg damage', s => v(s.damage, int)], ['Survived', s => pc(s.survived)]])
+    + tbl('Aim', 'Main battery. Typical values are the median over every salvo in the period, and need at least five salvos.', [
+      ['Salvos', s => int(s.salvos)], ['Shell hits', s => pc(s.hitRate)],
+      ['Centre on moving targets', s => v(s.lead, x => rpSigned(x, 'ahead', 'behind'))], ['From the target’s centre', s => mt(s.miss), true]])
+    + tbl('Hit rate by range', 'Every main-battery salvo, by its range: to the ship it landed near, or to where it landed. These count the hits your client saw; the shell hits above come from the results screen.', RANGES.map(([lo, hi], i) => [hi > 50 ? `${lo} km and beyond` : `${lo} to ${hi} km`, s => s.range[i].shells ? `${share(s.range[i].hits, s.range[i].shells)} <small>of ${int(s.range[i].shells)}</small>` : dash]))
+    + tbl('Turning targets', 'From the salvo review: salvos at targets that were turning when the guns fired, against targets holding a steady course.', [
+      ['Salvos reviewed', s => int(s.reviewed)], ['At turning targets', s => pc(s.turnShare)],
+      ['Miss, steady course', s => mt(s.steady)], ['Miss, turning', s => mt(s.turning)], ['Centre against the turn', s => v(s.inside, x => rpSigned(x, 'inside', 'outside')), true]])
+    + tbl('Angling', 'Main-battery shells that hit you, by the direction they came from.', [
+      ['Hits taken per battle', s => v(s.takenPer, x => dec(x, 1))], ['Angled, within 30°', s => pc(s.angled)], ['Broadside, 60° to 90°', s => pc(s.broad)],
+      ['Enemy salvos fired while broadside', s => pc(s.incBroad), true], ['AP hits that did damage', s => pc(s.apDamaging), true]])
+    + tbl('Positioning', '', [['Nearest spotted enemy', s => v(s.near, x => km(x))], ['Island between you and it', s => pc(s.cover)], ['Push toward the enemy spawn', s => pc(s.push)]]);
+
+  // by day: one measure, like the player card's battles per day
+  const key = RP_TREND_METRICS[t.metric] ? t.metric : 'hitRate', [label, fmt, signs] = RP_TREND_METRICS[key];
+  const days = trendDays(recs), now = Date.now(), win = Array.from({ length: 30 }, (_, i) => localDay(i - 29, now));
+  const val = d => { const s = days.get(d); return s && s[key] != null ? s[key] : null; };
+  const max = Math.max(1e-9, ...win.map(val).filter(x => x != null).map(Math.abs));
+  const pick = t.day && val(t.day) != null ? t.day : win.slice().reverse().find(d => val(d) != null);
+  const bars = win.map(d => {
+    const x = val(d);
+    if (x == null) return `<button class="day" disabled aria-hidden="true" tabindex="-1"></button>`;
+    const hgt = Math.max(3, Math.abs(x) / max * (signs ? 50 : 100));
+    const style = signs ? `bottom:${(x >= 0 ? 50 : 50 - hgt).toFixed(1)}%;height:${hgt.toFixed(1)}%` : `height:${hgt.toFixed(1)}%`;
+    return `<button class="day" data-act="rp-tday" data-v="${d}" aria-pressed="${d === pick}" aria-label="${dayLabel(d, true)}, ${esc(fmt(x))}"><i${x < 0 ? ' class="neg"' : ''} style="${style}"></i></button>`;
+  }).join('');
+  const nOn = d => days.get(d).n;
+  h += `<section class="panel"><h2>By day</h2>
+    <div class="sessline"><label for="rp-tm">Show</label><select class="ctl" id="rp-tm">${Object.entries(RP_TREND_METRICS).map(([k, m]) => opt(k, m[0], key)).join('')}</select></div>
+    <p class="readout">${pick ? `<b>${dayLabel(pick, true)}</b>: ${esc(label.toLowerCase())} ${fmt(val(pick))}, over ${int(nOn(pick))} battle${nOn(pick) === 1 ? '' : 's'}` : 'None of the last 30 days has enough battles for this measure.'}</p>
+    <div class="days${signs ? ' signed' : ''}">${bars}</div>
+    <div class="axis"><span>${dayLabel(win[0])}</span><span>${dayLabel(win[15])}</span><span>Today</span></div>
+    ${signs ? `<p class="count">Bars above the line are ${signs[0]}, below ${signs[1]}.</p>` : ''}</section>`;
+
+  const rows = [...days].slice(0, 60).map(([d, s]) => `<tr><td>${dayLabel(d, true)}</td><td>${int(s.n)}</td><td>${pc(s.hitRate)}</td>
+    <td>${v(s.lead, x => rpSigned(x, 'ahead', 'behind'))}</td><td class="wide">${mt(s.turning)}</td><td>${pc(s.broad)}</td><td class="wide">${pc(s.cover)}</td><td>${v(s.damage, int)}</td></tr>`).join('');
+  h += `<section class="panel"><h2>Day by day</h2><table><thead><tr><th>Day</th><th>Battles</th><th>Shell hits</th><th>Centre on moving targets</th><th class="wide">Miss, turning</th><th>Hits taken broadside</th><th class="wide">Island cover</th><th>Avg damage</th></tr></thead><tbody>${rows}</tbody></table></section>`;
+  return h;
+}
+
 /* ---------- battle screen ---------- */
 function rpView() {
-  if (!RP.cur) return rpLibrary();
+  if (!RP.cur) return RP.tab === 'trends' ? rpTrendsView() : rpLibrary();
   const cur = RP.cur, m = cur.raw.meta, A = cur.P.get(RP.a), B = cur.P.get(RP.b);
   if (!A || !B) return rpLibrary();
   const opt = p => `<option value="${p.e}">${esc(pname(p))}, ${esc(pship(p))}${p.res ? ', ' + int(p.res.dmg) : ''}</option>`;
@@ -329,25 +529,30 @@ function rpPositionSection(cur, A, B) {
     ['Time in battle', life(A, pa), life(B, pb)],
     ['Average distance to nearest spotted enemy', km(pa.enemy), km(pb.enemy)],
     ['Closest approach to an enemy', km(pa.closest), km(pb.closest)],
+    ...(rpMapOf(cur) ? [['Time with an island between it and the nearest spotted enemy', pa.cover != null ? pct(pa.cover, 0) : dash, pb.cover != null ? pct(pb.cover, 0) : dash]] : []),
     ['Average push toward the enemy spawn', pa.forward != null ? pct(pa.forward, 0) : dash, pb.forward != null ? pct(pb.forward, 0) : dash],
     ['Furthest push', pa.maxForward != null ? pct(pa.maxForward, 0) : dash, pb.maxForward != null ? pct(pb.maxForward, 0) : dash],
     ['Distance sailed', km(pa.sailed), km(pb.sailed)],
     ['First main-battery salvo', pa.firstShot != null ? clockOf(pa.firstShot) : dash, pb.firstShot != null ? clockOf(pb.firstShot) : dash],
   ]);
-  const t = RP.t != null ? RP.t : m.end;
+  const t = RP.t != null ? RP.t : m.end, mp = rpMapOf(cur);
+  const sight = mp ? `<span><i class="lg sight"></i>Sightline from ${esc(A.name)} to an enemy</span><span><i class="lg sight blocked"></i>Island in the way</span>
+    <label class="check"><input type="checkbox" id="rp-sight"${RP.sight ? ' checked' : ''}> Sightlines</label>` : '';
+  const note = mp ? 'Islands come from your World of Warships install. A sightline counts as blocked when the straight line crosses land on the map; island height is not known, so a low rock counts the same as a mountain.'
+    : 'Islands appear when the replay folder is inside a World of Warships install that has this map.';
   return `<section class="panel"><h2>Positioning</h2>
     <div class="rp-two"><div>
       ${rpMap(cur, A, B)}
       <div class="scrub"><input type="range" id="rp-scrub" min="${Math.ceil(m.start)}" max="${Math.floor(m.end)}" step="2" value="${Math.round(t)}" aria-label="Battle time"><output id="rp-clock">${clockOf(t - m.start)}</output></div>
-      <p class="legend"><span><i class="key ka"></i>${esc(A.name)}</span><span><i class="key kb"></i>${esc(B.name)}</span><span><i class="mk ally"></i>Same team as A</span><span><i class="mk foe"></i>Other team</span><span><i class="mk cap"></i>Capture area</span><span><i class="lg pr"></i>Next 20 s: curved if it keeps turning, dashed if it holds course</span></p>
-      <p class="count">Push is how far along the line from the ship’s own spawn to the enemy spawn it sat: 0% at home, 100% at theirs. Islands are not drawn yet.</p>
+      <p class="legend"><span><i class="key ka"></i>${esc(A.name)}</span><span><i class="key kb"></i>${esc(B.name)}</span><span><i class="mk ally"></i>Same team as A</span><span><i class="mk foe"></i>Other team</span><span><i class="mk cap"></i>Capture area</span><span><i class="lg pr"></i>Next 20 s: curved if it keeps turning, dashed if it holds course</span>${sight}</p>
+      <p class="count">Push is how far along the line from the ship’s own spawn to the enemy spawn it sat: 0% at home, 100% at theirs. ${note}</p>
     </div><div>
       ${rpLine('dist', 'Distance to the nearest spotted enemy', 'km', [{ name: A.name, k: 'a', pts: pa.series }, { name: B.name, k: 'b', pts: pb.series }], m.end - m.start)}
       ${table}
     </div></div></section>`;
 }
 function rpMap(cur, A, B) {
-  const m = cur.raw.meta, W = m.size, X = x => ((x / W + 0.5) * 1000).toFixed(1), Y = z => ((0.5 - z / W) * 1000).toFixed(1);
+  const m = cur.raw.meta, mp = rpMapOf(cur), W = rpSize(cur), X = x => ((x / W + 0.5) * 1000).toFixed(1), Y = z => ((0.5 - z / W) * 1000).toFixed(1);
   let g = '';
   for (let i = 1; i < 10; i++) g += `<line x1="${i * 100}" y1="0" x2="${i * 100}" y2="1000"/><line x1="0" y1="${i * 100}" x2="1000" y2="${i * 100}"/>`;
   let labels = '';
@@ -361,12 +566,18 @@ function rpMap(cur, A, B) {
     return `<path class="trail t${k}" d="${d}"/>${s}`;
   };
   return `<svg class="rp-map" viewBox="0 0 1000 1000" role="img" aria-label="Map of ${esc(m.mapName)} with the tracks of ${esc(A.name)} and ${esc(B.name)}">
-    <rect class="sea" width="1000" height="1000"/><g class="grid">${g}</g><g class="glab">${labels}</g>${caps}
+    <rect class="sea" width="1000" height="1000"/>${mp ? `<image class="land" href="${mp.href}" width="1000" height="1000" preserveAspectRatio="none"/>` : ''}<g class="grid">${g}</g><g class="glab">${labels}</g>${caps}
     ${trail(B, 'b')}${trail(A, 'a')}<g id="rp-now">${rpNow(cur, A, B, RP.t != null ? RP.t : m.end)}</g></svg>`;
 }
 function rpNow(cur, A, B, t) {
-  const m = cur.raw.meta, W = m.size, X = x => (x / W + 0.5) * 1000, Y = z => (0.5 - z / W) * 1000;
+  const W = rpSize(cur), X = x => (x / W + 0.5) * 1000, Y = z => (0.5 - z / W) * 1000;
   let h = '';
+  const mp = rpMapOf(cur), me = RP.sight && mp && !(A.died != null && t > A.died) ? rpPosAt(cur.raw.tracks[A.e] || [], t, 6) : null;
+  if (me) for (const p of cur.raw.players) {               // sightlines from A to every enemy whose position is known now
+    if (p.team === A.team || (p.died != null && t > p.died)) continue;
+    const q = rpPosAt(cur.raw.tracks[p.e] || [], t, 6);
+    if (q) h += `<path class="sight${landBetween(mp, W, me, q) ? ' blocked' : ''}" d="M${X(me[0]).toFixed(1)} ${Y(me[1]).toFixed(1)}L${X(q[0]).toFixed(1)} ${Y(q[1]).toFixed(1)}"/>`;
+  }
   for (const p of cur.raw.players) {
     if (p.e === A.e || p.e === B.e) continue;
     if (p.died != null && t > p.died) continue;
@@ -574,8 +785,10 @@ function rpSalvoFigure(s, k, tg) {
   const bar = [50, 100, 200, 500, 1000].reduce((b, m) => Math.abs(m / 30 * u - 90) < Math.abs(b / 30 * u - 90) ? m : b, 50), barPx = bar / 30 * u;
   const phi = Math.atan2(s.ox - s.ax, s.oz - s.az), ex = S / 2 + (S / 2 - 22) * Math.sin(phi), ey = S / 2 - (S / 2 - 22) * Math.cos(phi);
   const sx = +X(s.slx), sy = +Y(s.slz), tx = +X(s.tlx), ty = +Y(s.tlz), lx = +X(s.lx), ly = +Y(s.lz);
+  const mp = RP.cur && rpMapOf(RP.cur), MW = mp ? rpSize(RP.cur) : 0;
+  const land = mp ? `<image class="land" href="${mp.href}" x="${X(-MW / 2)}" y="${Y(MW / 2)}" width="${(MW * u).toFixed(1)}" height="${(MW * u).toFixed(1)}" preserveAspectRatio="none"/>` : '';
   return `<svg class="rv-fig" viewBox="0 0 ${S} ${S}" role="img" aria-label="Salvo at ${(s.rng / 1000).toFixed(1)} km: target path, predicted positions and shell landings">
-    <rect class="sea" width="${S}" height="${S}"/>
+    <rect class="sea" width="${S}" height="${S}"/>${land}
     <path class="lead" d="M${X(s.px)} ${Y(s.pz)}L${sx} ${sy}"/><path class="lead" d="${line(arc)}"/>
     <path class="real" d="${line(real)}"/>
     ${hull(s.px, s.pz, s.hd, 'hull0')}${hull(s.ax, s.az, s.ahd, 'hull1')}
@@ -670,13 +883,17 @@ document.addEventListener('click', e => {
   else if (act === 'rp-add') $('#rp-file').click();
   else if (act === 'rp-sample') rpSample();
   else if (act === 'rp-folder') DESK.chooseFolder().then(s => { RP.desk.folder = s.folder; RP.desk.note = ''; rpDeskRefresh(); });
-  else if (act === 'rp-import') rpDeskImport(rpDeskWaiting().slice(0, 10), false);
+  else if (act === 'rp-import') rpDeskImport(rpDeskWaiting().slice(0, v === 'all' ? Infinity : 10), false);
+  else if (act === 'rp-stop') { if (RP.desk.queued.size) { RP.desk.stop = true; render(); } }
+  else if (act === 'rp-tab') { RP.tab = v === 'trends' ? 'trends' : 'list'; LS.set('rpTab', RP.tab); render(); }
+  else if (act === 'rp-tday') { RP.trend.day = v; render(); }
   else if (act === 'rp-back') { RP.cur = null; render(); }
   else if (act === 'rp-open') rpOpenId(v);
   else if (act === 'rp-del') {
     e.stopPropagation();
     const gone = RP.list.find(x => x.id === v);
-    RP.list = RP.list.filter(x => x.id !== v); DB.set('rp:index', RP.list); DB.del('rp:' + v);
+    RP.list = RP.list.filter(x => x.id !== v); DB.set('rp:index', RP.list); DB.del('rp:' + v); DB.del('rp:tr:' + v);
+    if (RP.trends) RP.trends.delete(v);
     if (gone) rpDismiss(gone.file, true);
     render();
   }
@@ -689,6 +906,15 @@ document.addEventListener('change', e => {
   if (e.target.id === 'rp-a') { RP.a = +e.target.value; render(); }
   else if (e.target.id === 'rp-b') { RP.b = +e.target.value; render(); }
   else if (e.target.id === 'rp-auto') { RP.desk.auto = e.target.checked; DESK.setAuto(RP.desk.auto); }
+  else if (e.target.id === 'rp-tw') { Object.assign(RP.trend, { who: e.target.value, cls: '', ship: '', day: null }); render(); }
+  else if (e.target.id === 'rp-tc') { Object.assign(RP.trend, { cls: e.target.value, ship: '', day: null }); render(); }
+  else if (e.target.id === 'rp-ts') { Object.assign(RP.trend, { ship: e.target.value, day: null }); render(); }
+  else if (e.target.id === 'rp-tm') { RP.trend.metric = e.target.value; LS.set('rpMetric', RP.trend.metric); render(); }
+  else if (e.target.id === 'rp-sight' && RP.cur) {
+    RP.sight = e.target.checked;
+    const g = $('#rp-now'), cur = RP.cur;
+    if (g) g.innerHTML = rpNow(cur, cur.P.get(RP.a), cur.P.get(RP.b), RP.t != null ? RP.t : cur.raw.meta.end);
+  }
   else if (e.target.id === 'rv-filter') { RP.rv.filter = e.target.value; RP.rv.i = 0; rpReviewRefresh(true); }
   else if (e.target.id === 'rp-file') { rpAddFiles(e.target.files); e.target.value = ''; }
 });

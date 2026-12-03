@@ -1,0 +1,2 @@
+# Plain text is stored and checked out with LF line endings; binaries (PNG, zip, wasm) are detected and left alone.
+* text=auto eol=lf

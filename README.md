@@ -64,7 +64,11 @@ What it measures, for every ship the recording player's client could see:
 
 - **Positioning.** Track on the map with a time slider, distance to the nearest
   spotted enemy over time, how far the ship pushed toward the enemy spawn,
-  distance sailed, time alive.
+  distance sailed, time alive, and how much of the time an island stood between
+  the ship and its nearest spotted enemy.
+- **Islands and sightlines.** The map shows the real islands, and at any moment
+  a line from player A to each enemy whose position is known: solid over open
+  water, dashed red where an island is in the way.
 - **Aim.** For each main-battery salvo, where the shells landed relative to the
   ship they were aimed at when they arrived: ahead or behind along the target's
   course (lead), long or short, and the hit rate by range.
@@ -77,6 +81,13 @@ What it measures, for every ship the recording player's client could see:
 - **Angling.** For each shell that struck a ship, the direction it came from
   relative to the bow, and for armour-piercing shells whether it penetrated,
   bounced or overpenned.
+- **Trends.** The Trends tab adds up the battles you recorded over the last 24
+  hours, 7, 14 and 30 days and all time, like the player card's Recent days:
+  results, aim (hit rate, lead, miss distance, hit rate by range), turning
+  targets from the salvo review, angling and positioning. Filter by class or
+  ship, chart any measure day by day, and read a day-by-day table. Typical
+  values are medians over every salvo in the period, not averages of battles.
+  Use **Analyse all** in the replay folder bar to bring in your older replays.
 
 About the turn-aware prediction: it holds the turn rate the ship was showing
 when the guns fired, and its change of speed for three seconds. Across four
@@ -94,7 +105,15 @@ Limits worth knowing:
 - Replays do not say whether a shell was AP or HE. A shell type counts as
   armour-piercing once it produces a penetration, ricochet, citadel or overpen
   in that battle.
-- The map shows the grid, capture areas and tracks, not islands.
+- Islands are read from your World of Warships install (`minimap.png` and
+  `space.settings` of each map, inside the game's `res_packages` archives), so
+  the replay folder must be the `replays` folder of that install. Nothing is
+  copied into this repository, and new maps appear after a game update without
+  a new Deck Log build.
+- Sightlines are judged on the flat map: a line counts as blocked when it
+  crosses land on the map image. Island height is not known, so a low rock
+  counts the same as a mountain, and shells arcing over an island still count
+  as blocked.
 - Each game patch changes the replay format. `replay/defs` carries the last
   twelve versions, and `.github/workflows/update-replay-parser.yml` pulls new
   ones from the parser project every day.
@@ -130,7 +149,8 @@ npm run dist     # build the Windows installer into dist/
 Layout:
 
 ```
-src/main/       Electron main process: decklog:// file server, replay folder watcher, downloads
+src/main/       Electron main process: decklog:// file server, replay folder watcher, downloads,
+                gamefiles.js (reads map images out of the game's archives)
 src/preload/    the seven-method bridge the page may call
 src/renderer/   the page: index.html, app.css, calc.js (pure maths), app.js (stats), replays.js
 replay/         analysis worker, engine.zip, defs/ per game version, Pyodide runtime
@@ -145,6 +165,7 @@ The page files are served as they are; there is no build step.
 Environment variables for testing: `DECKLOG_USER_DATA` (a throwaway profile
 folder), `DECKLOG_REPLAY_DIR` (replay folder), `DECKLOG_HEADLESS` (no window),
 `DECKLOG_TEST_API` (point the page at a mock Wargaming API),
+`DECKLOG_GAME_DIR` (the World of Warships install to read maps from),
 `DECKLOG_EXPECTED_URL` and `DECKLOG_UPDATE_BASE` (data sources).
 
 Releases: run the **Build desktop app** workflow from the Actions tab, or push

@@ -92,6 +92,23 @@ const DB = (() => {
   }
   return {
     async get(k) { if (mem.has(k)) return mem.get(k); const v = await tx('readonly', s => s.get(k)); if (v !== undefined) mem.set(k, v); return v; },
+    async read(k) { return mem.has(k) ? mem.get(k) : tx('readonly', s => s.get(k)); },      // without keeping it in memory
+    async put(k, v) {                    // for large values: stored, not kept in memory
+      if (!(await open())) { mem.set(k, v); return; }
+      mem.delete(k); await tx('readwrite', s => s.put(v, k));
+    },
+    async range(prefix) {                // [key, value] for every key starting with prefix, in one read, not kept in memory
+      const db = await open();
+      if (!db) return [...mem].filter(([k]) => k.startsWith(prefix));
+      return new Promise(res => {
+        try {
+          const st = db.transaction('kv', 'readonly').objectStore('kv'), r = IDBKeyRange.bound(prefix, prefix + '\uffff');
+          const keys = st.getAllKeys(r), vals = st.getAll(r);
+          vals.onsuccess = () => res(keys.result.map((k, i) => [k, vals.result[i]]));
+          keys.onerror = vals.onerror = () => res([]);
+        } catch (e) { res([]); }
+      });
+    },
     async set(k, v) { mem.set(k, v); await tx('readwrite', s => s.put(v, k)); },
     async del(k) { mem.delete(k); await tx('readwrite', s => s.delete(k)); },
     async clear() { mem.clear(); await tx('readwrite', s => s.clear()); },
@@ -672,7 +689,6 @@ document.addEventListener('click', e => {
   else if (act === 'sort') { state.sort = state.sort.k === v ? { k: v, d: -state.sort.d } : { k: v, d: v === 'name' ? 1 : -1 }; renderShipRows(); }
   else if (act === 'ship') { state.open = state.open === +v ? null : +v; renderShipRows(); }
   else if (act === 'day') { state.dayPick = v; renderTab(); }
-  else if (act === 'row-noop') { /* reserved */ }
   else if (act === 'pick') { hideSuggest(); $('#q').value = ''; $('#q').blur(); openPlayer(state.region, +t.dataset.id, t.dataset.nick); }
 });
 document.addEventListener('keydown', e => {
@@ -745,7 +761,7 @@ $('#s-clear').addEventListener('click', async () => {
   $('#s-clear').textContent = 'Cleared';
   state.player = null; state.snaps = []; state.demo = false; state.error = null; state.ships = new Map(); state.shipsAt = 0;
   state.expected = null; state.expectedAt = null;
-  RP.list = []; RP.cur = null; RP.desk.dismissed = new Set();
+  RP.list = []; RP.cur = null; RP.desk.dismissed = new Set(); RP.trends = null;
   render();
   loadExpected().then(render);
 });
