@@ -18,7 +18,7 @@ const TYPE_NAMES = { DD: 'Destroyers', CA: 'Cruisers', BB: 'Battleships', CV: 'C
 const TYPE_ORDER = ['DD', 'CA', 'BB', 'CV', 'SS'];
 const ROMAN = ['', 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', '★'];
 const MODES = { all: 'All', solo: 'Solo', div: 'Division' };
-const TABS = { overview: 'Overview', ships: 'Ships', recent: 'Recent days', session: 'Session' };
+const TABS = { overview: 'Overview', ships: 'Ships', recent: 'Trends', session: 'Session' };
 
 const INFO_FIELDS = ['account_id', 'nickname', 'created_at', 'last_battle_time', 'hidden_profile', 'stats_updated_at']
   .concat(['battles', 'wins', 'damage_dealt', 'frags', 'xp', 'survived_battles', 'max_damage_dealt', 'max_damage_dealt_ship_id',
@@ -139,6 +139,10 @@ const state = {
   filter: { q: '', type: '', tier: '', min: 1 },
   open: null,
   dayPick: null,
+  trendMetric: LS.get('trendMetric', 'wr'),
+  trendRange: String(LS.get('trendRange', '27')),
+  trendSrc: LS.get('trendSrc', 'wg'),      // 'wg': Wargaming's daily history, 'rp': this player's own replays
+  sess: null,            // { t: snapshot the session counts from, at: when it was started by hand }, or null for automatic
   ms: null,
 };
 if (!REGIONS[state.region]) state.region = 'na';
@@ -200,6 +204,7 @@ function explain(e) {
   if (c === 'SOURCE_NOT_AVAILABLE') return 'Wargaming’s API is not responding right now. Try again in a minute.';
   if (c === 'NETWORK') return 'Could not reach Wargaming’s API. Check the internet connection.';
   if (c === 'NOT_FOUND') return 'No player with that name on this server.';
+  if (c === 'NO_REPLAYS') return 'No analysed Random battles recorded by that player. Analyse some replays in the Replays view first.';
   if (c === 'NOT_ENOUGH_SEARCH_LENGTH') return 'Type at least 3 characters to search.';
   return 'Wargaming returned an error' + (c ? ` (${c})` : '') + '.';
 }
@@ -230,7 +235,14 @@ function refreshShips(region) {
   })().finally(() => { shipsJob = null; });
   return shipsJob;
 }
-const shipInfo = id => state.ships.get(id) || { n: 'Ship ' + id, t: 0, y: '?', c: '' };
+// Without an application ID there is no encyclopedia, so a ship met in a replay takes the name, tier
+// and class the replay gave it.
+let seenFor = null, seenShips = new Map();
+function replayShip(id) {
+  if (seenFor !== RP.list) { seenFor = RP.list; seenShips = new Map(RP.list.filter(r => r.ship).map(r => [r.ship, { n: r.shipName || 'Ship ' + r.ship, t: r.tier || 0, y: r.cls || '?', c: '' }])); }
+  return seenShips.get(id);
+}
+const shipInfo = id => state.ships.get(id) || replayShip(id) || { n: 'Ship ' + id, t: 0, y: '?', c: '' };
 
 /* ---------- expected values for Personal Rating ---------- */
 async function loadExpected() {
@@ -288,7 +300,7 @@ async function fetchPlayer(region, id) {
     region, id, nick: a.nickname, clan: c && c.tag ? { tag: c.tag, name: c.name } : null,
     created: a.created_at || 0, last: a.last_battle_time || 0,
     hidden: !!a.hidden_profile || !pvp,
-    totals: core(pvp), records: rec, ships, days: normDays(days, id),
+    totals: core(pvp), records: rec, ships, days: normDays(days, id), daysOk: days.every(Boolean),
     at: Date.now(), ms: Math.round(performance.now() - t0),
   };
 }
@@ -303,6 +315,7 @@ async function openPlayer(region, id, nick, quiet) {
   state.error = null;
   if (!sameShip) {
     state.open = null; state.dayPick = null; state.baseT = null; state.snaps = [];
+    state.sess = LS.get(`sess:${region}:${id}`, null);
     const cached = await DB.get(`player:${region}:${id}`);
     if (seq !== loadSeq) return;
     if (cached) { state.player = cached; state.stale = true; state.snaps = (await DB.get(`snaps:${region}:${id}`)) || []; }
@@ -312,7 +325,7 @@ async function openPlayer(region, id, nick, quiet) {
   if (!quiet || !sameShip) render(); else renderStatus();
   try {
     const needShips = !state.ships.size ? refreshShips(region).catch(() => null) : null;
-    const [p] = await Promise.all([fetchPlayer(region, id), needShips]);
+    const [p] = await Promise.all([fetchPlayer(region, id).then(keepHistory), needShips]);
     if (seq !== loadSeq) return;
     state.player = p; state.stale = false; state.ms = p.ms;
     DB.set(`player:${region}:${id}`, p);
@@ -328,13 +341,59 @@ async function openPlayer(region, id, nick, quiet) {
   state.loading = false;
   if (!(quiet && state.view === 'replays')) render();
 }
+/* ---------- a player counted from their own replays: no Wargaming request ---------- */
+// The same card as fetchPlayer builds, from the Random battles this player recorded and Deck Log has
+// analysed. It needs no application ID. Battles with no analysed replay are missing from it.
+const replayNames = () => {          // who recorded the analysed replays, most battles first
+  const m = new Map();
+  for (const r of RP.list) if (r.name) { const k = r.name.toLowerCase(), g = m.get(k) || { nick: r.name, n: 0 }; g.n++; m.set(k, g); }
+  return [...m.values()].sort((a, b) => b.n - a.n);
+};
+const reopenPlayer = (p, quiet) => p.replay ? openReplayPlayer(p.nick, quiet) : openPlayer(p.region, p.id, p.nick, quiet);
+async function openReplayPlayer(nick, quiet) {
+  const seq = ++loadSeq, region = state.region, id = 'rp:' + String(nick).toLowerCase();
+  if (!quiet) state.view = 'stats';
+  const same = !state.demo && state.player && !state.player.pending && state.player.id === id;
+  if (state.demo) { state.demo = false; state.expected = null; state.player = null; await bootShips(region); loadExpected(); }
+  state.error = null;
+  if (!same) {
+    state.open = null; state.dayPick = null; state.baseT = null;
+    state.sess = LS.get(`sess:${region}:${id}`, null);
+    state.snaps = (await DB.get(`snaps:${region}:${id}`)) || [];
+    if (seq !== loadSeq) return;
+    state.player = { region, id, nick, replay: true, pending: true };
+  }
+  state.loading = true;
+  if (!quiet || !same) render(); else renderStatus();
+  try {
+    await rpBoot();
+    for (let i = 0; i < 3 && rpTrendsNeedWork(); i++) await rpTrendsPrepare();
+    if (seq !== loadSeq) return;
+    const got = replayBattles(nick);
+    if (!got.recs.length) throw new AppError('NO_REPLAYS');
+    const newest = got.recs.reduce((a, b) => (a.date > b.date ? a : b));
+    const p = Object.assign(replayCard(got.recs), {
+      region, id, nick: newest.name || nick, replay: true, clan: newest.clan ? { tag: newest.clan, name: newest.clan } : null,
+      created: 0, hidden: false, days: [], left: { other: got.other, open: got.open }, at: Date.now(), ms: 0,
+    });
+    state.player = p; state.stale = false; state.ms = null;
+    remember(p);
+    await recordSnapshot(p);
+  } catch (e) {
+    if (seq !== loadSeq) return;
+    state.error = e;
+    if (state.player && state.player.pending) state.player = null;
+  }
+  state.loading = false;
+  if (!(quiet && state.view === 'replays')) render();
+}
 function remember(p) {
   const list = LS.get('recent', []).filter(r => !(r.id === p.id && r.region === p.region));
-  list.unshift({ region: p.region, id: p.id, nick: p.nick, tag: p.clan ? p.clan.tag : '' });
+  list.unshift(Object.assign({ region: p.region, id: p.id, nick: p.nick, tag: p.clan ? p.clan.tag : '' }, p.replay ? { replay: true } : null));
   LS.set('recent', list.slice(0, 8));
 }
 async function openByName(region, name) {
-  const known = LS.get('recent', []).find(r => r.region === region && r.nick.toLowerCase() === name.toLowerCase());
+  const known = LS.get('recent', []).find(r => !r.replay && r.region === region && r.nick.toLowerCase() === name.toLowerCase());
   if (known) return openPlayer(region, known.id, known.nick);
   state.error = null; state.loading = true; state.player = { region, nick: name, pending: true }; render();
   try {
@@ -343,6 +402,19 @@ async function openByName(region, name) {
     if (!hit) throw new AppError('NOT_FOUND');
     return openPlayer(region, hit.account_id, hit.nickname);
   } catch (e) { state.loading = false; state.error = e; state.player = null; render(); }
+}
+
+/* ---------- daily history, kept on this device ---------- */
+// Wargaming answers for the last four weeks only. Each refresh adds what it returned to the stored
+// history of this player, and the player then carries the whole history.
+async function keepHistory(p) {
+  if (p.hidden) return p;
+  const key = `hist:${p.region}:${p.id}`;
+  const h = mergeHistory(await DB.read(key), p.days, p.daysOk ? [ymd(-27), ymd(0)] : null);
+  if (h.days.length) await DB.put(key, h);
+  p.days = h.days;
+  if (h.spans.length) p.spans = h.spans;
+  return p;
 }
 
 /* ---------- session tracking: local snapshots of per-ship totals ---------- */
@@ -359,12 +431,26 @@ async function recordSnapshot(p) {
     if (list.length > 60) {         // keep the newest 40, then one a day
       const old = list.slice(0, -40), keep = [];
       let day = '';
-      for (const s of old) { const d = new Date(s.t).toDateString(); if (d !== day) { keep.push(s); day = d; } }
+      for (const s of old) { const d = new Date(s.t).toDateString(); if (d !== day || (state.sess && s.t === state.sess.t)) { keep.push(s); day = d; } }
       list = keep.slice(-80).concat(list.slice(-40));
     }
     await DB.set(key, list);
   }
   state.snaps = list;
+}
+// A session started by hand counts from the totals on screen at that moment.
+function startSession(p) {
+  const tot = p.ships.reduce((t, s) => add(t, s.all), Z());
+  let last = state.snaps[state.snaps.length - 1];
+  if (!last || last.tot[0] !== tot[0]) {
+    const ships = {};
+    for (const s of p.ships) ships[s.id] = s.all;
+    last = { t: Date.now(), tot, ships };
+    state.snaps = state.snaps.concat(last);
+    if (!state.demo) DB.set(`snaps:${p.region}:${p.id}`, state.snaps);
+  }
+  state.sess = { t: last.t, at: Date.now() }; state.baseT = null;
+  if (!state.demo) LS.set(`sess:${p.region}:${p.id}`, state.sess);
 }
 function sessionBases(p) {       // earlier snapshots that differ from what is on screen
   const tot = p.ships.reduce((t, s) => t + s.all[0], 0);
@@ -390,7 +476,7 @@ function render() {
   const p = state.player;
   document.title = p && p.nick && !p.pending ? `${p.nick} - Deck Log` : 'Deck Log';
   if (!p) { app.innerHTML = emptyView(); return; }
-  if (p.pending) { app.innerHTML = state.error ? '' : `<div class="who"><div><h1>${esc(p.nick || 'Loading')}</h1><p class="who-meta"><span><i class="spin"></i>Loading from Wargaming</span></p></div></div>`; return; }
+  if (p.pending) { app.innerHTML = state.error ? '' : `<div class="who"><div><h1>${esc(p.nick || 'Loading')}</h1><p class="who-meta"><span><i class="spin"></i>${p.replay ? 'Reading your replays' : 'Loading from Wargaming'}</span></p></div></div>`; return; }
   const items = p.hidden ? [] : modeShips(p);
   const tot = items.reduce((t, it) => add(t, it.s), Z());
   const d = derive(tot);
@@ -402,6 +488,10 @@ function render() {
   if (p.hidden) {
     h += `<div class="empty"><h2>Stats are hidden</h2><p>${esc(p.nick)} has set their profile to private, so Wargaming does not share their battle stats.</p></div>`;
     app.innerHTML = h; renderStatus(); return;
+  }
+  if (p.replay) {
+    const left = [p.left.other ? `${plural(p.left.other, 'battle')} of other kinds` : '', p.left.open ? `${plural(p.left.open, 'battle')} with no result in the replay` : ''].filter(Boolean).join(' and ');
+    h += `<p class="count">Counted from the ${plural(p.totals[0], 'Random battle')} among the replays ${esc(p.nick)} recorded and Deck Log has analysed, without asking Wargaming. Battles with no replay here are missing, and XP is left out.${left ? ` Not counted: ${left}.` : ''}${state.ships.size ? '' : ' Ship names are the game’s own until an application ID is added in Settings.'}</p>`;
   }
   h += prView(pr);
   h += `<div class="stats">
@@ -428,10 +518,10 @@ function renderStatus() {
   const el = $('#status'), p = state.player;
   if (!el || !p) return;
   const bits = [];
-  if (state.loading) bits.push(`<span><i class="spin"></i>${state.stale ? 'Showing saved stats, refreshing' : 'Refreshing'}</span>`);
+  if (state.loading) bits.push(`<span><i class="spin"></i>${p.replay ? 'Reading your replays' : state.stale ? 'Showing saved stats, refreshing' : 'Refreshing'}</span>`);
   else bits.push(`<span>Updated ${ago(p.at / 1000)}</span>`);
   if (p.last) bits.push(`<span>Last battle ${ago(p.last)}</span>`);
-  bits.push(`<span>${REGIONS[p.region].label} server</span>`);
+  bits.push(p.replay ? '<span>From your replays</span>' : `<span>${REGIONS[p.region].label} server</span>`);
   el.innerHTML = bits.join('');
 }
 function renderBanner() {
@@ -459,9 +549,12 @@ function prView(pr) {
 }
 function emptyView() {
   if (state.loading) return '';
-  const recent = LS.get('recent', []);
+  const recent = LS.get('recent', []), names = replayNames().slice(0, 6);
+  const mine = `<section class="empty"><h2>Stats from your replays</h2>${names.length
+    ? `<p>No application ID needed: these cards are counted from the replays Deck Log has analysed.</p><div class="recent">${names.map(x => `<button class="btn" data-act="open-rp" data-nick="${esc(x.nick)}">${esc(x.nick)} <small>${plural(x.n, 'replay')}</small></button>`).join('')}</div>`
+    : '<p>Once some of your battles are analysed in the Replays view, your stats can be counted from them here with no application ID.</p>'}</section>`;
   if (!state.appId) {
-    return `<section class="empty"><h2>Three steps to your own stats</h2>
+    return mine + `<section class="empty"><h2>Three steps to your full stats</h2>
       <p>Deck Log reads straight from Wargaming’s public API, so it needs a free application ID. It takes about two minutes.</p>
       <ol><li>Sign in at <a href="https://developers.wargaming.net/applications/" target="_blank" rel="noopener">developers.wargaming.net</a> with your Wargaming account.</li>
       <li>Add an application and choose the <b>Mobile</b> type. The Server type only works from fixed IP addresses.</li>
@@ -469,7 +562,7 @@ function emptyView() {
       <div class="acts"><button class="btn primary" data-act="settings">Open Settings</button><button class="btn" data-act="demo">Look around with sample data</button></div></section>`;
   }
   return `<section class="empty"><h2>Find a player</h2><p>Type at least three letters of a name above. The last player you open loads automatically next time.</p>
-    ${recent.length ? `<p style="margin-bottom:4px">Opened before</p><div class="recent">${recent.map(r => `<button class="btn" data-act="open" data-region="${r.region}" data-id="${r.id}" data-nick="${esc(r.nick)}">${r.tag ? '[' + esc(r.tag) + '] ' : ''}${esc(r.nick)}</button>`).join('')}</div>` : ''}</section>`;
+    ${recent.some(r => !r.replay) ? `<p style="margin-bottom:4px">Opened before</p><div class="recent">${recent.filter(r => !r.replay).map(r => `<button class="btn" data-act="open" data-region="${r.region}" data-id="${r.id}" data-nick="${esc(r.nick)}">${r.tag ? '[' + esc(r.tag) + '] ' : ''}${esc(r.nick)}</button>`).join('')}</div>` : ''}</section>` + (names.length ? mine : '');
 }
 
 function renderTab() {
@@ -522,7 +615,7 @@ function shipsShell() {
     <select class="ctl" id="f-min" aria-label="Minimum battles">${[[1, 'Any battles'], [10, '10+ battles'], [50, '50+ battles'], [100, '100+ battles']].map(o => opt(o[0], o[1], f.min)).join('')}</select>
   </div>
   <p class="count" id="count"></p>
-  <table id="ships" class="stack"><thead><tr>${th('name', 'Ship')}${th('b', 'Battles')}${th('wr', 'Win rate')}${th('dmg', 'Damage')}${th('fr', 'Kills', 'wide')}${th('sv', 'Survived', 'wide')}${th('xp', 'XP', 'wide')}${th('last', 'Last battle', 'wide')}${th('pr', 'PR')}</tr></thead><tbody></tbody></table>`;
+  <table id="ships" class="stack"><thead><tr>${th('name', 'Ship')}${th('b', 'Battles')}${th('wr', 'Win rate')}${th('dmg', 'Damage')}${th('fr', 'Kills', 'wide')}${th('sv', 'Survived', 'wide')}${state.player.replay ? '' : th('xp', 'XP', 'wide')}${th('last', 'Last battle', 'wide')}${th('pr', 'PR')}</tr></thead><tbody></tbody></table>`;
 }
 function renderShipRows() {
   const p = state.player, tb = $('#ships tbody');
@@ -542,11 +635,11 @@ function renderShipRows() {
     const i = shipInfo(it.id), d = it.d, open = state.open === it.id;
     return `<tr class="row${open ? ' open' : ''}" data-act="ship" data-v="${it.id}" tabindex="0" aria-expanded="${open}">
       <td class="ship"><span class="shipline"><span class="tier">${ROMAN[i.t] || '?'}</span><span class="cls">${i.y}</span><span class="nm">${esc(i.n)}</span></span></td>
-      <td>${int(d.b)}</td><td>${wrCell(d.wr)}</td><td>${int(d.dmg)}</td><td class="wide">${dec(d.fr)}</td><td class="wide">${pct(d.sv)}</td><td class="wide">${int(d.xp)}</td><td class="wide">${ago(it.src.last)}</td><td>${prChip(it.pr)}</td></tr>${open ? shipDetail(it) : ''}`;
+      <td>${int(d.b)}</td><td>${wrCell(d.wr)}</td><td>${int(d.dmg)}</td><td class="wide">${dec(d.fr)}</td><td class="wide">${pct(d.sv)}</td>${p.replay ? '' : `<td class="wide">${int(d.xp)}</td>`}<td class="wide">${ago(it.src.last)}</td><td>${prChip(it.pr)}</td></tr>${open ? shipDetail(it) : ''}`;
   }).join('');
 }
 function shipDetail(it) {
-  const d = it.d, s = it.src, x = s.x, e = state.expected && state.expected.get(it.id), i = shipInfo(it.id);
+  const d = it.d, s = it.src, x = s.x, e = state.expected && state.expected.get(it.id), i = shipInfo(it.id), rp = !!state.player.replay;
   const vs = (mine, avg, fmt) => avg ? ` <small>server ${fmt(avg)}, ${mine >= avg ? '+' : ''}${Math.round((mine / avg - 1) * 100)}%</small>` : '';
   const sub2 = (label, st) => { const m = derive(st); return m.b ? `<div><dt>${label}</dt><dd>${pct(m.wr)} <small>over ${int(m.b)}</small></dd></div>` : ''; };
   const cell = (l, v) => `<div><dt>${l}</dt><dd>${v}</dd></div>`;
@@ -554,10 +647,10 @@ function shipDetail(it) {
     ${cell('Win rate', pct(d.wr, 2) + (e ? ` <small>server ${pct(e[2] * 100)}, ${d.wr >= e[2] * 100 ? '+' : ''}${dec(d.wr - e[2] * 100, 1)} pts</small>` : ''))}
     ${cell('Avg damage', int(d.dmg) + (e ? vs(d.dmg, e[0], int) : ''))}
     ${cell('Avg kills', dec(d.fr) + (e ? vs(d.fr, e[1], v => dec(v)) : ''))}
-    ${cell('Avg base XP', int(d.xp))}
+    ${rp ? '' : cell('Avg base XP', int(d.xp))}
     ${cell('Survived', pct(d.sv))}
     ${cell('Kills per death', d.kd != null ? dec(d.kd) : dash)}
-    ${state.mode === 'all' ? cell('Most damage', int(x[1])) + cell('Most kills', int(x[2])) + cell('Most base XP', int(x[3]))
+    ${state.mode === 'all' ? cell('Most damage', int(x[1])) + cell('Most kills', int(x[2])) + (rp ? '' : cell('Most base XP', int(x[3])))
       + (x[5] ? cell('Main battery hits', pct(x[4] / x[5] * 100)) : '') + (x[7] ? cell('Torpedo hits', pct(x[6] / x[7] * 100)) : '')
       + (x[0] ? cell('Planes per battle', dec(x[0] / s.all[0])) : '') + sub2('Solo win rate', s.solo) + sub2('Division win rate', s.div) : ''}
     ${cell('Last battle', ago(s.last))}
@@ -565,11 +658,151 @@ function shipDetail(it) {
   </dl></td></tr>`;
 }
 
+/* ----- trend plot: each day's own value, a line pooled over the days up to each day, and a reference line.
+   Shared with the replay Trends view. ----- */
+const TRENDS = {};                      // chart id -> what the readout needs while the pointer moves
+const tickNum = v => Math.abs(v) >= 10000 ? +(v / 1000).toFixed(1) + 'K' : v.toLocaleString('en-US', { maximumFractionDigits: 2 });
+const plural = (n, w) => `${int(n)} ${w}${n === 1 ? '' : 's'}`;
+const metricSpan = (m, ref) => typeof m.span === 'function' ? m.span(ref || 0) : m.span;
+// o: pts (trendSeries), dom (trendDomain), label, fmt (value -> text), short (for the line's end, defaults to fmt),
+//    unit (after axis numbers), signs ([above, below] zero, or none), span (days in the line), ref ({ v, name } or none),
+//    when ((key, long) -> date text), today (today's key)
+function trendChart(id, o) {
+  const { pts, dom } = o, N = pts.length, H = 240, L = 52, R = 58, T = 12, B = 26;
+  const W = Math.round(Math.max(480, Math.min(1000, app.clientWidth || 640)));      // drawn at the page's width, so the text is its real size
+  const X = i => N > 1 ? L + i / (N - 1) * (W - L - R) : (L + W - R) / 2;
+  const Y = v => T + (1 - (v - dom.lo) / (dom.hi - dom.lo)) * (H - T - B);
+  const f1 = n => n.toFixed(1), short = o.short || o.fmt;
+  let grid = '';
+  for (let k = 0; dom.lo + k * dom.step <= dom.hi + dom.step / 1e6; k++) {
+    const v = Math.round((dom.lo + k * dom.step) / dom.step) * dom.step + 0, y = f1(Y(v));
+    grid += `<line class="gl${o.signs && v === 0 ? ' zero' : ''}" x1="${L}" x2="${W - R}" y1="${y}" y2="${y}"/><text class="tick" x="${L - 6}" y="${f1(Y(v) + 4)}" text-anchor="end">${o.signs && v > 0 ? '+' : ''}${tickNum(v)}${o.unit}</text>`;
+  }
+  for (const i of new Set([0, 0.25, 0.5, 0.75, 1].map(q => Math.round(q * (N - 1))))) {
+    grid += `<text class="tick" x="${f1(X(i))}" y="${H - 7}" text-anchor="${i === 0 ? 'start' : i === N - 1 ? 'end' : 'middle'}">${esc(pts[i].key === o.today ? 'Today' : o.when(pts[i].key))}</text>`;
+  }
+  const dots = pts.map((p, i) => {                 // a day off the scale is a small arrow at the edge; the readout has its value
+    const v = p.day.v, x = f1(X(i));
+    if (v == null) return '';
+    if (v > dom.hi) return `<path class="tdot" d="M${x} ${T - 2}l-4.5 7h9z"/>`;
+    if (v < dom.lo) return `<path class="tdot" d="M${x} ${H - B + 2}l-4.5 -7h9z"/>`;
+    return `<circle class="tdot" cx="${x}" cy="${f1(Y(v))}" r="4"/>`;
+  }).join('');
+  const ys = pts.map(p => p.roll.v == null ? null : Y(p.roll.v));
+  let line = '', ends = '';
+  ys.forEach((y, i) => {
+    if (y == null) return;
+    const before = i > 0 && ys[i - 1] != null, after = i < N - 1 && ys[i + 1] != null;
+    line += (before ? 'L' : 'M') + f1(X(i)) + ' ' + f1(y);
+    if (!before && !after) ends += `<circle class="tend" cx="${f1(X(i))}" cy="${f1(y)}" r="4"/>`;     // a lone day would not show as a line
+  });
+  const first = ys.findIndex(y => y != null), last = ys.length - 1 - ys.slice().reverse().findIndex(y => y != null);
+  if (first >= 0) {
+    if (ys[last - 1] != null) ends += `<circle class="tend" cx="${f1(X(last))}" cy="${f1(ys[last])}" r="4"/>`;
+    ends += `<text class="tlab" x="${f1(X(last) + 8)}" y="${f1(ys[last] + 4)}">${esc(short(pts[last].roll.v))}</text>`;
+  }
+  const ref = o.ref && Number.isFinite(o.ref.v) ? o.ref : null;
+  const day = k => k === o.today ? 'today' : 'on ' + o.when(k);
+  const said = first >= 0 && last > first
+    ? `Over ${o.span} days at a time, ${o.label.charAt(0).toLowerCase() + o.label.slice(1)} went from ${o.fmt(pts[first].roll.v)} ${day(pts[first].key)} to ${o.fmt(pts[last].roll.v)} ${day(pts[last].key)}.`
+    : `Not enough battles yet to draw the ${o.span}-day line.`;
+  const pick = first >= 0 ? last : Math.max(0, pts.map(p => p.day.v != null).lastIndexOf(true));
+  TRENDS[id] = Object.assign({}, o, { xs: pts.map((p, i) => X(i)), ys, W, L, R, i: pick, ref });
+  return `<p class="trend-said">${esc(said)}</p>
+    <p class="legend"><span><i class="tk tk-roll"></i>${o.span} days up to each day</span><span><i class="tk tk-day"></i>Each day</span>${ref ? `<span><i class="tk tk-ref"></i>${esc(ref.name)}: ${esc(o.fmt(ref.v))}</span>` : ''}</p>
+    <p class="readout" id="tr-${id}" aria-live="polite">${trendReadout(TRENDS[id], pick)}</p>
+    <svg class="tc" data-trend="${id}" viewBox="0 0 ${W} ${H}" tabindex="0" role="img" aria-label="${esc(o.label + '. ' + said + ' Arrow keys move along the days.')}">${grid}
+      ${ref ? `<line class="tref" x1="${L}" x2="${W - R}" y1="${f1(Y(ref.v))}" y2="${f1(Y(ref.v))}"/>` : ''}${dots}<path class="tline" d="${line}"/>${ends}
+      <line class="cross" id="tx-${id}" x1="-10" x2="-10" y1="${T}" y2="${H - B}"/><circle class="tmark" id="tm-${id}" cx="-10" cy="-10" r="5"/>
+      <rect class="hit" x="${L}" y="0" width="${W - L - R}" height="${H}"/></svg>`;
+}
+function trendReadout(c, i) {
+  const p = c.pts[i], r = p.roll, d = p.day;
+  const item = (cls, v, text) => `<span><i class="tk tk-${cls}"></i>${v != null ? `<b>${esc(c.fmt(v))}</b> ` : ''}${esc(text)}</span>`;
+  return `<b>${esc(p.key === c.today ? 'Today' : c.when(p.key, true))}</b>`
+    + item('roll', r.v, r.v != null ? `over ${c.span} days, ${plural(r.n, 'battle')}` : r.early ? `${c.span}-day line starts once there are ${c.span} days of history` : r.n ? `${c.span} days: too few to tell from ${plural(r.n, 'battle')}` : `no battles in ${c.span} days`)
+    + item('day', d.v, d.v != null ? `that day, ${plural(d.n, 'battle')}` : d.n ? `that day: too few to tell from ${plural(d.n, 'battle')}` : 'no battles that day')
+    + (c.ref ? item('ref', c.ref.v, c.ref.name.toLowerCase()) : '');
+}
+function trendPoint(svg, i) {
+  const id = svg.dataset.trend, c = TRENDS[id], cross = $('#tx-' + id), mark = $('#tm-' + id), ro = $('#tr-' + id);
+  if (!c || !cross || !mark || !ro) return;
+  c.i = Math.max(0, Math.min(c.pts.length - 1, i));
+  const x = c.xs[c.i].toFixed(1), y = c.ys[c.i];
+  cross.setAttribute('x1', x); cross.setAttribute('x2', x);
+  mark.setAttribute('cx', y == null ? -10 : x); mark.setAttribute('cy', y == null ? -10 : y.toFixed(1));
+  ro.innerHTML = trendReadout(c, c.i);
+}
+function trendPointer(e) {
+  const svg = e.target.closest && e.target.closest('svg.tc'), c = svg && TRENDS[svg.dataset.trend];
+  if (!c) return;
+  const box = svg.getBoundingClientRect(), x = (e.clientX - box.left) / box.width * c.W;
+  trendPoint(svg, Math.round((x - c.L) / (c.W - c.L - c.R) * Math.max(1, c.pts.length - 1)));
+}
+document.addEventListener('pointermove', trendPointer);
+document.addEventListener('pointerdown', trendPointer);
+
 /* ----- recent days (Wargaming keeps daily account totals for about four weeks) ----- */
+const PT_METRICS = {      // key in derive(): label, value text, line-end text, axis unit, smallest range shown, limits
+  wr: { label: 'Win rate', fmt: v => pct(v), unit: '%', span: 8, floor: 0, ceil: 100 },
+  dmg: { label: 'Avg damage', fmt: int, short: v => tickNum(Math.round(v)), unit: '', span: r => Math.max(2000, r * 0.12), floor: 0 },
+  fr: { label: 'Avg kills', fmt: v => dec(v), unit: '', span: 0.3, floor: 0 },
+  sv: { label: 'Survived', fmt: v => pct(v), unit: '%', span: 8, floor: 0, ceil: 100 },
+  xp: { label: 'Avg base XP', fmt: int, unit: '', span: r => Math.max(100, r * 0.1), floor: 0 },
+};
+const PT_RANGES = { 27: '4 weeks', 90: '90 days', 180: '180 days', all: 'All saved' };
+const ymdFull = s => ymdDate(s).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' });
+// Days the trend plot and the day table cover: the chosen range, or back to the first saved day.
+function recentDays(m) {
+  if (!PT_RANGES[state.trendRange]) state.trendRange = '27';
+  if (state.trendRange !== 'all') return +state.trendRange;
+  return Math.max(27, Math.min(1500, Math.round((ymdDate(ymd(0)) - ymdDate(m.days[0].date)) / DAY)));
+}
+// The open player's Random battles among the analysed replays, for replayModel. Null while the
+// replay records are still being read (the tab is drawn again when they are).
+const recentMine = p => RP.list.filter(r => r.name && p.nick && r.name.toLowerCase() === p.nick.toLowerCase());
+function recentReplays(p) {
+  if (rpTrendsNeedWork()) { rpTrendsPrepare(); return null; }
+  return replayBattles(p.nick);
+}
+function replayBattles(nick) {
+  const out = { recs: [], other: 0, open: 0 };
+  for (const r of recentMine({ nick })) {
+    const t = RP.trends && RP.trends.get(r.id);
+    if (!t || t.none) continue;
+    if (t.mode !== 'pvp') { out.other++; continue; }
+    if (!t.result) { out.open++; continue; }                 // left before the end: the replay has no result
+    out.recs.push({ date: r.date, name: r.name, ship: r.ship, clan: t.clan, div: t.div, win: t.result === 'win', damage: t.damage, kills: t.kills, survived: t.survived, shells: t.shells, hits: t.hits });
+  }
+  return out;
+}
+function recentTrend(p, m, N) {
+  const metrics = Object.entries(PT_METRICS).filter(([k]) => !(m.replay && k === 'xp'));
+  const key = metrics.some(([k]) => k === state.trendMetric) ? state.trendMetric : 'wr', M = PT_METRICS[key];
+  const span = trendSpan(N), keys = Array.from({ length: N + span - 1 }, (_, i) => ymd(i - (N + span - 2)));
+  const pool = ks => { const s = Z(); for (const k of ks) { const x = m.acts.get(k); if (x) add(s, x); } return { n: s[0], v: s[0] ? derive(s)[key] : null }; };
+  const pts = trendSeries(keys, span, pool, { known: keys.indexOf(m.days[0].date) + 1, min: 5 });        // the first saved day has totals but no battles of its own
+  const career = derive(p.totals)[key], ref = Number.isFinite(career) ? career : null;
+  const dom = trendDomain(pts, ref, { minSpan: metricSpan(M, ref), floor: M.floor, ceil: M.ceil });
+  return `<section class="panel trend"><h2>Trend</h2>
+    <p class="sub">Random battles, all groupings, by Wargaming’s calendar day (UTC). Each dot is one day; the line adds up the ${span} days up to each day, so one odd day moves it less. Days off the scale are arrows at the edge.</p>
+    ${m.replay ? '' : `<p class="sub">Wargaming keeps only about four weeks of daily totals, so Deck Log saves them on this computer every time this player is opened or refreshed. The saved history starts ${ymdFull(m.days[0].date)}.${p.spans && p.spans.length > 1 ? ' It has a gap wherever this player was not opened for more than four weeks; battles from a gap are counted on the first day after it.' : ''}</p>`}
+    <div class="sessline"><div class="seg" role="group" aria-label="Measure">${metrics.map(([k, x]) => `<button data-act="tmetric" data-v="${k}" aria-pressed="${k === key}">${x.label}</button>`).join('')}</div>
+      <div class="seg" role="group" aria-label="Stretch of days">${Object.entries(PT_RANGES).map(([k, x]) => `<button data-act="trange" data-v="${k}" aria-pressed="${k === state.trendRange}">${x}</button>`).join('')}</div></div>
+    ${dom ? trendChart('pt', Object.assign({}, M, { pts, dom, span, ref: ref != null ? { v: ref, name: p.replay ? 'All replays' : 'Career' } : null, when: ymdLabel, today: ymd(0) })) : '<p class="count">No battles in this stretch of days.</p>'}</section>`;
+}
 function recentView(p) {
-  const m = recentModel(p);
+  const mine = recentMine(p).length, fromReplays = !!p.replay || (state.trendSrc === 'rp' && mine > 0);
+  const source = !mine || p.replay ? '' : `<div class="sessline"><label>Count battles from</label><div class="seg" role="group" aria-label="Where the battles come from">
+      <button data-act="tsrc" data-v="wg" aria-pressed="${!fromReplays}">Wargaming’s history</button><button data-act="tsrc" data-v="rp" aria-pressed="${fromReplays}">My replays</button></div></div>`;
+  const got = fromReplays ? recentReplays(p) : null;
+  if (fromReplays && !got) return source + `<p class="count"><i class="spin"></i>Reading the analysed replays</p>`;
+  const left = got ? [got.other ? `${plural(got.other, 'battle')} of other kinds` : '', got.open ? `${plural(got.open, 'battle')} with no result in the replay` : ''].filter(Boolean).join(' and ') : '';
+  const about = got && !p.replay ? `<p class="count">Counted from the ${plural(got.recs.length, 'Random battle')} among the replays ${esc(p.nick)} recorded and Deck Log has analysed, without asking Wargaming. Battles with no replay here are missing, so these numbers match the Wargaming ones only when every battle was recorded and analysed. XP is left out: a replay has it only when you stayed for the results screen.${left ? ` Not counted: ${left}.` : ''}</p>` : '';
+  if (got && !got.recs.length) return source + about;
+  const m = got ? replayModel(got.recs) : recentModel(p), noXp = !!m.replay;
   if (!m.days.length) {
-    return `<div class="empty"><p>Wargaming returned no daily history for this account, which usually means no Random battles in the last four weeks. The Session tab tracks battles from the moment you open Deck Log.</p></div>`;
+    return source + `<div class="empty"><p>Wargaming returned no daily history for this account, which usually means no Random battles in the last four weeks. The Session tab tracks battles from the moment you open Deck Log.</p></div>`;
   }
   const window_ = Array.from({ length: 27 }, (_, i) => ymd(i - 26));
   const max = Math.max(1, ...[...m.acts.values()].map(s => s[0]));
@@ -580,25 +813,44 @@ function recentView(p) {
     return s ? `<button class="day" data-act="day" data-v="${date}" aria-pressed="${date === pick}" aria-label="${ymdLabel(date, true)}, ${s[0]} battles"><i style="height:${Math.max(4, s[0] / max * 100).toFixed(1)}%"></i></button>`
       : `<button class="day" disabled aria-hidden="true" tabindex="-1"></button>`;
   }).join('');
-  const prow = x => { const d = derive(x.s); return `<tr><td>${x.label}</td><td>${int(d.b || 0)}</td><td>${d.b ? wrCell(d.wr) : dash}</td><td>${d.b ? int(d.dmg) : dash}</td><td>${d.b ? dec(d.fr) : dash}</td><td class="wide">${d.b ? int(d.xp) : dash}</td><td class="wide">${d.b ? pct(d.sv) : dash}</td></tr>`; };
-  const drows = [...m.acts.keys()].sort().reverse().map(date => prow({ label: ymdLabel(date, true), s: m.acts.get(date) })).join('');
+  const prow = x => { const d = derive(x.s); return `<tr><td>${x.label}</td><td>${int(d.b || 0)}</td><td>${d.b ? wrCell(d.wr) : dash}</td><td>${d.b ? int(d.dmg) : dash}</td><td>${d.b ? dec(d.fr) : dash}</td><td class="wide">${d.b && !noXp ? int(d.xp) : dash}</td><td class="wide">${d.b ? pct(d.sv) : dash}</td></tr>`; };
+  const N = recentDays(m), since = ymd(-(N - 1)), thisYear = ymd(0).slice(0, 4);
+  const drows = [...m.acts.keys()].filter(date => date >= since).sort().reverse().map(date => prow({ label: date.slice(0, 4) === thisYear ? ymdLabel(date, true) : ymdFull(date), s: m.acts.get(date) })).join('');
+  // a period's value with, under it, how it moved against the battles before the period
+  const CH = { wr: v => dec(v, 1) + ' pts', sv: v => dec(v, 1) + ' pts', dmg: int, xp: int, fr: v => dec(v) };
+  const WAS = { wr: pct, sv: pct, dmg: int, xp: int, fr: v => dec(v) };
+  const moved = (c, k) => !c || !c.dir ? '' : `<small class="chg ${c.dir > 0 ? 'up' : 'down'}" title="${WAS[k](c.was)} before this period">${c.dir > 0 ? '▲ +' : '▼ −'}${CH[k](Math.abs(c.diff))}</small>`;
+  const perrow = x => {
+    const d = derive(x.s), c = periodChange(x.s, x.before);
+    if (!d.b) return prow(x);
+    return `<tr><td>${x.label}</td><td>${int(d.b)}</td><td>${wrCell(d.wr)}${moved(c.wr, 'wr')}</td><td>${int(d.dmg)}${moved(c.dmg, 'dmg')}</td><td>${dec(d.fr)}${moved(c.fr, 'fr')}</td><td class="wide">${noXp ? dash : int(d.xp) + moved(c.xp, 'xp')}</td><td class="wide">${pct(d.sv)}${moved(c.sv, 'sv')}</td></tr>`;
+  };
+  const longest = RECENT_PERIODS.filter(([n]) => !m.periods.some(x => x.days === n)).map(([, label]) => label.toLowerCase());
   const head = first => `<thead><tr><th>${first}</th><th>Battles</th><th>Win rate</th><th>Damage</th><th>Kills</th><th class="wide">XP</th><th class="wide">Survived</th></tr></thead>`;
-  return `<section class="panel"><h2>Battles per day</h2><p class="sub">Random battles, all groupings, by Wargaming’s calendar day (UTC). Highest day: ${int(max)}.</p>
+  return source + about + recentTrend(p, m, N) + `<section class="panel"><h2>Battles per day</h2><p class="sub">Random battles, all groupings, by Wargaming’s calendar day (UTC). Highest day: ${int(max)}.</p>
       <p class="readout" id="readout">${readout(pick)}</p>
       <div class="days">${bars}</div>
       <div class="axis"><span>${ymdLabel(window_[0])}</span><span>${ymdLabel(window_[13])}</span><span>Today</span></div></section>
-    <section class="panel"><h2>Totals</h2><table>${head('Period')}<tbody>${m.periods.map(prow).join('')}</tbody></table></section>
+    <section class="panel"><h2>Periods</h2>
+      <p class="sub"><span class="chg up">▲</span> better and <span class="chg down">▼</span> worse than all the ${m.replay ? 'replays' : 'battles'} before that period. A change is marked from 10 battles in the period, and only beyond 1 point of win rate or survival, 2% of damage or XP, or 0.03 kills. Recent counts from the end of yesterday (UTC).</p>
+      <table class="periods">${head('Period')}<tbody>${m.periods.map(perrow).join('')}</tbody></table>
+      ${longest.length ? `<p class="count">Not shown yet: ${longest.join(', ')}. A period appears once the ${m.replay ? 'replays reach' : 'saved history reaches'} back that far.</p>` : ''}</section>
     ${drows ? `<section class="panel"><h2>Day by day</h2><table>${head('Day')}<tbody>${drows}</tbody></table></section>` : ''}`;
 }
 
 /* ----- session ----- */
 function sessionView(p) {
   const bases = sessionBases(p);
-  const auto = `<label class="check"><input type="checkbox" id="auto"${state.auto ? ' checked' : ''}> Refresh every 2 minutes while Deck Log is open</label>`;
-  if (!bases.length) {
-    return `<div class="empty"><h2>Tracking starts now</h2><p>Deck Log saved your totals on this device a moment ago. Play some battles, then press Refresh: every ship you took out shows up here with its own win rate, damage and PR.</p>${auto}</div>`;
+  const auto = p.replay ? '' : `<label class="check"><input type="checkbox" id="auto"${state.auto ? ' checked' : ''}> Refresh every 2 minutes while Deck Log is open</label>`;
+  const manual = state.sess ? state.snaps.find(s => s.t === state.sess.t) : null;
+  if (manual && !bases.includes(manual)) {
+    return `<div class="empty"><h2>New session</h2><p>Started ${clock(state.sess.at)}. No battles since then. ${p.replay ? 'They appear here as their replays are analysed.' : 'Play some, then press Refresh.'}</p>
+      <div class="acts"><button class="btn" data-act="sess-auto">Go back to the earlier battles</button></div>${auto}</div>`;
   }
-  const base = bases.find(b => b.t === state.baseT) || defaultBase(bases, p.at);
+  if (!bases.length) {
+    return `<div class="empty"><h2>Tracking starts now</h2><p>Deck Log saved your totals on this device a moment ago. ${p.replay ? 'Play some battles: as each replay is analysed,' : 'Play some battles, then press Refresh:'} every ship you took out shows up here with its own win rate, damage and PR.</p>${auto}</div>`;
+  }
+  const base = bases.find(b => b.t === state.baseT) || manual || defaultBase(bases, p.at);
   const rows = [];
   for (const s of p.ships) {
     const d = sub(s.all, base.ships[s.id]);
@@ -607,8 +859,10 @@ function sessionView(p) {
   rows.sort((a, b) => b.d.b - a.d.b);
   const tot = rows.reduce((t, r) => add(t, r.s), Z()), d = derive(tot), pr = prOf(rows);
   const nowB = p.ships.reduce((t, s) => t + s.all[0], 0);
-  const opts = bases.slice().reverse().map(b => `<option value="${b.t}"${b.t === base.t ? ' selected' : ''}>${clock(b.t)} (${int(nowB - b.tot[0])} battle${nowB - b.tot[0] === 1 ? '' : 's'} ago)</option>`).join('');
-  return `<div class="sessline"><label for="base">Count battles since</label><select class="ctl" id="base">${opts}</select></div>
+  const opts = bases.slice().reverse().map(b => `<option value="${b.t}"${b.t === base.t ? ' selected' : ''}>${b === manual ? 'Session start, ' : ''}${clock(b.t)} (${int(nowB - b.tot[0])} battle${nowB - b.tot[0] === 1 ? '' : 's'} ago)</option>`).join('');
+  return `<div class="sessline"><label for="base">Count battles since</label><select class="ctl" id="base">${opts}</select>
+      <button class="btn" data-act="sess-new">Start a new session</button>${manual ? '<button class="btn quiet" data-act="sess-auto">Automatic sessions</button>' : ''}</div>
+    <p class="count">${manual ? `You started this session ${clock(state.sess.at)}. It keeps counting until you start a new one.` : 'No session started by hand yet, so this one begins after your last break of four hours or more. Press Start a new session to count from zero.'}</p>
     <div class="stats">
       ${stat(int(d.b || 0), 'Battles')}
       ${stat(d.b ? `${d.w}${dash}${d.b - d.w}` : dash, 'Wins and losses')}
@@ -617,9 +871,9 @@ function sessionView(p) {
       ${stat(d.b ? dec(d.fr) : dash, 'Avg kills')}
       ${stat(pr != null ? int(pr) : dash, 'PR', pr != null ? PR_BANDS[bandOf(pr)] : null)}
     </div>
-    <section class="panel"><table class="stack"><thead><tr><th>Ship</th><th>Battles</th><th>Win rate</th><th>Damage</th><th class="wide">Kills</th><th class="wide">XP</th><th>PR</th></tr></thead><tbody>
+    <section class="panel"><table class="stack"><thead><tr><th>Ship</th><th>Battles</th><th>Win rate</th><th>Damage</th><th class="wide">Kills</th>${p.replay ? '' : '<th class="wide">XP</th>'}<th>PR</th></tr></thead><tbody>
     ${rows.map(r => { const i = shipInfo(r.id); return `<tr><td class="ship"><span class="shipline"><span class="tier">${ROMAN[i.t] || '?'}</span><span class="cls">${i.y}</span><span class="nm">${esc(i.n)}</span></span></td>
-      <td>${int(r.d.b)}</td><td>${wrCell(r.d.wr)}</td><td>${int(r.d.dmg)}</td><td class="wide">${dec(r.d.fr)}</td><td class="wide">${int(r.d.xp)}</td><td>${prChip(prOf([r]))}</td></tr>`; }).join('')}
+      <td>${int(r.d.b)}</td><td>${wrCell(r.d.wr)}</td><td>${int(r.d.dmg)}</td><td class="wide">${dec(r.d.fr)}</td>${p.replay ? '' : `<td class="wide">${int(r.d.xp)}</td>`}<td>${prChip(prOf([r]))}</td></tr>`; }).join('')}
     </tbody></table></section>
     <div class="sessline">${auto}</div>
     <p class="count">Sessions are counted on this device, from the totals saved each time you open or refresh this player. All Random battles, whatever the grouping above.</p>`;
@@ -663,7 +917,7 @@ function loadDemo() {
     hidden: false, totals, ships: list, days, at: Date.now(), ms: 0,
     records: [['Most damage', big.x[1], big.id], ['Most kills', 7, list[3].id], ['Most base XP', 4410, list[0].id], ['Most planes shot down', 41, list[7].id]] };
   state.snaps = [{ t: Date.now() - 2 * HOUR, tot: base.tot, ships: base.ships }];
-  state.baseT = null; state.open = null; state.dayPick = null; state.ms = null;
+  state.sess = null; state.baseT = null; state.open = null; state.dayPick = null; state.ms = null;
   render(); renderFoot();
 }
 
@@ -683,16 +937,25 @@ document.addEventListener('click', e => {
   if (act === 'settings') openSettings();
   else if (act === 'demo') { $('#settings').close && $('#settings').open && $('#settings').close(); loadDemo(); }
   else if (act === 'open') openPlayer(t.dataset.region, +t.dataset.id, t.dataset.nick);
-  else if (act === 'refresh') { if (state.demo) return; if (p && !state.loading) openPlayer(p.region, p.id, p.nick); }
+  else if (act === 'open-rp') openReplayPlayer(t.dataset.nick);
+  else if (act === 'refresh') { if (state.demo) return; if (p && !state.loading) reopenPlayer(p); }
   else if (act === 'mode') { state.mode = v; state.open = null; render(); }
   else if (act === 'tab') { state.tab = v; LS.set('tab', v); document.querySelectorAll('.tab').forEach(b => b.setAttribute('aria-selected', b.dataset.v === v)); renderTab(); }
   else if (act === 'sort') { state.sort = state.sort.k === v ? { k: v, d: -state.sort.d } : { k: v, d: v === 'name' ? 1 : -1 }; renderShipRows(); }
   else if (act === 'ship') { state.open = state.open === +v ? null : +v; renderShipRows(); }
   else if (act === 'day') { state.dayPick = v; renderTab(); }
+  else if (act === 'tmetric') { state.trendMetric = v; LS.set('trendMetric', v); renderTab(); }
+  else if (act === 'tsrc') { state.trendSrc = v === 'rp' ? 'rp' : 'wg'; LS.set('trendSrc', state.trendSrc); state.dayPick = null; renderTab(); }
+  else if (act === 'trange') { state.trendRange = v; LS.set('trendRange', v); renderTab(); }
+  else if (act === 'sess-new') { if (p && !p.pending && !p.hidden) { startSession(p); renderTab(); } }
+  else if (act === 'sess-auto') { state.sess = null; state.baseT = null; if (p && !state.demo) LS.set(`sess:${p.region}:${p.id}`, null); renderTab(); }
   else if (act === 'pick') { hideSuggest(); $('#q').value = ''; $('#q').blur(); openPlayer(state.region, +t.dataset.id, t.dataset.nick); }
 });
 document.addEventListener('keydown', e => {
   if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('tr.row')) { e.preventDefault(); e.target.click(); }
+  const c = e.target.matches && e.target.matches('svg.tc') && TRENDS[e.target.dataset.trend];
+  const to = c && { ArrowLeft: c.i - 1, ArrowRight: c.i + 1, Home: 0, End: c.pts.length - 1 }[e.key];
+  if (to != null) { e.preventDefault(); trendPoint(e.target, to); }
 });
 document.addEventListener('input', e => { if (e.target.id === 'f-q') { state.filter.q = e.target.value; renderShipRows(); } });
 document.addEventListener('change', e => {
@@ -729,7 +992,11 @@ qEl.addEventListener('keydown', e => {
   e.preventDefault();
   const q = qEl.value.trim();
   if (!q) return;
-  if (!state.appId) { state.error = new AppError('NO_APP_ID'); renderBanner(); return; }
+  if (!state.appId) {                 // no Wargaming search: a name that recorded analysed replays still opens
+    const own = replayNames().find(x => x.nick.toLowerCase() === q.toLowerCase());
+    if (own) { qEl.value = ''; qEl.blur(); openReplayPlayer(own.nick); } else { state.error = new AppError('NO_APP_ID'); renderBanner(); }
+    return;
+  }
   const hit = sugList.find(x => x.nickname.toLowerCase() === q.toLowerCase()) || sugList[0] || null;
   hideSuggest(); qEl.value = ''; qEl.blur();
   (hit ? openPlayer(state.region, hit.account_id, hit.nickname) : openByName(state.region, q));
@@ -746,8 +1013,10 @@ function saveSettings() {
   state.error = null;
   if (state.appId && state.appId !== had) {
     const last = LS.get('recent', [])[0], p = state.demo ? null : state.player;
-    if (p && p.id) openPlayer(p.region, p.id, p.nick);
-    else if (last) openPlayer(last.region, last.id, last.nick);
+    const lastWg = LS.get('recent', []).find(r => !r.replay);
+    if (p && p.replay) render();                 // stays on the replay card; search to load the same player from Wargaming
+    else if (p && p.id) openPlayer(p.region, p.id, p.nick);
+    else if (lastWg) openPlayer(lastWg.region, lastWg.id, lastWg.nick);
     else if (state.demo) { state.demo = false; state.player = null; state.expected = null; bootShips(state.region).then(() => { loadExpected(); render(); }); }
     else { state.player = null; render(); }
   } else render();
@@ -759,7 +1028,7 @@ $('#s-clear').addEventListener('click', async () => {
   await DB.clear();
   try { Object.keys(localStorage).filter(k => k.startsWith('decklog:') && k !== 'decklog:appId' && k !== 'decklog:theme').forEach(k => localStorage.removeItem(k)); } catch (e) { /* ignore */ }
   $('#s-clear').textContent = 'Cleared';
-  state.player = null; state.snaps = []; state.demo = false; state.error = null; state.ships = new Map(); state.shipsAt = 0;
+  state.player = null; state.snaps = []; state.sess = null; state.demo = false; state.error = null; state.ships = new Map(); state.shipsAt = 0;
   state.expected = null; state.expectedAt = null;
   RP.list = []; RP.cur = null; RP.desk.dismissed = new Set(); RP.trends = null;
   render();
@@ -769,7 +1038,7 @@ $('#s-clear').addEventListener('click', async () => {
 
 setInterval(() => {
   const p = state.player;
-  if (state.auto && p && !p.pending && !state.demo && !state.loading && document.visibilityState === 'visible') openPlayer(p.region, p.id, p.nick, true);
+  if (state.auto && p && !p.pending && !p.replay && !state.demo && !state.loading && document.visibilityState === 'visible') openPlayer(p.region, p.id, p.nick, true);
 }, 120e3);
 
 /* ---------- start (after replays.js has loaded too) ---------- */
@@ -782,8 +1051,10 @@ document.addEventListener('DOMContentLoaded', async function start() {
   await bootShips(state.region);
   loadExpected();
   DESK.refreshExpected().then(r => { if (r && r.updated) loadExpected(); }, () => {});
-  rpBoot().then(() => rpDeskBoot(desk));
+  await rpBoot().catch(() => {});
+  rpDeskBoot(desk);
   const last = LS.get('recent', [])[0];
-  if (last && state.appId) openPlayer(last.region, last.id, last.nick);
+  if (last && last.replay) openReplayPlayer(last.nick);
+  else if (last && state.appId) openPlayer(last.region, last.id, last.nick);
   else render();
 });

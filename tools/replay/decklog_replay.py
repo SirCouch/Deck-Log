@@ -25,7 +25,7 @@ import struct
 import zlib
 from collections import Counter, defaultdict
 
-ENGINE_VERSION = 3
+ENGINE_VERSION = 4
 UNIT_M = 30.0            # metres per world unit
 SIGNATURE = b'\x12\x32\x34\x11'
 BLOWFISH_KEY = bytes([0x29, 0xB7, 0xC9, 0x09, 0x38, 0x3F, 0x84, 0x88, 0xFA, 0x98, 0xEC, 0x4E, 0x13, 0x19, 0x79, 0xFB])
@@ -34,8 +34,9 @@ HIT_ENTITY = 3           # collision type: the shell struck a ship
 AP_OUTCOMES = (0, 1, 2, 4)   # pen, ricochet, citadel, overpen: only armour-piercing shells produce these
 MAP_SIZES = {}           # filled from map_sizes.json when present
 SALVO_COLS = ['t', 'o', 'n', 'sec', 'ap', 'hits', 't1', 'rng', 'tg', 'ahead', 'long', 'side', 'miss', 'tspd', 'beta',
-              # review data, main-battery salvos with a visible target only (positions in world units, 30 m each):
-              'T', 'v0', 'ox', 'oz', 'lx', 'lz',            # flight time s, muzzle velocity m/s, shooter, landing centre
+              'ox', 'oz', 'lx', 'lz',                       # where the shells left and the centre of where they landed (world units, 30 m each)
+              # review data, main-battery salvos with a visible target only:
+              'T', 'v0',                                    # flight time s, muzzle velocity m/s
               'px', 'pz', 'hd', 'crs', 'kn', 'acc', 'om', 'rud',  # target when the guns fired: position, heading, course, knots, kn/s, turn deg/s, rudder deg
               'ax', 'az', 'ahd',                            # target when the shells arrived
               'slx', 'slz', 'tlx', 'tlz',                   # where it would have been: holding course and speed / continuing its turn
@@ -131,6 +132,8 @@ class _Sink(object):
         self.shots = {}                    # (owner, shotID) -> dict
         self.packs = []                    # (t, owner, salvoID, paramsID, [shotIDs])
         self.kills = {}                    # (owner, shotID) -> (t, hitType, x, z, materialAngle)
+        self.torps = {}                    # (owner, shotID) -> torpedo in the water: {'o', 'params', 'v': (vx, vz), 'pts': [(t, x, z)], 'end'}
+        self.torp_done = []                # torpedoes whose shot number was used again
         self.deaths = []                   # (t, victim, killer, kind)
         self.health = defaultdict(list)    # entity -> [(t, hp)]
         self.fire_main = defaultdict(list)
@@ -297,11 +300,39 @@ def _play(version, stream, sink):
                 sink.shots[(owner, s['shotID'])] = (t, s['pos'][0], s['pos'][2], s['tarPos'][0], s['tarPos'][2], s['serverTimeLeft'], s.get('speed') or 0.0)
             sink.packs.append((t, owner, pack['salvoID'], pack['paramsID'], ids))
 
+    # Torpedoes: 'dir' is the velocity in world units a second. Later packets give new positions
+    # for the ones that change course (homing and course-changing torpedoes).
+    def on_torpedoes(avatar, *a, **kw):
+        t = sink.t
+        for pack in arg(a, kw, 'torpedoes', 0) or []:
+            owner = pack['ownerID']
+            for tp in pack['torpedoes']:
+                key = (owner, tp['shotID'])
+                if key in sink.torps:
+                    sink.torp_done.append(sink.torps.pop(key))
+                sink.torps[key] = {'o': owner, 'params': pack['paramsID'], 'v': (tp['dir'][0], tp['dir'][2]),
+                                   'pts': [(t, tp['pos'][0], tp['pos'][2])], 'end': None}
+
+    def on_torpedo_fix(avatar, *a, **kw):
+        tp = sink.torps.get((arg(a, kw, 'ownerID', 0), arg(a, kw, 'shotID', 1)))
+        pos = arg(a, kw, 'serverPos', 2)
+        try:
+            if tp is not None and tp['end'] is None:
+                tp['pts'].append((sink.t, float(pos[0]), float(pos[2])))
+        except (TypeError, ValueError, IndexError):
+            pass
+
     def on_kills(entity, *a, **kw):
         packs = arg(a, kw, 'kills', 0) or []
         t = sink.t
         for pack in packs:
             for k in pack['kills']:
+                tp = sink.torps.get((pack['ownerID'], k['shotID']))
+                if tp is not None and tp['end'] is None:        # shells and torpedoes of one ship share a numbering
+                    shell = sink.shots.get((pack['ownerID'], k['shotID']))
+                    if shell is None or shell[0] < tp['pts'][0][0]:
+                        tp['end'] = (t, pack['hitType'], k['pos'][0], k['pos'][2])
+                        continue
                 tbi = k.get('terminalBallisticsInfo')
                 angle = tbi.get('materialAngle') if isinstance(tbi, dict) else None
                 sink.kills[(pack['ownerID'], k['shotID'])] = (t, pack['hitType'], k['pos'][0], k['pos'][2], angle)
@@ -338,6 +369,10 @@ def _play(version, stream, sink):
     sub('Avatar', 'onGameRoomStateChanged', on_roster)
     sub('Avatar', 'onNewPlayerSpawnedInBattle', on_roster)
     sub('Avatar', 'receiveArtilleryShots', on_shots)
+    sub('Avatar', 'receiveTorpedoes', on_torpedoes)
+    sub('Avatar', 'receiveTorpedoSynchronization', on_torpedo_fix)
+    sub('Avatar', 'receiveTorpedoDirection', on_torpedo_fix)
+    sub('Avatar', 'receiveTorpedoManeuverEnd', on_torpedo_fix)
     sub('Avatar', 'receiveShotKills', on_kills)
     sub('Vehicle', 'receiveShotKills', on_kills)
     sub('Avatar', 'receiveVehicleDeath', on_death)
@@ -458,6 +493,57 @@ def predict_travel(state, seconds, turning):
 # --------------------------------------------------------------------------
 # analysis
 # --------------------------------------------------------------------------
+def thin_path(pts, tol=0.5):
+    """[(t, x, z)] with the points left out that a straight run at steady speed between their
+    neighbours already gives to within `tol` world units."""
+    if len(pts) < 3:
+        return list(pts)
+    keep, stack = {0, len(pts) - 1}, [(0, len(pts) - 1)]
+    while stack:
+        a, b = stack.pop()
+        (ta, xa, za), (tb, xb, zb) = pts[a], pts[b]
+        worst, at = tol, None
+        for i in range(a + 1, b):
+            f = (pts[i][0] - ta) / (tb - ta) if tb > ta else 0.0
+            d = math.hypot(pts[i][1] - (xa + (xb - xa) * f), pts[i][2] - (za + (zb - za) * f))
+            if d > worst:
+                worst, at = d, i
+        if at is not None:
+            keep.add(at)
+            stack += [(a, at), (at, b)]
+    return [pts[i] for i in sorted(keep)]
+
+
+def torpedo_path(tp, run_limit, t_end):
+    """One torpedo's run as (kind, [(t, x, z)]): its fixes in time order, then where it ended.
+    kind: 3 struck a ship, 2 ran into land, 0 ran out of range or was lost from view. A torpedo
+    with no recorded end keeps its last heading up to run_limit (world units from launch; None:
+    ten more seconds), and never past the end of the battle."""
+    pts = []
+    for p in tp['pts']:
+        if not pts or p[0] > pts[-1][0]:
+            pts.append(p)
+        elif p[0] == pts[-1][0]:
+            pts[-1] = p if len(pts) > 1 else pts[-1]
+    speed = math.hypot(tp['v'][0], tp['v'][1])
+    end, kind = tp.get('end'), 0
+    if end:
+        kind = end[1] >> 5
+        pts.append((max(end[0], pts[-1][0] + 0.1), end[2], end[3]))
+    elif speed > 0.01:
+        ux, uz = tp['v'][0] / speed, tp['v'][1] / speed
+        if len(pts) > 1:
+            dx, dz = pts[-1][1] - pts[-2][1], pts[-1][2] - pts[-2][2]
+            if math.hypot(dx, dz) > 1.0:
+                ux, uz = dx / math.hypot(dx, dz), dz / math.hypot(dx, dz)
+        run = sum(math.hypot(b[1] - a[1], b[2] - a[2]) for a, b in zip(pts, pts[1:]))
+        left = speed * 10.0 if run_limit is None else max(0.0, run_limit - run)
+        dt = min(left / speed, t_end - pts[-1][0])
+        if dt > 0.1:
+            pts.append((pts[-1][0] + dt, pts[-1][1] + ux * speed * dt, pts[-1][2] + uz * speed * dt))
+    return (kind if kind in (2, 3) else 0), thin_path(pts)
+
+
 def analyze_stream(meta, stream, file_name=''):
     version = meta.get('clientVersionFromXml', '').replace(' ', '').split(',')
     sink = _Sink()
@@ -602,7 +688,8 @@ def analyze_stream(meta, stream, file_name=''):
         t1 = statistics.median(times)
         row = {'t': round(t0, 1), 'o': owner, 'n': n, 'sec': 1 if (owner, params) in secondary else 0,
                'ap': 1 if (owner, params) in ap_like else 0, 'hits': hits, 't1': round(t1, 1),
-               'rng': round(math.hypot(lx - ox, lz - oz) * UNIT_M), 'lx': round(lx, 1), 'lz': round(lz, 1)}
+               'rng': round(math.hypot(lx - ox, lz - oz) * UNIT_M),
+               'ox': round(ox, 1), 'oz': round(oz, 1), 'lx': round(lx, 1), 'lz': round(lz, 1)}
         hit = nearest(lx, lz, t1, (team_of.get(owner),), 40.0)
         if hit:
             d, target, q = hit
@@ -637,7 +724,7 @@ def analyze_stream(meta, stream, file_name=''):
                     sh += [round((sx - lx) * UNIT_M), round((sz - lz) * UNIT_M), struck]
                 r1 = lambda v: round(v, 1)
                 row.update({
-                    'T': r1(flight), 'v0': round(v0 / n), 'ox': r1(ox), 'oz': r1(oz), 'lx': r1(lx), 'lz': r1(lz),
+                    'T': r1(flight), 'v0': round(v0 / n),
                     'px': r1(st0['x']), 'pz': r1(st0['z']), 'hd': round(math.degrees(st0['yaw'])), 'crs': round(math.degrees(_wrap(st0['course']))),
                     'kn': r1(st0['kn']), 'acc': round(st0['acc'], 2), 'om': round(math.degrees(st0['omega']), 2), 'rud': round(math.degrees(st0['rud'])),
                     'ax': r1(q[1]), 'az': r1(q[2]), 'ahd': round(math.degrees(q[3])),
@@ -645,6 +732,50 @@ def analyze_stream(meta, stream, file_name=''):
                 })
         salvos.append(row)
     salvos.sort(key=lambda r: r['t'])
+
+    # ---- secondary guns, for the map: they fire all battle under one salvo number, so the shells
+    # of each ship are gathered by half second and by the eighth of the compass they flew toward:
+    # [t fired, owner, shells, from x, z, to x, z, t landed]
+    bursts = {}
+    for t, owner, salvo, params, ids in sink.packs:
+        if owner not in by_ent or (owner, params) not in secondary:
+            continue
+        for sid in ids:
+            sh = sink.shots.get((owner, sid))
+            if not sh:
+                continue
+            k = sink.kills.get((owner, sid))
+            land = (k[2], k[3], k[0]) if k and k[0] > sh[0] else (sh[3], sh[4], sh[0] + sh[5] * k_time)
+            toward = int(round(math.atan2(land[0] - sh[1], land[1] - sh[2]) / (math.pi / 4))) % 8
+            b = bursts.setdefault((owner, int(t * 2), toward), [0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+            for i, v in enumerate((1, sh[0], sh[1], sh[2]) + land):
+                b[i] += v
+    sec_fire = []
+    for (owner, _, _), b in sorted(bursts.items(), key=lambda kv: kv[1][1] / max(1, kv[1][0])):
+        n = b[0]
+        if n and b[6] / n - b[1] / n < 60.0:
+            sec_fire.append([round(b[1] / n, 1), owner, n] + [round(v / n, 1) for v in b[2:]])
+
+    # ---- torpedoes: each one's run, for the map ---------------------------------
+    launched = sink.torp_done + list(sink.torps.values())
+    reach = {}                              # torpedo type -> longest run of one that ran out of range in this battle
+    for tp in launched:
+        if tp['end'] and tp['end'][1] >> 5 == 0:
+            kind, pts = torpedo_path(tp, None, t_end)
+            run = sum(math.hypot(b[1] - a[1], b[2] - a[2]) for a, b in zip(pts, pts[1:]))
+            reach[tp['params']] = max(reach.get(tp['params'], 0.0), run)
+    torps = []
+    for tp in launched:
+        if tp['o'] not in by_ent:
+            continue
+        kind, pts = torpedo_path(tp, reach.get(tp['params']), t_end)
+        if len(pts) < 2:
+            continue
+        row = [tp['o'], kind]
+        for p in pts:
+            row += [round(p[0], 1), round(p[1], 1), round(p[2], 1)]
+        torps.append(row)
+    torps.sort(key=lambda r: r[2])
 
     # ---- hits: at what angle each ship was struck ------------------------------
     hits = []
@@ -791,6 +922,8 @@ def analyze_stream(meta, stream, file_name=''):
         'salvoCols': SALVO_COLS, 'salvos': [[r.get(c) for c in SALVO_COLS] for r in salvos],
         'hitCols': HIT_COLS, 'hits': [[r.get(c) for c in HIT_COLS] for r in hits],
         'deaths': [[round(t, 1), v, k] for t, v, k, kind in sink.deaths],
+        'secFire': sec_fire,
+        'torps': torps,                     # [owner, kind, t, x, z, t, x, z, ...] (see torpedo_path), oldest launch first
     }
 
 

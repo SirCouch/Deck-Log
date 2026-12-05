@@ -70,5 +70,35 @@ class ContainerTest(unittest.TestCase):
             dr.split_container(b'PK\x03\x04 not a replay')
 
 
+class TorpedoPathTest(unittest.TestCase):
+    def test_thin_path_drops_fixes_a_straight_run_already_gives(self):
+        straight = [(float(t), 2.0 * t, 0.0) for t in range(11)]
+        self.assertEqual(dr.thin_path(straight), [straight[0], straight[-1]])
+        turn = straight + [(10.0 + t, 20.0, 2.0 * t) for t in range(1, 11)]
+        self.assertEqual(dr.thin_path(turn), [turn[0], turn[10], turn[-1]])
+        # the same line, but it waited halfway: the pause has to stay
+        paused = [(0.0, 0.0, 0.0), (5.0, 10.0, 0.0), (15.0, 10.0, 0.0), (20.0, 20.0, 0.0)]
+        self.assertEqual(dr.thin_path(paused), paused)
+
+    def test_torpedo_path_ends_where_the_replay_says(self):
+        tp = {'v': (2.0, 0.0), 'pts': [(10.0, 0.0, 0.0), (15.0, 10.0, 0.0)], 'end': (20.0, (3 << 5) | 3, 20.0, 0.5)}
+        kind, pts = dr.torpedo_path(tp, None, 900.0)
+        self.assertEqual(kind, 3)
+        self.assertEqual(pts[0], (10.0, 0.0, 0.0))
+        self.assertEqual(pts[-1], (20.0, 20.0, 0.5))
+        self.assertEqual(dr.torpedo_path(dict(tp, end=(20.0, 2 << 5, 20.0, 0.0)), None, 900.0)[0], 2)
+        self.assertEqual(dr.torpedo_path(dict(tp, end=(20.0, 0, 20.0, 0.0)), None, 900.0)[0], 0)
+
+    def test_torpedo_path_runs_an_unfinished_torpedo_out(self):
+        tp = {'v': (2.0, 0.0), 'pts': [(10.0, 0.0, 0.0)], 'end': None}
+        kind, pts = dr.torpedo_path(tp, 100.0, 900.0)           # known range of its type: 100 units
+        self.assertEqual((kind, pts), (0, [(10.0, 0.0, 0.0), (60.0, 100.0, 0.0)]))
+        self.assertEqual(dr.torpedo_path(tp, None, 900.0)[1][-1], (20.0, 20.0, 0.0))     # unknown range: ten more seconds
+        self.assertEqual(dr.torpedo_path(tp, 100.0, 15.0)[1][-1], (15.0, 10.0, 0.0))     # the battle ended first
+        # after a course change it keeps the new heading
+        turned = {'v': (2.0, 0.0), 'pts': [(10.0, 0.0, 0.0), (15.0, 10.0, 0.0), (20.0, 10.0, 10.0)], 'end': None}
+        self.assertEqual(dr.torpedo_path(turned, 40.0, 900.0)[1][-1], (30.0, 10.0, 30.0))
+
+
 if __name__ == '__main__':
     unittest.main()

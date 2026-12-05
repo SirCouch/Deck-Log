@@ -8,8 +8,24 @@ analysed as soon as it ends.
 - Player search, overall stats and Personal Rating (PR)
 - Every ship: battles, win rate, damage, kills, PR, and how you compare with the server average
 - Breakdown by class and tier; All / Solo / Division
-- Recent days: battles per day and 1, 7 and 14 day totals (from Wargaming's daily history)
-- Session tracking: what you played since you last opened it, per ship, with PR
+- Trends: win rate, damage, kills, survival or XP plotted over four weeks, 90 days, 180 days or
+  everything saved, each day and over the days up to it, against your career; battles per day;
+  and Recent, 7, 30, 90 and 180 day totals, each marked better or worse than the battles before
+  that period. Wargaming keeps only about four weeks of daily history, so Deck Log saves it on
+  your computer each time a player is opened or refreshed, and the longer periods appear as that
+  saved history grows. If a player is not opened for more than four weeks, the days in between
+  are a gap, and periods that would start inside it are left out.
+- Trends from your own replays: when the open player has analysed replays, the Trends tab can
+  count battles from **My replays** instead of Wargaming's history. That uses no Wargaming
+  request: win rate, damage, kills and survival of the Random battles you recorded (XP is left
+  out, and battles with no analysed replay are missing).
+- Your own stats with no application ID: the Stats page lists the players who recorded your analysed
+  replays, and opens the same card (overview, ships, PR, Solo / Division, Trends, Session) counted
+  from those replays alone. Only Random battles with an analysed replay are in it, XP is left out,
+  and ship names are the game's internal ones until an application ID is added.
+- Session tracking: what you played this session, per ship, with PR. **Start a new session**
+  counts from zero; until you press it the first time, a session starts after your last break
+  of four hours or more.
 - Saved stats show instantly on reopen, then refresh in the background
 - Replays: new battles are analysed when they finish; compare any two players
   in a battle on positioning, aim and angling
@@ -22,7 +38,8 @@ SmartScreen asks before the first run: choose **More info**, then **Run anyway**
 
 Then:
 
-1. **Get a Wargaming application ID** (free). Sign in at
+1. **Get a Wargaming application ID** (free; only needed to look up players through Wargaming,
+   not for stats counted from your own replays). Sign in at
    <https://developers.wargaming.net/applications/>, add an application and
    choose the **Mobile** type. The Server type only answers fixed IP addresses.
 2. **Open Deck Log**, go to Settings and paste the application ID. It is stored
@@ -66,6 +83,11 @@ What it measures, for every ship the recording player's client could see:
   spotted enemy over time, how far the ship pushed toward the enemy spawn,
   distance sailed, time alive, and how much of the time an island stood between
   the ship and its nearest spotted enemy.
+- **Shells and torpedoes on the map.** Press **Play** under the map (5 to 40 times battle speed)
+  or drag the time slider: main-battery salvos and secondary-gun fire fly from the gun to where
+  they landed, and every torpedo the recorder's client saw runs along its recorded track,
+  including the course changes of homing torpedoes, and is marked where it struck a ship. Each
+  takes the colour of player A, player B, A's team or the other team.
 - **Islands and sightlines.** The map shows the real islands, and at any moment
   a line from player A to each enemy whose position is known: solid over open
   water, dashed red where an island is in the way.
@@ -82,11 +104,13 @@ What it measures, for every ship the recording player's client could see:
   relative to the bow, and for armour-piercing shells whether it penetrated,
   bounced or overpenned.
 - **Trends.** The Trends tab adds up the battles you recorded over the last 24
-  hours, 7, 14 and 30 days and all time, like the player card's Recent days:
+  hours, 7, 14 and 30 days and all time, like the player card's Trends tab:
   results, aim (hit rate, lead, miss distance, hit rate by range), turning
   targets from the salvo review, angling and positioning. Filter by class or
-  ship, chart any measure day by day, and read a day-by-day table. Typical
-  values are medians over every salvo in the period, not averages of battles.
+  ship, plot any measure over 30 days, 90 days or everything (each day, a line
+  over the 7, 14 or 30 days up to each day, and all analysed battles for
+  comparison), and read a day-by-day table. Typical values are medians over
+  every salvo in the period, not averages of battles.
   Use **Analyse all** in the replay folder bar to bring in your older replays.
 
 About the turn-aware prediction: it holds the turn rate the ship was showing
@@ -102,6 +126,12 @@ Limits worth knowing:
 - A replay holds one client's view. Enemies disappear while unspotted and shots
   are missing when the shooter was out of view. For a full picture of a good
   player's aim, use a replay recorded by that player.
+- A shell is drawn along the straight line from the gun to the centre of where its salvo landed,
+  at an even pace; the real arc and each shell's own spread are not drawn. An enemy torpedo
+  appears from where the recorder's client first saw it, not from where it was launched. A
+  torpedo whose end was not recorded is run out to the range others of its type reached in that
+  battle. Battles analysed before this was added are analysed again by themselves at start, as long
+  as their replay file is still in the replay folder; otherwise add the file again by hand.
 - Replays do not say whether a shell was AP or HE. A shell type counts as
   armour-piercing once it produces a penetration, ricochet, citadel or overpen
   in that battle.

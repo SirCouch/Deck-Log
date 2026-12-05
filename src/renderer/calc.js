@@ -79,13 +79,33 @@ function normDays(responses, id) {
   }
   return [...seen].map(([date, s]) => ({ date, s })).sort((a, b) => a.date < b.date ? -1 : 1);
 }
+// Wargaming keeps about four weeks of daily totals, so the page keeps its own copy and adds to it.
+// hist: { days: [{date, s}] oldest first, spans: [[from, to]] }. A span is a stretch of days the
+// history covers without a hole; `span` is the stretch the fresh `days` were asked for (or null when
+// part of the request failed). Fresh days replace stored ones of the same date.
+const ymdNext = s => new Date(ymdDate(s).getTime() + DAY).toISOString().slice(0, 10).replace(/-/g, '');
+function mergeHistory(hist, days, span) {
+  const by = new Map();
+  for (const d of (hist && hist.days) || []) by.set(d.date, d.s);
+  for (const d of days || []) by.set(d.date, d.s);
+  const spans = [];
+  for (const sp of ((hist && hist.spans) || []).concat(span ? [span] : []).map(x => x.slice()).sort((a, b) => a[0] < b[0] ? -1 : 1)) {
+    const last = spans[spans.length - 1];
+    if (last && sp[0] <= ymdNext(last[1])) { if (sp[1] > last[1]) last[1] = sp[1]; } else spans.push(sp);
+  }
+  return { days: [...by].map(([date, s]) => ({ date, s })).sort((a, b) => a.date < b.date ? -1 : 1), spans };
+}
 // The session starts after the most recent gap of 4+ hours between snapshots.
 function defaultBase(bases, now) {
   const times = bases.map(b => b.t).concat(now);
   for (let i = times.length - 1; i > 0; i--) if (times[i] - times[i - 1] >= 4 * HOUR) return bases[i - 1];
   return bases[0];
 }
-// Battles per day and totals over the last 1, 7 and 14 days, from daily snapshots plus the current totals.
+// Battles per day and totals over the periods below, from daily snapshots plus the current totals.
+// Each period carries `before`, the totals when it began, so it can be compared with everything
+// played earlier. With p.spans (see mergeHistory) a period is left out when the history has a hole
+// between its starting point and the day it should start on.
+const RECENT_PERIODS = [[1, 'Recent'], [7, 'Last 7 days'], [30, 'Last 30 days'], [90, 'Last 90 days'], [180, 'Last 180 days']];
 function recentModel(p) {
   const days = p.days || [], cur = p.totals, today = ymd(0);
   const acts = new Map();
@@ -93,16 +113,81 @@ function recentModel(p) {
   for (let i = 1; i < days.length; i++) put(days[i].date, sub(days[i].s, days[i - 1].s));
   const last = days[days.length - 1];
   if (last) put(last.date >= today ? last.date : today, sub(cur, last.s));
-  const baseAt = n => { const t = ymd(-n); let hit = null; for (const d of days) if (d.date <= t) hit = d; return hit; };
+  const baseAt = n => {
+    const t = ymd(-n); let hit = null;
+    for (const d of days) if (d.date <= t) hit = d;
+    if (!hit || !p.spans) return hit;
+    const sp = p.spans.find(x => x[0] <= t && t <= x[1]);
+    return sp && hit.date >= sp[0] ? hit : null;
+  };
   const periods = [];
-  for (const [n, label] of [[1, 'Since yesterday'], [7, 'Last 7 days'], [14, 'Last 14 days']]) {
+  for (const [n, label] of RECENT_PERIODS) {
     const b = baseAt(n);
-    if (b) periods.push({ label, from: b.date, s: sub(cur, b.s) });
+    if (b) periods.push({ label, days: n, from: b.date, s: sub(cur, b.s), before: b.s });
   }
   if (days.length && (!periods.length || days[0].date < periods[periods.length - 1].from)) {
-    periods.push({ label: 'Since ' + ymdLabel(days[0].date), from: days[0].date, s: sub(cur, days[0].s) });
+    periods.push({ label: 'Since ' + ymdLabel(days[0].date), from: days[0].date, s: sub(cur, days[0].s), before: days[0].s });
   }
   return { acts, periods, days };
+}
+// The same model from battles recorded in replays, with no Wargaming history involved.
+// recs: [{ date: 'YYYY-MM-DDTHH:MM:SS' local time, win, damage, kills, survived }]. Days are
+// Wargaming's (UTC), so the two sources line up. A period is compared with the replays before it,
+// and is left out when no replay is older than its first day (the replays do not reach back that
+// far). XP is not counted: a replay holds it only when the player stayed for the results.
+function replayModel(recs, now = Date.now()) {
+  const key = ms => new Date(ms).toISOString().slice(0, 10).replace(/-/g, ''), acts = new Map(), rows = [];
+  for (const r of recs) {
+    const ms = Date.parse(r.date);
+    if (!Number.isFinite(ms)) continue;
+    const s = [1, r.win ? 1 : 0, +r.damage || 0, +r.kills || 0, 0, r.survived ? 1 : 0], date = key(ms);
+    rows.push({ date, s });
+    acts.set(date, acts.has(date) ? add(acts.get(date), s) : s.slice());
+  }
+  if (!rows.length) return { acts, periods: [], days: [], replay: true };
+  rows.sort((a, b) => a.date < b.date ? -1 : 1);
+  const total = rows.reduce((t, r) => add(t, r.s), Z()), first = rows[0].date, periods = [];
+  for (const [n, label] of RECENT_PERIODS) {
+    const from = key(now - n * DAY);                     // the period is every day after this one
+    if (first > from) continue;
+    const s = rows.filter(r => r.date > from).reduce((t, r) => add(t, r.s), Z());
+    periods.push({ label, days: n, from, s, before: sub(total, s) });
+  }
+  periods.push({ label: 'All replays', from: first, s: total, before: null });
+  // the plot treats the first entry as the day before battles are known
+  return { acts, periods, days: [{ date: key(ymdDate(first).getTime() - DAY), s: Z() }], replay: true };
+}
+// A player card counted from replays alone, in the shape fetchPlayer returns: totals, per-ship totals
+// (all, solo, division), the extras the ship breakdown shows, and records. battles: [{ date, ship, win,
+// damage, kills, survived, div, shells, hits }]. XP stays zero: a replay has it only now and then.
+function replayCard(battles) {
+  const by = new Map(), totals = Z();
+  let last = 0, topDmg = null, topKills = null;
+  for (const r of battles) {
+    const ms = Date.parse(r.date), at = Number.isFinite(ms) ? Math.round(ms / 1000) : 0;
+    const s = [1, r.win ? 1 : 0, +r.damage || 0, +r.kills || 0, 0, r.survived ? 1 : 0];
+    if (!by.has(r.ship)) by.set(r.ship, { id: r.ship, last: 0, all: Z(), solo: Z(), div: Z(), x: [0, 0, 0, 0, 0, 0, 0, 0] });
+    const g = by.get(r.ship);
+    add(g.all, s); add(r.div ? g.div : g.solo, s); add(totals, s);
+    g.last = Math.max(g.last, at); last = Math.max(last, at);
+    g.x[1] = Math.max(g.x[1], s[2]); g.x[2] = Math.max(g.x[2], s[3]);
+    g.x[4] += +r.hits || 0; g.x[5] += +r.shells || 0;
+    if (!topDmg || s[2] > topDmg[1]) topDmg = ['Most damage', s[2], r.ship];
+    if (!topKills || s[3] > topKills[1]) topKills = ['Most kills', s[3], r.ship];
+  }
+  return { totals, ships: [...by.values()], last, records: [topDmg, topKills].filter(r => r && r[1]) };
+}
+// How a period compares with the battles before it, per measure: { diff, was, dir } where dir is 1
+// (better), -1 (worse) or 0 (within 1 point of win rate or survival, 2% of damage or XP, 0.03 kills).
+// Null for every measure when the period has fewer than `min` battles or nothing came before it.
+function periodChange(s, before, min = 10) {
+  const a = derive(s), b = derive(before || Z()), out = {};
+  for (const k of ['wr', 'dmg', 'fr', 'xp', 'sv']) {
+    if (!(a.b >= min) || !b.b) { out[k] = null; continue; }
+    const diff = a[k] - b[k], tol = k === 'dmg' || k === 'xp' ? b[k] * 0.02 : k === 'fr' ? 0.03 : 1;
+    out[k] = { diff, was: b[k], dir: diff > tol ? 1 : diff < -tol ? -1 : 0 };
+  }
+  return out;
 }
 
 /* ---------- battle map ---------- */
@@ -171,8 +256,8 @@ function trendStats(recs) {
 function trendPeriods(recs, now) {
   return TREND_PERIODS.map(([days, label]) => ({ label, days, s: trendStats(days ? recs.filter(r => now - Date.parse(r.date) <= days * DAY) : recs) }));
 }
-// Local calendar days: 'YYYY-MM-DD' -> stats, newest first.
-function trendDays(recs) {
+// Local calendar days: 'YYYY-MM-DD' -> the records of that day.
+function trendByDay(recs) {
   const by = new Map();
   for (const r of recs) {
     if (!/^\d{4}-\d{2}-\d{2}/.test(r.date || '')) continue;      // the engine keeps the raw text when it cannot read a date
@@ -180,6 +265,11 @@ function trendDays(recs) {
     if (!by.has(k)) by.set(k, []);
     by.get(k).push(r);
   }
+  return by;
+}
+// Local calendar days: 'YYYY-MM-DD' -> stats, newest first.
+function trendDays(recs) {
+  const by = trendByDay(recs);
   return new Map([...by.keys()].sort().reverse().map(k => [k, trendStats(by.get(k))]));
 }
 // The local calendar day `offset` days from `now`, as 'YYYY-MM-DD'.
@@ -189,7 +279,50 @@ function localDay(offset, now) {
 }
 const dayLabel = (key, long) => new Date(key + 'T12:00:00').toLocaleDateString('en-US', long ? { weekday: 'short', month: 'short', day: 'numeric' } : { month: 'short', day: 'numeric' });
 
+/* ---------- trend plots ---------- */
+// keys: day keys oldest first, starting span - 1 days before the first day plotted. pool(keys) gives
+// { n: battles, v: value or null } for those days together. Each plotted day gets its own value (day)
+// and the value pooled over the `span` days ending on it (roll). roll stays empty (v null) while its
+// window holds fewer than `min` battles, and is marked early while the window reaches back before
+// `known`, the index of the first day with data.
+function trendSeries(keys, span, pool, { known = 0, min = 1 } = {}) {
+  const out = [];
+  for (let i = span - 1; i < keys.length; i++) {
+    const r = i - span + 1 >= known ? pool(keys.slice(i - span + 1, i + 1)) : null;
+    out.push({ key: keys[i], day: pool([keys[i]]), roll: !r ? { n: 0, v: null, early: true } : r.n >= min ? r : { n: r.n, v: null } });
+  }
+  return out;
+}
+// Longer stretches are smoothed over more days: 7 for a month, 14 up to about five months, 30 beyond.
+const trendSpan = days => days <= 45 ? 7 : days <= 150 ? 14 : 30;
+// 1, 2, 2.5 or 5 times a power of ten, at least `raw`.
+function niceStep(raw) {
+  const e = Math.pow(10, Math.floor(Math.log10(raw)));
+  return e * [1, 2, 2.5, 5, 10].find(m => m * e >= raw * (1 - 1e-9));
+}
+// The value range a trend plot shows, on round steps: the rolling line, the reference value and zero
+// (for signed measures) in full, at least `minSpan` tall, and each day's own value as long as the
+// range stays within three times that height, so a lucky day cannot flatten the line. Days beyond it
+// are drawn at the edge. Clamped to [floor, ceil]. Null when there is nothing to show.
+function trendDomain(pts, ref, { minSpan = 1, floor = -Infinity, ceil = Infinity, zero = false } = {}) {
+  const fin = Number.isFinite, rolls = pts.map(p => p.roll.v).filter(fin), days = pts.map(p => p.day.v).filter(fin);
+  let core = rolls.concat(fin(ref) ? [ref] : [], zero ? [0] : []);
+  if (rolls.length < 2) core = core.concat(days);          // no line to fit: fit the days instead
+  if (!core.length) return null;
+  let lo = Math.min(...core), hi = Math.max(...core);
+  const room = (Math.max(minSpan, hi - lo) * 3 - (hi - lo)) / 2;
+  if (days.length) { lo = Math.max(Math.min(lo, ...days), lo - room); hi = Math.min(Math.max(hi, ...days), hi + room); }
+  if (hi - lo < minSpan) { const m = (lo + hi) / 2; lo = m - minSpan / 2; hi = m + minSpan / 2; }
+  const pad = (hi - lo) * 0.08;
+  lo -= pad; hi += pad;
+  if (lo < floor) { hi += floor - lo; lo = floor; }
+  if (hi > ceil) { lo = Math.max(floor, lo - (hi - ceil)); hi = ceil; }
+  const step = niceStep((hi - lo) / 5);
+  const tidy = v => +v.toPrecision(12);              // 0.6, not 0.6000000000000001
+  return { lo: tidy(Math.max(floor, Math.floor(lo / step + 1e-9) * step)), hi: tidy(Math.min(ceil, Math.ceil(hi / step - 1e-9) * step)), step };
+}
+
 if (typeof module === 'object' && module.exports) {
-  module.exports = { HOUR, DAY, PR_BANDS, WR_STEPS, CORE, Z, core, add, sub, derive, bandOf, wrBand, ymd, ymdDate, ymdLabel, parseExpected, prFrom, normDays, defaultBase, recentModel, landBetween,
-    TREND_PERIODS, median, trendStats, trendPeriods, trendDays, localDay, dayLabel };
+  module.exports = { HOUR, DAY, PR_BANDS, WR_STEPS, CORE, Z, core, add, sub, derive, bandOf, wrBand, ymd, ymdDate, ymdLabel, parseExpected, prFrom, normDays, ymdNext, mergeHistory, defaultBase, RECENT_PERIODS, recentModel, replayModel, replayCard, periodChange, landBetween,
+    TREND_PERIODS, median, trendStats, trendPeriods, trendByDay, trendDays, localDay, dayLabel, trendSeries, trendSpan, niceStep, trendDomain };
 }

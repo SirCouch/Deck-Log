@@ -85,7 +85,60 @@ test('recentModel splits daily snapshots into days and periods', () => {
   const p = { totals: s(125), days: [{ date: C.ymd(-3), s: s(100) }, { date: C.ymd(-2), s: s(110) }, { date: C.ymd(-1), s: s(110) }] };
   const m = C.recentModel(p);
   assert.deepEqual([...m.acts].map(([d, v]) => [d, v[0]]).sort(), [[C.ymd(-2), 10], [C.ymd(0), 15]].sort());
-  assert.deepEqual(m.periods.map(x => [x.label, x.s[0]]), [['Since yesterday', 15], ['Since ' + C.ymdLabel(C.ymd(-3)), 25]]);
+  assert.deepEqual(m.periods.map(x => [x.label, x.s[0]]), [['Recent', 15], ['Since ' + C.ymdLabel(C.ymd(-3)), 25]]);
+  assert.deepEqual(m.periods[0].before, s(110), 'the totals when the period began');
+});
+
+test('mergeHistory adds fresh days to the stored ones and joins the stretches they cover', () => {
+  const s = n => [n, 0, 0, 0, 0, 0];
+  const first = C.mergeHistory(null, [{ date: '20260102', s: s(10) }, { date: '20260105', s: s(20) }], ['20260101', '20260128']);
+  assert.deepEqual(first.spans, [['20260101', '20260128']]);
+  // the next refresh overlaps: one stretch, and the fresh value of a shared day wins
+  const next = C.mergeHistory(first, [{ date: '20260105', s: s(22) }, { date: '20260210', s: s(30) }], ['20260115', '20260211']);
+  assert.deepEqual(next.days.map(d => [d.date, d.s[0]]), [['20260102', 10], ['20260105', 22], ['20260210', 30]]);
+  assert.deepEqual(next.spans, [['20260101', '20260211']]);
+  // a stretch that starts the day after the last one ends joins it; a later one leaves a hole
+  assert.deepEqual(C.mergeHistory(next, [], ['20260212', '20260220']).spans, [['20260101', '20260220']]);
+  const holed = C.mergeHistory(next, [{ date: '20260501', s: s(90) }], ['20260420', '20260517']);
+  assert.deepEqual(holed.spans, [['20260101', '20260211'], ['20260420', '20260517']]);
+  // a refresh whose daily request failed adds its days but claims no cover
+  assert.deepEqual(C.mergeHistory(next, [{ date: '20260301', s: s(40) }], null).spans, next.spans);
+  assert.equal(C.ymdNext('20261231'), '20270101');
+});
+
+test('recentModel reaches back through saved history, but not across a hole in it', () => {
+  const s = n => [n, 0, 0, 0, 0, 0];
+  const days = [{ date: C.ymd(-200), s: s(100) }, { date: C.ymd(-100), s: s(300) }, { date: C.ymd(-20), s: s(380) }, { date: C.ymd(-2), s: s(395) }];
+  const whole = C.recentModel({ totals: s(400), days, spans: [[C.ymd(-210), C.ymd(0)]] });
+  assert.deepEqual(whole.periods.map(x => [x.label, x.s[0]]), [['Recent', 5], ['Last 7 days', 20], ['Last 30 days', 100], ['Last 90 days', 100], ['Last 180 days', 300]]);
+  // not opened between day -95 and day -28: what was played in the hole is unknown, so 30 and 90 days cannot be told
+  const holed = C.recentModel({ totals: s(400), days, spans: [[C.ymd(-210), C.ymd(-95)], [C.ymd(-27), C.ymd(0)]] });
+  assert.deepEqual(holed.periods.map(x => x.label), ['Recent', 'Last 7 days', 'Last 180 days']);
+});
+
+test('replayModel builds days and periods from recorded battles alone', () => {
+  const now = Date.UTC(2026, 11, 4, 12), at = days => new Date(now - days * C.DAY).toISOString().slice(0, 19);
+  const b = (days, win, damage, kills, survived) => ({ date: at(days), win, damage, kills, survived });
+  const m = C.replayModel([b(0, true, 100000, 2, true), b(0, false, 50000, 0, false), b(3, true, 80000, 1, true), b(40, false, 20000, 0, false), { date: 'not a date' }], now);
+  assert.deepEqual(m.acts.get('20261204'), [2, 1, 150000, 2, 0, 1]);
+  assert.deepEqual(m.periods.map(x => [x.label, x.s[0]]), [['Recent', 2], ['Last 7 days', 3], ['Last 30 days', 3], ['All replays', 4]]);
+  assert.deepEqual(m.periods[1].before, [1, 0, 20000, 0, 0, 0], 'compared with the replays before the period');
+  assert.equal(m.periods[3].before, null);
+  assert.equal(m.days[0].date, '20261024', 'the day before the first recorded battle');
+  assert.equal(m.replay, true);
+  assert.deepEqual(C.replayModel([], now).days, []);
+});
+
+test('periodChange marks a period as better or worse than the battles before it', () => {
+  const before = [1000, 500, 50e6, 800, 1.2e6, 400];           // 50% wins, 50,000 damage, 0.8 kills, 1,200 XP, 40% survived
+  const c = C.periodChange([20, 12, 20 * 50500, 12, 20 * 1100, 8], before);
+  assert.equal(c.wr.dir, 1); close(c.wr.diff, 10); close(c.wr.was, 50);
+  assert.equal(c.dmg.dir, 0, '1% more damage is within the margin');
+  assert.equal(c.fr.dir, -1);
+  assert.equal(c.xp.dir, -1);
+  assert.equal(c.sv.dir, 0);
+  assert.equal(C.periodChange([9, 9, 9e6, 30, 9e4, 9], before).wr, null, 'too few battles to say');
+  assert.equal(C.periodChange([20, 12, 1e6, 12, 2e4, 8], C.Z()).wr, null, 'nothing before the period');
 });
 
 test('landBetween sees an island across the line, but not one a ship is touching', () => {
@@ -174,4 +227,90 @@ test('win rate leaves out battles that ended without a result', () => {
 test('trendDays leaves out battles whose date could not be read', () => {
   const days = C.trendDays([battle(0, { date: '2026-12-02T23:05:47' }), battle(0, { date: '02.12.2026 23:05:47x' }), battle(0, { date: '' }), battle(0, { date: undefined })]);
   assert.deepEqual([...days.keys()], ['2026-12-02']);
+});
+
+// one value per day: pool() sums battles and averages the days' values, weighted by battles
+const pooled = data => ks => {
+  let n = 0, t = 0;
+  for (const k of ks) if (data[k]) { n += data[k][0]; t += data[k][0] * data[k][1]; }
+  return { n, v: n ? t / n : null };
+};
+
+test('trendSeries gives each day its own value and the value over the days up to it', () => {
+  const data = { d1: [2, 40], d3: [2, 60], d4: [1, 100] };
+  const pts = C.trendSeries(['d0', 'd1', 'd2', 'd3', 'd4'], 3, pooled(data));
+  assert.deepEqual(pts.map(p => p.key), ['d2', 'd3', 'd4'], 'plotting starts once a whole window fits');
+  assert.deepEqual(pts.map(p => p.day.v), [null, 60, 100]);
+  assert.deepEqual(pts.map(p => p.roll.n), [2, 4, 3]);
+  close(pts[1].roll.v, 50);                     // d1..d3: (2*40 + 2*60) / 4
+  close(pts[2].roll.v, (2 * 60 + 100) / 3);     // d2..d4
+});
+
+test('trendSeries leaves the line out when the window is thin or reaches before the data', () => {
+  const data = { d2: [1, 50], d3: [4, 50], d4: [1, 50] };
+  const keys = ['d0', 'd1', 'd2', 'd3', 'd4'];
+  const thin = C.trendSeries(keys, 2, pooled(data), { min: 3 });
+  assert.deepEqual(thin.map(p => p.roll.v), [null, null, 50, 50], 'd0-d1 and d1-d2 hold fewer than 3 battles');
+  assert.equal(thin[1].roll.n, 1);
+  const known = C.trendSeries(keys, 2, pooled(data), { known: 2 });
+  assert.deepEqual(known.map(p => !!p.roll.early), [true, true, false, false], 'windows that start before day 2 are not known');
+  assert.deepEqual(known.map(p => p.day.v), [null, 50, 50, 50], 'days themselves are still shown');
+});
+
+test('trendSpan smooths longer stretches over more days', () => {
+  assert.deepEqual([27, 30, 45, 46, 90, 150, 151, 400].map(C.trendSpan), [7, 7, 7, 14, 14, 14, 30, 30]);
+});
+
+test('niceStep rounds up to 1, 2, 2.5 or 5 times a power of ten', () => {
+  assert.deepEqual([0.7, 1, 1.3, 2.2, 3, 7, 12, 0.031, 2400].map(C.niceStep), [1, 1, 2, 2.5, 5, 10, 20, 0.05, 2500]);
+});
+
+const pt = (roll, day) => ({ roll: { v: roll }, day: { v: day } });
+test('trendDomain fits the line and the reference, on round steps', () => {
+  const d = C.trendDomain([pt(50, 50), pt(52, 52), pt(54, 54)], 51, { minSpan: 1 });
+  assert.ok(d.lo <= 50 && d.hi >= 54 && d.lo > 45 && d.hi < 60, JSON.stringify(d));
+  close(d.lo / d.step, Math.round(d.lo / d.step));
+  close(d.hi / d.step, Math.round(d.hi / d.step));
+});
+
+test('trendDomain keeps a lucky day from flattening the line', () => {
+  const d = C.trendDomain([pt(50, 0), pt(51, 100), pt(52, 50)], 51, { minSpan: 4, floor: 0, ceil: 100 });
+  assert.ok(d.lo > 0 && d.hi < 100, 'the days at 0% and 100% are drawn at the edge, ' + JSON.stringify(d));
+  assert.ok(d.hi - d.lo <= 4 * 3 * 2, 'three times the line, then padding and rounding to whole steps: ' + JSON.stringify(d));
+});
+
+test('trendDomain honours the smallest range, the limits and zero', () => {
+  const flat = C.trendDomain([pt(50, 50), pt(50, 50)], 50, { minSpan: 10 });
+  assert.ok(flat.hi - flat.lo >= 10 && flat.lo <= 45 && flat.hi >= 55, 'a flat line is not blown up');
+  const low = C.trendDomain([pt(1, 1), pt(2, 2)], null, { minSpan: 10, floor: 0, ceil: 100 });
+  assert.equal(low.lo, 0, 'a share never goes below zero');
+  const signed = C.trendDomain([pt(30, 30), pt(40, 40)], 35, { minSpan: 10, zero: true });
+  assert.ok(signed.lo <= 0 && signed.hi >= 40);
+  const days = C.trendDomain([pt(null, 10), pt(null, 30)], null, { minSpan: 1 });
+  assert.ok(days.lo <= 10 && days.hi >= 30, 'without a line, the days are what is fitted');
+  assert.equal(C.trendDomain([pt(null, null)], null), null);
+});
+
+test('trendByDay groups records by local day and skips unreadable dates', () => {
+  const by = C.trendByDay([{ date: '2026-12-01T21:00:00' }, { date: '2026-12-01T09:00:00' }, { date: '01.12.2026 21:00:00' }, {}]);
+  assert.deepEqual([...by.keys()], ['2026-12-01']);
+  assert.equal(by.get('2026-12-01').length, 2);
+});
+
+test('replayCard builds per-ship totals, solo and division, and records from battles', () => {
+  const c = C.replayCard([
+    { date: '2026-12-01T20:00:00', ship: 7, win: true, damage: 90000, kills: 2, survived: true, div: 0, shells: 100, hits: 30 },
+    { date: '2026-12-02T20:00:00', ship: 7, win: false, damage: 30000, kills: 0, survived: false, div: 1, shells: 50, hits: 10 },
+    { date: '2026-11-30T20:00:00', ship: 9, win: true, damage: 120000, kills: 1, survived: true, div: 0 },
+  ]);
+  assert.deepEqual(c.totals, [3, 2, 240000, 3, 0, 2]);
+  const a = c.ships.find(s => s.id === 7);
+  assert.deepEqual(a.all, [2, 1, 120000, 2, 0, 1]);
+  assert.deepEqual(a.solo, [1, 1, 90000, 2, 0, 1]);
+  assert.deepEqual(a.div, [1, 0, 30000, 0, 0, 0]);
+  assert.deepEqual(a.x, [0, 90000, 2, 0, 40, 150, 0, 0]);
+  assert.equal(a.last, Math.round(Date.parse('2026-12-02T20:00:00') / 1000));
+  assert.equal(c.last, a.last);
+  assert.deepEqual(c.records, [['Most damage', 120000, 9], ['Most kills', 2, 7]]);
+  assert.deepEqual(C.replayCard([]), { totals: [0, 0, 0, 0, 0, 0], ships: [], last: 0, records: [] });
 });
