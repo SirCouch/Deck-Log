@@ -120,7 +120,7 @@ const state = {
   appId: LS.get('appId', ''),
   theme: LS.get('theme', 'auto'),
   region: LS.get('region', 'na'),
-  view: 'stats',         // 'stats' or 'replays'
+  view: 'stats',         // 'stats', 'replays' or 'match'
   mode: 'all',
   tab: LS.get('tab', 'overview'),
   auto: LS.get('auto', false),
@@ -463,7 +463,13 @@ function modeShips(p) { return p.ships.filter(s => s[state.mode][0] > 0).map(s =
 
 function render() {
   document.querySelectorAll('.nav button').forEach(b => { if (b.dataset.v === state.view) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
-  $('#search').hidden = state.view === 'replays';
+  $('#search').hidden = state.view !== 'stats';
+  if (state.view === 'match') {
+    $('#banner').innerHTML = ''; renderFoot();
+    document.title = 'Match - Deck Log';
+    app.innerHTML = mtView();
+    return;
+  }
   if (state.view === 'replays') {
     $('#banner').innerHTML = ''; renderFoot();
     document.title = RP.cur ? `${RP.cur.raw.meta.mapName} replay - Deck Log` : 'Replays - Deck Log';
@@ -955,7 +961,7 @@ document.addEventListener('keydown', e => {
   if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('tr.row')) { e.preventDefault(); e.target.click(); }
   const c = e.target.matches && e.target.matches('svg.tc') && TRENDS[e.target.dataset.trend];
   const to = c && { ArrowLeft: c.i - 1, ArrowRight: c.i + 1, Home: 0, End: c.pts.length - 1 }[e.key];
-  if (to != null) { e.preventDefault(); trendPoint(e.target, to); }
+  if (c && to != null) { e.preventDefault(); trendPoint(e.target, to); }        // only on a trend chart: anywhere else the key is left alone
 });
 document.addEventListener('input', e => { if (e.target.id === 'f-q') { state.filter.q = e.target.value; renderShipRows(); } });
 document.addEventListener('change', e => {
@@ -1026,6 +1032,7 @@ $('#s-app').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preven
 $('#s-close').addEventListener('click', () => { const d = $('#settings'); if (d.close) d.close(); else d.removeAttribute('open'); });
 $('#s-clear').addEventListener('click', async () => {
   await DB.clear();
+  if (typeof MT !== 'undefined') { await DB.set('notes', MT.notes); MT.met = null; }      // notes are written by hand: they stay
   try { Object.keys(localStorage).filter(k => k.startsWith('decklog:') && k !== 'decklog:appId' && k !== 'decklog:theme').forEach(k => localStorage.removeItem(k)); } catch (e) { /* ignore */ }
   $('#s-clear').textContent = 'Cleared';
   state.player = null; state.snaps = []; state.sess = null; state.demo = false; state.error = null; state.ships = new Map(); state.shipsAt = 0;
@@ -1053,6 +1060,7 @@ document.addEventListener('DOMContentLoaded', async function start() {
   DESK.refreshExpected().then(r => { if (r && r.updated) loadExpected(); }, () => {});
   await rpBoot().catch(() => {});
   rpDeskBoot(desk);
+  mtBoot().catch(() => {});
   const last = LS.get('recent', [])[0];
   if (last && last.replay) openReplayPlayer(last.nick);
   else if (last && state.appId) openPlayer(last.region, last.id, last.nick);

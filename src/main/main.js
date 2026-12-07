@@ -6,8 +6,9 @@ const { app, BrowserWindow, protocol, ipcMain, dialog, shell, net, Menu, screen 
 const path = require('path');
 const fs = require('fs');
 const fsp = fs.promises;
-const { replayPath, assetPath, readJson, writeAtomic, versionsIn, listReplays, guessReplayFolder } = require('./files');
-const { findGameRoot, gameMaps } = require('./gamefiles');
+const { replayPath, assetPath, readJson, writeAtomic, versionsIn, listReplays, guessReplayFolder, ARENA_FILE, readArena } = require('./files');
+const { findGameRoot, gameMaps, gameNames, latestIdxDir } = require('./gamefiles');
+const { Worker } = require('worker_threads');
 
 const pkg = require('../../package.json');
 const ROOT = app.isPackaged ? process.resourcesPath : path.join(__dirname, '..', '..');
@@ -55,10 +56,58 @@ function knownVersions() {
   return idx;
 }
 // Map images come from the game install that holds the replay folder (DECKLOG_GAME_DIR for tests).
-let maps = null, mapsRoot = null;
-function gameMap(key) {
+let maps = null, mapsRoot = null, texts = null;
+function gameRoot() {
   const root = process.env.DECKLOG_GAME_DIR || findGameRoot(settings.replayFolder);
-  if (root !== mapsRoot) { mapsRoot = root; maps = root ? gameMaps(root) : null; }
+  if (root !== mapsRoot) { mapsRoot = root; maps = root ? gameMaps(root) : null; texts = root ? gameNames(root) : null; }
+}
+// Ship ranges for the Replay tab's circles, cut out of the install's GameParams.data (gameparams.js).
+// Reading it takes a few seconds and much memory, so it runs in a worker thread, once per game
+// build; the result (under 100 KB) is kept in userData as params-<build>.json.
+let paramsJob = null, paramsFor = '';
+function gameParams() {
+  gameRoot();
+  const root = mapsRoot, idx = root ? latestIdxDir(root) : '';
+  if (!idx) return Promise.resolve(null);
+  const build = path.basename(path.dirname(idx)), file = userFile(`params4-${build}.json`);
+  if (paramsJob && paramsFor === file) return paramsJob;
+  paramsFor = file;
+  return paramsJob = (async () => {
+    const saved = readJson(file, null);
+    if (saved && saved.ships && saved.shells) return saved;
+    const got = await new Promise(resolve => {
+      const w = new Worker(path.join(__dirname, 'gameparams.js'), { workerData: { decklogParams: root }, resourceLimits: { maxOldGenerationSizeMb: 3072 } });
+      w.once('message', m => { resolve(m && m.ok ? m.v : null); w.terminate(); });
+      w.once('error', () => resolve(null));
+      w.once('exit', () => resolve(null));
+    });
+    let got2 = got;
+    if (!got2) try { got2 = await require('./gameparams').readParams(root); } catch (e) { got2 = null; }      // no worker (or it failed): read here
+    if (!got2) { paramsJob = null; return null; }             // tried again on the next request
+    return save(got2);
+  })();
+  function save(got) {
+    try { fs.writeFileSync(file, JSON.stringify(got)); } catch (e) { /* kept in memory only */ }
+    return got;
+  }
+}
+// One ship's hull armour (triangles, mm per plate, zones) from the install, by the ship's game id.
+let geoDirs = null, geoFor = '';
+const armorMade = new Map();
+async function gameArmor(id) {
+  const params = await gameParams().catch(() => null), entry = params && params.armor && params.armor[id];
+  if (!entry) return null;
+  const key = paramsFor + ':' + id;
+  if (!armorMade.has(key)) {
+    const gp = require('./gameparams');
+    if (!geoDirs || geoFor !== paramsFor) { geoDirs = gp.geometryIndex(mapsRoot); geoFor = paramsFor; }
+    if (armorMade.size > 40) armorMade.clear();
+    armorMade.set(key, gp.shipArmor(mapsRoot, entry, geoDirs).catch(() => null));
+  }
+  return armorMade.get(key);
+}
+function gameMap(key) {
+  gameRoot();
   return maps ? maps.map(key).catch(() => null) : Promise.resolve(null);
 }
 async function serve(request) {
@@ -68,6 +117,20 @@ async function serve(request) {
     if (url.pathname === '/replay/defs/index.json') {          // waits for the network only when a replay's version is missing
       if (url.searchParams.has('recheck')) await checkDefs(true);
       return new Response(JSON.stringify(knownVersions()), { headers: { 'content-type': TYPES['.json'], 'cache-control': 'no-cache' } });
+    }
+    if (url.pathname === '/game/names.json') {          // the game's own names for ships, upgrades, skills; always answers
+      gameRoot();
+      const names = texts ? await texts.names() : null;
+      return new Response(JSON.stringify({ found: !!names, names: names || {} }), { headers: { 'content-type': TYPES['.json'], 'cache-control': 'no-cache' } });
+    }
+    if (url.pathname === '/game/params.json') {         // ship ranges from the install; always answers
+      const params = await gameParams().catch(() => null);
+      return new Response(JSON.stringify(params ? Object.assign({ found: true }, params, { armor: undefined }) : { found: false }), { headers: { 'content-type': TYPES['.json'], 'cache-control': 'no-cache' } });
+    }
+    const armorReq = /^\/game\/armor\/(\d+)\.json$/.exec(url.pathname);
+    if (armorReq) {                                 // one ship's armour model from the install; always answers
+      const armor = await gameArmor(armorReq[1]).catch(() => null);
+      return new Response(JSON.stringify(armor ? Object.assign({ found: true }, armor) : { found: false }), { headers: { 'content-type': TYPES['.json'], 'cache-control': 'no-cache' } });
     }
     const mapReq = /^\/maps\/([\w-]+)\.(png|json)$/.exec(url.pathname);
     if (mapReq) {                                   // .json always answers, so a missing map is not a failed request
@@ -106,9 +169,23 @@ function settle(full) {
     } catch (e) { /* file went away */ }
   }, 1500));
 }
+// The battle being played is announced when the game writes or removes its tempArenaInfo.json
+// (null: no battle). The same battle is announced once.
+let arenaTimer = null, arenaKey;
+function announceArena() {
+  const folder = settings.replayFolder;
+  clearTimeout(arenaTimer);
+  arenaTimer = setTimeout(async () => {
+    const a = await readArena(folder), key = a ? `${a.date}|${a.map}|${a.players.length}` : '';
+    if (settings.replayFolder !== folder || key === arenaKey) return;
+    arenaKey = key;
+    if (win && !win.isDestroyed()) win.webContents.send('arena:change', a);
+  }, 700);
+}
 async function watchFolder() {
   if (watcher) { watcher.close(); watcher = null; }
   clearInterval(poll); poll = null;
+  clearTimeout(arenaTimer); arenaKey = undefined;
   for (const t of settling.values()) clearTimeout(t);
   settling.clear();
   const folder = settings.replayFolder;
@@ -116,11 +193,14 @@ async function watchFolder() {
   for (const f of await listReplays(folder)) seen.add(path.join(folder, f.rel));       // only files that arrive from now on are "new"
   if (settings.replayFolder !== folder) return;
   const consider = name => { if (name && /\.wowsreplay$/i.test(name) && !/(^|[\\/])temp\.wowsreplay$/i.test(name)) settle(path.join(folder, name)); };
-  try { watcher = fs.watch(folder, { recursive: true }, (event, name) => consider(name && name.toString())); watcher.on('error', () => {}); }
+  const changed = name => { if (name && path.basename(name) === ARENA_FILE) announceArena(); else consider(name); };
+  try { watcher = fs.watch(folder, { recursive: true }, (event, name) => changed(name && name.toString())); watcher.on('error', () => {}); }
   catch (e) { watcher = null; }
   poll = setInterval(async () => {                                                        // safety net where file events are unreliable (network drives)
     for (const f of await listReplays(folder)) if (!seen.has(path.join(folder, f.rel))) consider(f.rel);
+    announceArena();
   }, 20000);
+  announceArena();
 }
 
 /* ---------- downloaded data ---------- */
@@ -200,11 +280,12 @@ async function start() {
   handle('desk:list', async () => listReplays(settings.replayFolder));
   handle('desk:read', async rel => { const full = replayPath(settings.replayFolder, rel); if (!full) throw new Error('That file is not in the replay folder.'); return fsp.readFile(full); });
   handle('desk:expected', refreshExpected);
+  handle('desk:arena', async () => readArena(settings.replayFolder));
 
   const bounds = savedBounds();
   win = new BrowserWindow({
     width: 1320, height: 900, ...(bounds && { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height }),
-    minWidth: 420, minHeight: 560, backgroundColor: '#0E1A22', title: 'Deck Log', show: false,
+    minWidth: 1000, minHeight: 640, backgroundColor: '#0E1A22', title: 'Deck Log', show: false,
     webPreferences: { preload: path.join(__dirname, '..', 'preload', 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   if (!process.env.DECKLOG_HEADLESS) { if (bounds && bounds.maximized) win.maximize(); win.show(); }

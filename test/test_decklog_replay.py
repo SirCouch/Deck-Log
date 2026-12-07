@@ -100,5 +100,95 @@ class TorpedoPathTest(unittest.TestCase):
         self.assertEqual(dr.torpedo_path(turned, 40.0, 900.0)[1][-1], (30.0, 10.0, 30.0))
 
 
+class DamageSplitTest(unittest.TestCase):
+    def test_weapons_fall_into_kinds(self):
+        self.assertEqual(dr.damage_kind('main_ap'), 'ap')
+        self.assertEqual(dr.damage_kind('main_cs'), 'sap')
+        self.assertEqual(dr.damage_kind('atba_he_manual'), 'sec')
+        self.assertEqual(dr.damage_kind('tpd_deep'), 'torp')
+        self.assertEqual(dr.damage_kind('tbomb'), 'air')
+        self.assertEqual(dr.damage_kind('dbomb_splash'), 'dc')
+        self.assertEqual(dr.damage_kind('from_buildings_main_he'), 'he')
+        self.assertEqual(dr.damage_kind('sea_mine'), 'other')
+
+    def test_split_adds_up_to_the_total(self):
+        # 'damage' is the total, '_avia' and '_airsupport' repeat part of another field,
+        # and the last three are damage to aircraft: none of them may be counted
+        row = {'damage': 60000, 'damage_main_ap': 30000, 'damage_atba_he': 4000, 'damage_atba_he_manual': 6000,
+               'damage_bomb': 9000, 'damage_bomb_avia': 9000, 'damage_dbomb_direct': 500, 'damage_dbomb_splash': 500,
+               'damage_dbomb_airsupport': 1000, 'damage_fire': 10000, 'damage_flood': 0,
+               'damage_airdefense': 7000, 'damage_bombers_const': 3000, 'damage_bombers_bubble': 4000,
+               'damage_shields': 50, 'received_damage_main_he': 1234.4, 'name': 'someone'}
+        split = dr.damage_split(row, 'damage_')
+        self.assertEqual(split, {'ap': 30000, 'sec': 10000, 'air': 9000, 'dc': 1000, 'fire': 10000})
+        self.assertEqual(sum(split.values()), row['damage'])
+        self.assertEqual(dr.damage_split(row, 'received_damage_'), {'he': 1234})
+
+
+class ShipBuildTest(unittest.TestCase):
+    ITEMS = {'10': ['PCM030_MainWeapon_Mod_I', 'M', 0], '11': ['PCM039_CrashCrew_Mod_I', 'M', 0], '20': ['PCM020_DamageControl_Mod_I', 'M', 1],
+             '50': ['PCY009_CrashCrewPremium', 'A', -1], '51': ['PCY010_RegenCrewPremium', 'A', -1]}
+
+    def pack(self, *vals):
+        return struct.pack('<%dI' % len(vals), *vals)
+
+    def test_reads_the_fitted_upgrade_of_each_slot_and_the_consumables(self):
+        # header, 2 hull parts, an empty list, 3 slots (the second empty), 1 flag, then consumables with one repeated
+        raw = self.pack(1, 999, 30, 2, 7, 8,  0,  3,  10, 2, 10, 11,  0, 1, 20,  20, 1, 20,  1, 77,  3, 50, 51, 50, 0)
+        self.assertEqual(dr.ship_build(raw, self.ITEMS), {'up': ['PCM030_MainWeapon_Mod_I', '', 'PCM020_DamageControl_Mod_I'],
+                                                         'co': ['PCY009_CrashCrewPremium', 'PCY010_RegenCrewPremium']})
+
+    def test_lists_signal_flags_when_the_item_table_knows_them(self):
+        items = dict(self.ITEMS, **{'77': ['PCEF005_SM_SignalFlag', 'F', -1]})
+        raw = self.pack(1, 999, 30, 2, 7, 8,  0,  1,  10, 1, 10,  2, 77, 77,  2, 50, 51)
+        self.assertEqual(dr.ship_build(raw, items), {'up': ['PCM030_MainWeapon_Mod_I'], 'co': ['PCY009_CrashCrewPremium', 'PCY010_RegenCrewPremium'],
+                                                    'sg': ['PCEF005_SM_SignalFlag']})
+
+    def test_names_consumable_types_by_game_version(self):
+        self.assertEqual(dr.consumable_names(['15', '11', '0', '123'])[8], 'regenCrew')
+        self.assertEqual(dr.consumable_names(['15', '11', '0'])[12], 'rls')
+        self.assertEqual(dr.consumable_names(['0', '7', '9'])[9], 'regenCrew', 'older versions number them differently')
+        self.assertEqual(dr.consumable_names(['x']), {})
+
+    def test_gives_up_on_a_layout_it_does_not_know(self):
+        self.assertIsNone(dr.ship_build(self.pack(1, 999, 30, 2, 7, 8,  0,  3,  77, 1, 10,  0, 0,  0, 0), self.ITEMS), 'fitted item is not an upgrade')
+        self.assertIsNone(dr.ship_build(self.pack(1, 999, 30, 2, 7, 8,  0,  40, 10, 0, 0, 0), self.ITEMS), 'too many slots')
+        self.assertIsNone(dr.ship_build(self.pack(1, 999, 30, 2, 7, 8,  0,  2,  10, 9, 10), self.ITEMS), 'cut short')
+        self.assertIsNone(dr.ship_build(b'', self.ITEMS))
+        self.assertIsNone(dr.ship_build('text', self.ITEMS))
+        self.assertIsNone(dr.ship_build(self.pack(1, 999, 30, 0, 0, 1, 10, 0), {}), 'no item table for this game version')
+
+
+class ApShellTypesTest(unittest.TestCase):
+    HE, AP = 111, 222
+
+    @staticmethod
+    def hit(outcome, collision=dr.HIT_ENTITY):
+        return (10.0, collision << 5 | outcome, 0.0, 0.0, None)
+
+    def test_one_stray_outcome_does_not_make_a_high_explosive_shell_armour_piercing(self):
+        params = {(1, i): self.HE for i in range(10)}
+        kills = {(1, i): self.hit(3) for i in range(9)}
+        kills[(1, 9)] = self.hit(0)
+        self.assertEqual(dr.ap_shell_types(params, kills), set())
+
+    def test_armour_piercing_shells_are_known_by_most_of_their_hits(self):
+        params = {(1, i): self.AP for i in range(10)}
+        params.update({(2, i): self.HE for i in range(5)})
+        kills = {(1, i): self.hit(o) for i, o in enumerate((0, 1, 2, 4, 0, 1, 3, 3))}        # two shatter like HE
+        kills.update({(2, i): self.hit(3) for i in range(5)})
+        self.assertEqual(dr.ap_shell_types(params, kills), {self.AP})
+
+    def test_hits_are_counted_across_every_ship_firing_the_shell(self):
+        params = {(1, 0): self.HE, (2, 0): self.HE, (2, 1): self.HE, (2, 2): self.HE}
+        kills = {(1, 0): self.hit(0), (2, 0): self.hit(3), (2, 1): self.hit(3), (2, 2): self.hit(3)}
+        self.assertEqual(dr.ap_shell_types(params, kills), set(), 'the one ship whose only hit read 0 is outvoted')
+
+    def test_only_hits_on_ships_count(self):
+        params = {(1, 0): self.HE, (1, 1): self.HE}
+        kills = {(1, 0): self.hit(0, collision=1), (1, 1): self.hit(0, collision=0), (9, 9): self.hit(0)}
+        self.assertEqual(dr.ap_shell_types(params, kills), set())
+
+
 if __name__ == '__main__':
     unittest.main()

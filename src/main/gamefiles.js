@@ -127,4 +127,44 @@ function gameMaps(root, scan = scanMaps) {
   };
 }
 
-module.exports = { parseIdx, readEntry, battleSize, findGameRoot, latestIdxDir, scanMaps, gameMaps };
+// The game's own English names, from bin/<build>/res/texts/en/LC_MESSAGES/global.mo (a gettext
+// catalogue: a table of key offsets and a table of text offsets). Only what the page shows is kept:
+// ships (IDS_PBSB110), upgrades (IDS_TITLE_PCM...), captain skills (IDS_SKILL_...), consumables
+// (IDS_DOCK_CONSUME_TITLE_...) and achievements (IDS_ACHIEVEMENT_...).
+const NAME_KEYS = /^IDS_(?:P[A-Z]{3}\d{3}|TITLE_PCM\w+|SKILL_(?!DESC_)\w+|DOCK_CONSUME_TITLE_\w+|ACHIEVEMENT_(?!DESCRIPTION_)\w+|PCEF\d+_\w+?_SIGNALFLAG|BATTLEHINT_TYPE_CONSUMABLE_\w+)$/;
+function parseMo(buf, keep = NAME_KEYS) {
+  if (buf.length < 28 || buf.readUInt32LE(0) !== 0x950412de) throw new Error('not a text catalogue');
+  const n = buf.readUInt32LE(8), keys = buf.readUInt32LE(12), texts = buf.readUInt32LE(16), out = {};
+  if (n > 500000 || keys + n * 8 > buf.length || texts + n * 8 > buf.length) throw new Error('text catalogue is damaged');
+  const str = table => { const len = buf.readUInt32LE(table), at = buf.readUInt32LE(table + 4); return at + len <= buf.length ? buf.toString('utf8', at, at + len) : ''; };
+  for (let i = 0; i < n; i++) {
+    const key = str(keys + i * 8);
+    if (!keep.test(key)) continue;
+    const text = str(texts + i * 8).replace(/\u00a0/g, ' ').trim();
+    if (text && text.length <= 80) out[key] = text;
+  }
+  return out;
+}
+function latestTexts(root) {
+  let builds = [];
+  try { builds = fs.readdirSync(path.join(root, 'bin')).filter(d => /^\d+$/.test(d)).sort((a, b) => b - a); } catch (e) { return ''; }
+  for (const b of builds) { const f = path.join(root, 'bin', b, 'res', 'texts', 'en', 'LC_MESSAGES', 'global.mo'); try { if (fs.statSync(f).isFile()) return f; } catch (e) { /* older build without texts */ } }
+  return '';
+}
+// names() -> { KEY: text } or null. Read once, and again when the game installs a new build.
+function gameNames(root) {
+  let file = '', at = 0, names = null;
+  return {
+    async names() {
+      const now = latestTexts(root);
+      if (!now) return null;
+      try {
+        const st = await fsp.stat(now);
+        if (now !== file || st.mtimeMs !== at || !names) { names = parseMo(await fsp.readFile(now)); file = now; at = st.mtimeMs; }
+      } catch (e) { names = null; }
+      return names;
+    },
+  };
+}
+
+module.exports = { parseIdx, readEntry, battleSize, findGameRoot, latestIdxDir, scanMaps, gameMaps, parseMo, latestTexts, gameNames };

@@ -27,8 +27,13 @@ analysed as soon as it ends.
   counts from zero; until you press it the first time, a session starts after your last break
   of four hours or more.
 - Saved stats show instantly on reopen, then refresh in the background
-- Replays: new battles are analysed when they finish; compare any two players
-  in a battle on positioning, aim and angling
+- Match: when a battle loads, everyone in it with their Random battle win rate, PR, average damage
+  and battles, in the ship they are in or for the whole account, with team averages, how often you
+  have met each player in your analysed replays, and your own notes on them
+- Replays: new battles are analysed when they finish. Each opens on a scoreboard of every
+  player (damage dealt and taken by type, spotting and potential damage, ribbons, achievements,
+  who damaged and sank whom, chat), and any two players can be compared on positioning, aim
+  and angling
 
 ## Install
 
@@ -62,13 +67,28 @@ Then:
   (`replay/engine.zip`) does need a new installer.
 
 The page inside the app has no Node or file-system access. It can ask the main
-process for exactly seven things (list and read `.wowsreplay` files inside the
-chosen folder, choose the folder, and so on), and a content policy limits it to
+process for exactly nine things (list and read `.wowsreplay` files inside the
+chosen folder, choose the folder, read the line-up of the battle being played, and so on), and a content policy limits it to
 its own files and Wargaming's API.
 
 Settings, window position and downloaded data live in `%APPDATA%\Deck Log`.
 Stats, sessions and analysed replays live in the app's own storage; **Clear
 saved stats** in Settings empties it.
+
+## Match
+
+The game keeps a `tempArenaInfo.json` in the replay folder from the moment a battle loads until
+it ends, naming every player and ship. Deck Log reads it and asks Wargaming for each player's
+Random battle stats: 26 requests for a 12 v 12 battle (one for the accounts, one for their
+totals, one per player for their ships). Click a player to open their full stats page.
+
+- The stats need an application ID. Times met and notes work without one.
+- The file does not say which server the battle is on; players are looked up on the server
+  chosen at the top of the window.
+- Times met counts the analysed replays a player appears in, so it grows as replays are analysed.
+- Notes are kept on your computer per server and player name, so a player who changes name
+  loses theirs. **Clear saved stats** leaves them alone.
+- Clans are not shown, and bots and hidden profiles have no stats.
 
 ## Replays
 
@@ -77,7 +97,146 @@ the install. You can also add files by hand or drop them on the window, and pick
 any two players in a battle to compare. Files are read on your computer and
 never uploaded.
 
-What it measures, for every ship the recording player's client could see:
+A battle opens on its **Scoreboard**, laid out like the Replay Inspector of
+[WoWs Toolkit](https://github.com/landaire/wows-toolkit) and using its rules for every figure.
+Allies and enemies are listed with: player (ship class, division letter, clan tag in the clan's
+colour, hidden-profile and disconnection marks), ship, captain skill points, PR, MC, base XP, raw
+XP, kills, observed damage, actual damage, received damage, spotting damage, potential damage,
+hits, heals, distance travelled and time lived. Actual, received, spotting and potential damage
+have a bar for the player's share of the team's total, and actual and received damage a thin bar
+split by weapon. Hover a figure for its breakdown: damage by type with percentages, the parts of
+PR and MC, the kills, the skills by point cost. Click a heading to sort (descending, ascending,
+then back to ship class), drag a heading to move its column, and right-click a heading to choose
+the columns.
+
+Click a row for the player's achievements, ribbons, fires, floods and citadels, accuracy, the
+build (captain skills by point cost, upgrades, signals, consumables used and left), damage dealt
+and received by type, and the damage to and from each ship with its share. Right-click a row to
+open the build in ShipTool or WoWs ShipBuilder, copy a build link, open the player's WoWS Numbers
+page or their Deck Log card, set a nickname or a note (the same notes as the Match view), and copy
+the cell, the row or the table as text or Markdown.
+
+Above the table are the outcome, the recording player's net credits (hover for the whole sum:
+premium, bonuses, service, ammunition, signals, and ship, free and commander XP), damage, base XP,
+kills, PR and MC, and the two teams' damage. **Chat** and **Match Timeline** open beside the
+table. The timeline lists heavy damage (more than a quarter of a ship's health inside three
+seconds), sinkings, capture areas contested, being captured and captured, radar, changes of team
+advantage and disconnections; filter it by kind or search it, and click an event to see that
+moment on the map. **Results: JSON** and **Results: CSV** save the battle in the toolkit's export
+shapes.
+
+**MC** is the toolkit's Match Contribution (version 6): damage with destroyer and submarine
+damage counted 1.2 times, kills, share of the team's damage, fire drawn, spotting, objective
+points, anti-air and critical bursts, about 1,130 for an average battle. The toolkit's
+torpedo-warning bonus is left out, so a destroyer that spotted torpedoes for its team scores a
+little lower here. Most of this comes from the results the game sends at the end of the battle,
+so it is missing when the recording stopped before then; observed damage, heals, consumables and
+bursts hold only what the recorder's client saw.
+
+A battle has five tabs: Scoreboard, Replay, Builds, Armour and Compare two players.
+
+**Replay** plays the whole battle on the map, in the manner of the toolkit's replay renderer:
+every ship as a hull pointing where it heads (the recorder, division mates, allies and enemies
+each in their own colour), with health bars, names, a wedge where the guns point, a flame mark
+on a burning ship and the consumables in use (RADAR, HYDRO, SMOKE, HEAL and so on) under it.
+Capture areas show their owner and fill as they are captured, smoke screens and aircraft are
+drawn, shells carry a tip coloured by ammunition, and torpedoes run with their wakes. Over the
+map are the score with each side's time to win, the battle clock, the team advantage, the kill
+feed, the chat and the result. An enemy that is not detected stays, dimmed, where it was last
+seen; a cross marks a wreck.
+
+Under the map: a time slider, start and end, previous and next event, ten seconds back and
+forward, play, and speeds from 1 to 60 times. Space plays and pauses, Left and Right step ten
+seconds (with Shift, to the previous or next event), Up and Down change the speed. The wheel
+zooms on the pointer, dragging pans and a double-click resets. **Display** switches each layer
+on or off (also ship names, heat trails, speed trails, sightlines and the team rosters),
+**Event Timeline** lists the battle's events to jump to, and **Draw** has an arrow, freehand,
+line, circle, rectangle, triangle, a ruler in kilometres, a ship marker and an eraser, in six
+colours. Right-click a ship to show its trail, open it on the scoreboard or compare it.
+
+With a World of Warships install, a circle shows the reach of radar, hydroacoustic search, a
+hydrophone or submarine surveillance while it is in use, and a ship's menu adds its range
+circles: detection (with the concealment upgrade and skills of its build), main battery and
+secondaries (with their range upgrades and skills), torpedoes, radar and hydro. These come from
+the install's `GameParams.data`, read once per game update (a few seconds) and kept as a small
+file in the app's data folder. Torpedo range is the longest of the ship's torpedo options, as
+in the toolkit. There is no video export and no merged view of several players' replays.
+
+**Builds** lists what every ship in the battle was fitted with: the upgrade in each slot, the
+captain's skills and the consumables. Names come from your World of Warships install; without
+one the game's internal names are shown.
+
+**Armour** sends every recorded shell hit again through the struck ship's real armour, after the
+armour viewer of WoWs Toolkit. Pick a ship and whether to see the hits it took or dealt; each salvo
+shows the range the shells really flew, their flight time, angle of fall, arrival speed and the
+penetration left at that range (from the firing ship's own shell in the game files), and the angle
+the target really presented. A picture of the target as the shell saw it is coloured by what a shell
+landing on each spot does (citadel, penetration, overpenetration, ricochet, no penetration), which
+gives the chance of each result for a shell that hits; dots mark where the salvo's shells really
+struck, and a cross the area where they would have done most. Below, each shell is followed plate
+by plate (thickness, angle to the plate, armour to defeat against what the shell brings, ricochet
+chance, where the fuse fired) and set beside the result the server reported.
+
+The salvo opens with a 3D armour model you can turn (drag), zoom (wheel) and move (right drag):
+the ship's hull, superstructure, turrets and secondary mounts read from the game files, coloured
+by plate thickness on the game's own scale as in the WoWs Toolkit armour viewer. Each shell is a
+numbered line arriving at its real angle of fall over a level reference line, with a marker on
+every plate it struck (green, yellow or red by how close the strike was to a ricochet), its path
+on through the ship, and a white marker where the fuse fired. Parts of the ship can be hidden,
+the armour made see-through, and every recorded hit on the ship shown at once. Pointing at a
+plate gives its thickness.
+
+What it rests on, measured on real battles: the angle to the plate that the server reports agrees
+with a plate of the model on the shell's line within about 1 degree for half of the hits and 3
+degrees for three quarters. The server also reports the velocity a shell left its first contact
+with, and a shell turned as a mirror would turn it is taken to have glanced off and is followed
+from there. The model's final result matches the server's for roughly 55 to 60 in 100 AP hits.
+The gaps: main turrets are turned to where the ship was aiming when the shell landed, all
+together and each within its arc, which is right for a ship that has had time to train its guns
+and not for one still turning them; secondary mounts stand as built (a hit whose recorded angle
+fits no plate is marked); the hull is the ship's top one, whatever was fitted; a ship's
+position between position reports is estimated; the replay does not name the ship a shell struck
+(it is the enemy whose hull the impact lies on); high explosive hits all carry one result code;
+the target's roll and pitch are ignored; and a replay holds only what the recording player's
+client was sent. It needs the World of Warships install beside the replay folder.
+
+Under Replays, **Ships** adds every analysed battle up by ship, all players together or only
+the recording player: battles, win rate, damage, kills, main-battery hit rate, lead and miss
+(from the salvos the recorder's client saw), and how often the ship was hit broadside. Click a
+ship for the share of its recorded builds carrying each upgrade per slot, each captain skill and
+each consumable. **Popularity matrix** puts the ships of one type against the skills or upgrades,
+each cell the percentage of that ship's builds with it. Battles analysed before builds were read
+are analysed again by themselves when their replay file is still in the folder.
+
+**PR** on the scoreboard, in the battle list and in the session is the toolkit's: the Personal
+Rating formula applied to the battle's damage, kills and result against the ship's server
+averages, with the recording player's result used for every player in the battle.
+
+**Battles** lists every analysed battle the way the toolkit's replay listing does: grouped by
+date or by ship (or not at all) under headings with the number of battles and the win-loss
+record, which counts Random and Ranked battles unless you choose all modes. A row shows the
+ship and map, result, PR, MC, damage, kills, the battle's length and whether the ship survived,
+and division mates; **Listing options** switches each of these on or off, along with Deck Log's
+own aim and angling columns. Right-click a battle (or use its ... button) to open it on a chosen
+tab, set or add it to the session, copy its name, or remove it; right-click a heading to put
+the whole group in the session.
+
+**Session** adds a set of battles up: battles, wins and losses, average damage and frags, PR
+and MC, the best game by kills and by damage, free XP, credits earned and net credits, then a
+table and a bar chart by ship, and the battles themselves. A manual session holds the battles
+that finish while Deck Log is open plus whatever you set or add from the list, and is kept
+between runs; "Since the app opened" holds only the battles started since then. Filter by solo
+or division play, and copy the ship table as Markdown or CSV.
+
+The library has a **search** box. Any word looks in the map, ship and player names; `win`,
+`loss` and a class (`dd`, `ca`, `bb`, `cv`, `ss`) work by themselves; `map:`, `ship:`,
+`player:`, `mode:`, `div:`, `tier:`, `class:`, `result:` and `date:2026-12` look in one field;
+and `damage`, `kills`, `hit`, `pr`, `mc` and `tier` compare with `>=`, `<=`, `>`, `<` or `=`
+(`damage>=100k`). The line under it gives the win rate and the average damage, PR and MC of
+what is listed.
+
+**Compare two players** has the detailed measures, with its own map. What it measures, for every ship the recording player's
+client could see:
 
 - **Positioning.** Track on the map with a time slider, distance to the nearest
   spotted enemy over time, how far the ship pushed toward the enemy spawn,
@@ -88,6 +247,9 @@ What it measures, for every ship the recording player's client could see:
   they landed, and every torpedo the recorder's client saw runs along its recorded track,
   including the course changes of homing torpedoes, and is marked where it struck a ship. Each
   takes the colour of player A, player B, A's team or the other team.
+- **Names, health and events.** Tick **Names and health** for a name and a health bar by every
+  ship in view, and read the last sinkings and chat lines under the map as the battle plays.
+  Detection and gun range circles are not drawn: ship ranges are not in the replay.
 - **Islands and sightlines.** The map shows the real islands, and at any moment
   a line from player A to each enemy whose position is known: solid over open
   water, dashed red where an island is in the way.
@@ -181,8 +343,10 @@ Layout:
 ```
 src/main/       Electron main process: decklog:// file server, replay folder watcher, downloads,
                 gamefiles.js (reads map images out of the game's archives)
-src/preload/    the seven-method bridge the page may call
-src/renderer/   the page: index.html, app.css, calc.js (pure maths), app.js (stats), replays.js
+src/preload/    the nine-method bridge the page may call
+src/renderer/   the page: index.html, app.css, calc.js (pure maths), app.js (stats), replays.js, match.js,
+                inspect.js (the scoreboard), render.js (the Replay tab), library.js (battle list, session),
+                skillgrid.js (captain skill costs)
 replay/         analysis worker, engine.zip, defs/ per game version, Pyodide runtime
 tools/replay/   engine source and the script that rebuilds replay/
 test/           tests

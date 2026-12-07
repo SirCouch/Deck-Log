@@ -92,3 +92,26 @@ test('listReplays finds finished replays newest first', async () => {
 test('guessReplayFolder only looks on Windows', () => {
   assert.equal(F.guessReplayFolder({}, 'linux'), '');
 });
+
+test('arenaFrom keeps the players of the battle being played and drops everything else', () => {
+  const raw = { dateTime: '05.12.2026 17:47:54', mapName: 'spaces/47_Sleeping_Giant', matchGroup: 'pvp', playerName: 'Me', weatherParams: { 0: ['x'] },
+    vehicles: [{ shipId: 3759585072, relation: 2, id: 1, name: 'Foe' }, { shipId: 4179572688, relation: 0, id: 2, name: 'Me' },
+      { shipId: 'x', relation: 1, name: 'BadShip' }, { shipId: 5, relation: 7, name: 'BadSide' }, { shipId: 5, relation: 1, name: '' }, null] };
+  assert.deepEqual(F.arenaFrom(raw, 123), { at: 123, date: '05.12.2026 17:47:54', map: '47_Sleeping_Giant', mode: 'pvp', me: 'Me',
+    players: [{ name: 'Foe', ship: 3759585072, rel: 2 }, { name: 'Me', ship: 4179572688, rel: 0 }] });
+  for (const bad of [null, 'text', {}, { vehicles: 'none' }, { vehicles: [] }]) assert.equal(F.arenaFrom(bad, 1), null);
+  assert.equal(F.arenaFrom({ vehicles: [{ shipId: 1, relation: 1, name: 'n'.repeat(90) }] }).players[0].name.length, 40);
+});
+
+test('readArena reads tempArenaInfo.json from the replay folder, null when no battle is running', async () => {
+  const dir = tmp();
+  assert.equal(await F.readArena(dir), null);
+  assert.equal(await F.readArena(''), null);
+  fs.writeFileSync(path.join(dir, F.ARENA_FILE), '{"vehicles": [{"shipId": 7, "relation": 1, "name": "A"}], "mapName": "spaces/01_x"');     // cut short: still being written
+  assert.equal(await F.readArena(dir), null);
+  fs.writeFileSync(path.join(dir, F.ARENA_FILE), '{"vehicles": [{"shipId": 7, "relation": 1, "name": "A"}], "mapName": "spaces/01_x"}');
+  const a = await F.readArena(dir);
+  assert.equal(a.map, '01_x');
+  assert.deepEqual(a.players, [{ name: 'A', ship: 7, rel: 1 }]);
+  assert.ok(a.at > 0);
+});

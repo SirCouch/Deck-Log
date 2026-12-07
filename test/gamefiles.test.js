@@ -136,3 +136,34 @@ test('gameMaps reads the index again after a failed read, instead of keeping the
   assert.equal((await maps.map('20_NE_two_brothers')).size, 1400, 'and the next one works');
   assert.equal(calls, 2);
 });
+
+// A gettext catalogue: header, a table of (length, offset) per key, the same per text, then the strings.
+function buildMo(pairs) {
+  const keys = Object.keys(pairs).map(k => Buffer.from(k)), texts = Object.values(pairs).map(t => Buffer.from(t)), n = keys.length;
+  const head = Buffer.alloc(28 + n * 16);
+  head.writeUInt32LE(0x950412de, 0); head.writeUInt32LE(n, 8); head.writeUInt32LE(28, 12); head.writeUInt32LE(28 + n * 8, 16);
+  let off = head.length; const parts = [head];
+  [keys, texts].forEach((list, t) => list.forEach((b, i) => { head.writeUInt32LE(b.length, 28 + t * n * 8 + i * 8); head.writeUInt32LE(off, 28 + t * n * 8 + i * 8 + 4); parts.push(b, Buffer.from([0])); off += b.length + 1; }));
+  return Buffer.concat(parts);
+}
+
+test('parseMo keeps the names the page shows and nothing else', () => {
+  const mo = buildMo({ IDS_PBSB110: 'Conqueror', IDS_PBSB110_DESCR: 'A long history', IDS_TITLE_PCM030_MAINWEAPON_MOD_I: 'Main Armaments Modification\u00a01',
+    IDS_SKILL_DETECTION_VISIBILITY_RANGE: 'Concealment Expert', IDS_SKILL_DESC_DETECTION_VISIBILITY_RANGE: 'Hides', IDS_DOCK_CONSUME_TITLE_PCY009_CRASHCREWPREMIUM: 'Damage Control Party',
+    IDS_ACHIEVEMENT_FIRST_BLOOD: 'First Blood', IDS_ACHIEVEMENT_DESCRIPTION_FIRST_BLOOD: 'Be the first', IDS_BATTLE_HINT: 'Press F', IDS_PASD001: 'x'.repeat(200) });
+  assert.deepEqual(G.parseMo(mo), { IDS_PBSB110: 'Conqueror', IDS_TITLE_PCM030_MAINWEAPON_MOD_I: 'Main Armaments Modification 1', IDS_SKILL_DETECTION_VISIBILITY_RANGE: 'Concealment Expert',
+    IDS_DOCK_CONSUME_TITLE_PCY009_CRASHCREWPREMIUM: 'Damage Control Party', IDS_ACHIEVEMENT_FIRST_BLOOD: 'First Blood' });
+  assert.throws(() => G.parseMo(Buffer.from('not a catalogue, just some text here')));
+  const cut = buildMo({ IDS_PBSB110: 'Conqueror' }); cut.writeUInt32LE(900000, 8);
+  assert.throws(() => G.parseMo(cut));
+});
+
+test('gameNames reads the newest build that has texts, null when there is none', async () => {
+  const root = tmp('decklog-names-');
+  assert.equal(await G.gameNames(root).names(), null);
+  const put = (build, pairs) => { const d = path.join(root, 'bin', build, 'res', 'texts', 'en', 'LC_MESSAGES'); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, 'global.mo'), buildMo(pairs)); };
+  put('900', { IDS_PASB001: 'Old name' });
+  put('1200', { IDS_PASB001: 'New name' });
+  fs.mkdirSync(path.join(root, 'bin', '5000'), { recursive: true });                  // a newer build with no texts yet
+  assert.deepEqual(await G.gameNames(root).names(), { IDS_PASB001: 'New name' });
+});

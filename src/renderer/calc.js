@@ -322,7 +322,736 @@ function trendDomain(pts, ref, { minSpan = 1, floor = -Infinity, ceil = Infinity
   return { lo: tidy(Math.max(floor, Math.floor(lo / step + 1e-9) * step)), hi: tidy(Math.min(ceil, Math.ceil(hi / step - 1e-9) * step)), step };
 }
 
+/* ---------- replay scoreboard ---------- */
+// One scoreboard figure for a player of a replay summary, null when the battle did not record it.
+// xp, dmg, kills, spot, pot and life are stored as they are; the rest are worked out here.
+function scoreValue(p, k) {
+  const r = p && p.res;
+  if (!r) return null;
+  if (k === 'taken') return r.rd ? Object.values(r.rd).reduce((t, x) => t + x, 0) : null;
+  if (k === 'fires') return r.rib ? r.rib.BURN || 0 : null;
+  if (k === 'cits') return r.rib ? r.rib.CITADEL || 0 : null;
+  if (k === 'hit') return r.shots ? r.hits / r.shots * 100 : null;
+  return typeof r[k] === 'number' ? r[k] : null;
+}
+// 'BASE_CAPTURE_ASSIST' -> 'Base capture assist': a readable label for a game constant with no label of its own.
+function tidyName(raw) {
+  const t = String(raw == null ? '' : raw).replace(/_+/g, ' ').trim().toLowerCase();
+  return t.charAt(0).toUpperCase() + t.slice(1);
+}
+
+/* ---------- the battle being played ---------- */
+// '47_Sleeping_Giant' -> 'Sleeping Giant', '15_NE_north' -> 'North': the same rule as the engine's _map_title.
+function mapTitle(key) {
+  let parts = String(key || '').split('_').filter(Boolean);
+  if (parts.length && (/^\d+$/.test(parts[0]) || (parts[0].length <= 3 && /^\d+$/.test(parts[0].slice(1))))) parts = parts.slice(1);
+  if (parts.length && /^[A-Z]{2}$/.test(parts[0])) parts = parts.slice(1);
+  return parts.map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ') || String(key || '');
+}
+// rosters: [{ d: ISO date, n: [lower-case names in that battle] }] -> Map name -> { n: battles together, last: newest date }
+function metCounts(rosters) {
+  const out = new Map();
+  for (const r of rosters) {
+    if (!r || !Array.isArray(r.n)) continue;
+    for (const name of new Set(r.n)) {
+      const m = out.get(name) || { n: 0, last: '' };
+      m.n++; if (String(r.d || '') > m.last) m.last = String(r.d || '');
+      out.set(name, m);
+    }
+  }
+  return out;
+}
+
+/* ---------- one battle rated on the Personal Rating scale ---------- */
+// The PR formula for a single battle in one ship, from its damage and kills against that ship's
+// server averages. The win term is held at the average (150 points): one win or loss says little
+// about one player. null when the ship has no averages yet.
+function battlePr(expected, shipId, damage, kills) {
+  const e = expected && expected.get(shipId);
+  if (!e || typeof damage !== 'number' || !(damage >= 0)) return null;
+  return 700 * Math.max(0, (damage / e[0] - 0.4) / 0.6) + 300 * Math.max(0, ((kills || 0) / e[1] - 0.1) / 0.9) + 150;
+}
+
+/* ---------- the replay listing and session stats (after WoWs Toolkit) ---------- */
+// items: battles, newest first, each { date, shipName, result, rated }. by: 'date' | 'ship' | 'none'.
+// -> [{ key, name, items, w, l, wr }]: a group's record counts Random and Ranked battles unless allModes.
+function groupBattles(items, by, allModes) {
+  if (by !== 'date' && by !== 'ship') return [{ key: '', name: '', items: items.slice(), w: 0, l: 0, wr: null }];
+  const groups = new Map();
+  for (const it of items) {
+    let key, name;
+    if (by === 'ship') key = name = it.shipName || 'Unknown ship';
+    else { const d = new Date(it.date); if (isNaN(d)) key = name = 'Unknown date'; else { key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; name = d.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' }); } }
+    let g = groups.get(key);
+    if (!g) groups.set(key, g = { key, name, items: [], w: 0, l: 0, wr: null });
+    g.items.push(it);
+    if (allModes || it.rated) { if (it.result === 'win') g.w++; else if (it.result === 'loss') g.l++; }
+  }
+  const out = [...groups.values()];
+  for (const g of out) g.wr = g.w + g.l ? g.w / (g.w + g.l) * 100 : null;
+  if (by === 'ship') out.sort((x, y) => y.items.length - x.items.length || (x.name < y.name ? -1 : 1));
+  return out;
+}
+// items: battles { ship (id), shipName, result, damage, kills, mc, net, gross, fxp }. -> totals and a row per ship,
+// most played first. PR is the Personal Rating of the battles together; MC the mean of the battles that have one.
+function sessionStats(items, expected) {
+  const tally = list => {
+    const done = list.filter(x => x.result === 'win' || x.result === 'loss'), w = done.filter(x => x.result === 'win').length, dm = list.filter(x => x.damage != null), mcs = list.filter(x => x.mc != null);
+    const by = new Map();
+    for (const x of dm) { const s = by.get(x.ship) || [0, 0, 0, 0]; s[0]++; s[1] += x.result === 'win' ? 1 : 0; s[2] += x.damage; s[3] += x.kills || 0; by.set(x.ship, s); }
+    return { n: list.length, w, l: done.length - w, wr: done.length ? w / done.length * 100 : null, dmg: dm.length ? dm.reduce((t, x) => t + x.damage, 0) / dm.length : null,
+      kills: dm.length ? dm.reduce((t, x) => t + (x.kills || 0), 0) / dm.length : null, pr: prFrom(expected, [...by].map(([id, s]) => ({ id, s }))), mc: mcs.length ? mcs.reduce((t, x) => t + x.mc, 0) / mcs.length : null };
+  };
+  const all = tally(items), ships = new Map(), total = k => { const l = items.filter(x => x[k] != null); return l.length ? l.reduce((t, x) => t + x[k], 0) : null; };
+  for (const x of items) { const k = x.ship || x.shipName; if (!ships.has(k)) ships.set(k, []); ships.get(k).push(x); }
+  const best = items.filter(x => x.kills != null).sort((x, y) => y.kills - x.kills)[0], max = items.filter(x => x.damage != null).sort((x, y) => y.damage - x.damage)[0];
+  return Object.assign(all, { best: best ? { name: best.shipName, kills: best.kills } : null, max: max ? { name: max.shipName, damage: max.damage } : null, fxp: total('fxp'), gross: total('gross'), net: total('net'),
+    ships: [...ships.values()].map(l => Object.assign(tally(l), { ship: l[0].ship, name: l[0].shipName })).sort((x, y) => y.n - x.n || (x.name < y.name ? -1 : 1)) });
+}
+
+/* ---------- searching the replay library ---------- */
+// "win bb damage>=100000 map:north" -> a test for one battle { map, ship, name, cls, tier, result,
+// damage, kills, hit, pr, date }. Words must all match. key:text looks in one field (result, map,
+// ship, player, class, tier, date); key>=number compares damage, kills, hit, pr or tier; any other
+// word is looked for in the map, ship and player names, or is a result or a class by itself.
+const QUERY_NUM = { damage: 'damage', dmg: 'damage', kills: 'kills', hit: 'hit', hits: 'hit', pr: 'pr', mc: 'mc', tier: 'tier' };
+const QUERY_CLS = { dd: 'DD', destroyer: 'DD', ca: 'CA', cl: 'CA', cruiser: 'CA', bb: 'BB', battleship: 'BB', cv: 'CV', carrier: 'CV', ss: 'SS', sub: 'SS', submarine: 'SS' };
+const QUERY_RES = { win: 'win', won: 'win', victory: 'win', loss: 'loss', lost: 'loss', defeat: 'loss', draw: 'draw' };
+function replayQuery(q) {
+  const tests = [], has = (v, w) => String(v || '').toLowerCase().includes(w);
+  for (const raw of String(q || '').toLowerCase().split(/\s+/).filter(Boolean)) {
+    const cmp = /^([a-z]+)(>=|<=|>|<|=)(-?\d+(?:\.\d+)?)(k?)$/.exec(raw), kv = /^([a-z]+):(.+)$/.exec(raw);
+    if (cmp && QUERY_NUM[cmp[1]]) {
+      const f = QUERY_NUM[cmp[1]], n = +cmp[3] * (cmp[4] ? 1000 : 1), op = cmp[2];
+      tests.push(r => r[f] != null && (op === '>=' ? r[f] >= n : op === '<=' ? r[f] <= n : op === '>' ? r[f] > n : op === '<' ? r[f] < n : Math.round(r[f]) === n));
+    } else if (kv) {
+      const k = kv[1], v = kv[2];
+      if (k === 'result' || k === 'outcome') tests.push(r => r.result === (QUERY_RES[v] || v));
+      else if (k === 'class') tests.push(r => r.cls === (QUERY_CLS[v] || v.toUpperCase()));
+      else if (k === 'tier') tests.push(r => String(r.tier) === v);
+      else if (k === 'map') tests.push(r => has(r.map, v));
+      else if (k === 'ship') tests.push(r => has(r.ship, v));
+      else if (k === 'player' || k === 'name') tests.push(r => has(r.name, v));
+      else if (k === 'date') tests.push(r => String(r.date || '').startsWith(v));
+      else if (k === 'mode') tests.push(r => has(r.mode, v));
+      else if (k === 'div' || k === 'division') tests.push(r => (r.div || []).some(n => has(n, v)));
+      else tests.push(() => false);
+    } else if (QUERY_RES[raw]) tests.push(r => r.result === QUERY_RES[raw]);
+    else if (QUERY_CLS[raw]) tests.push(r => r.cls === QUERY_CLS[raw] || has(r.ship, raw));
+    else tests.push(r => has(r.map, raw) || has(r.ship, raw) || has(r.name, raw));
+  }
+  return r => tests.every(t => t(r));
+}
+
+/* ---------- builds and ship stats from replays ---------- */
+// The game's own name for a thing, from the names its install provides ({ IDS_...: text }), '' when it
+// has none. kind: ship (code such as PBSB110), up (upgrade), co (consumable), sk (captain skill), ach.
+const snakeUp = s => String(s).replace(/([a-z0-9])([A-Z])/g, '$1_$2').toUpperCase();
+function gameName(names, kind, id) {
+  if (!names || !id) return '';
+  const u = String(id).toUpperCase();
+  const key = kind === 'ship' ? 'IDS_' + u : kind === 'up' ? 'IDS_TITLE_' + u : kind === 'co' ? 'IDS_DOCK_CONSUME_TITLE_' + u
+    : kind === 'sk' ? 'IDS_SKILL_' + snakeUp(id) : kind === 'ach' ? 'IDS_ACHIEVEMENT_' + u : kind === 'sg' ? 'IDS_' + u : kind === 'cons' ? 'IDS_BATTLEHINT_TYPE_CONSUMABLE_' + u : '';
+  return (key && names[key]) || '';
+}
+// A name to show: the game's, else the internal one made readable (PCM030_MainWeapon_Mod_I -> Main Weapon Mod I).
+function buildLabel(names, kind, id) {
+  return gameName(names, kind, id) || String(id || '').replace(/^P[A-Z]{2,3}\d+_/, '').replace(/_/g, ' ').replace(/([a-z0-9])([A-Z])/g, '$1 $2').trim() || 'Unknown';
+}
+// Adds up per-battle ship records ({ ps: [player rows] }, written by shRecord in replays.js) by ship.
+// A row: si/id/sn/c/t identify the ship, me marks the recording player, w is 1 won / 0 lost / null,
+// dmg, k, sh and h (main-battery shells fired and hit), ld/ln and ms/mn (median lead and miss in metres
+// with the salvos behind them), tk (hits taken bow-on, angled, broadside), b the build (up, sk, co).
+// -> one entry per ship, most battles first; ups is per slot [[name, count]], sks and cos [[name, count]].
+function shipTable(records, opt = {}) {
+  const ships = new Map(), bump = (m, k) => m.set(k, (m.get(k) || 0) + 1), ranked = m => [...m].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
+  for (const rec of records || []) for (const r of (rec && rec.ps) || []) {
+    if (opt.me && !r.me) continue;
+    const key = r.si || 'id' + r.id;
+    let s = ships.get(key);
+    if (!s) ships.set(key, s = { key, si: r.si || '', id: r.id || 0, sn: r.sn || '', cls: r.c || '', tier: r.t || 0, n: 0, wins: 0, decided: 0, dmg: 0, dmgN: 0, kills: 0, shots: 0, hits: 0,
+      lead: 0, leadN: 0, miss: 0, missN: 0, taken: [0, 0, 0], builds: 0, upN: 0, skN: 0, up: [], sk: new Map(), co: new Map() });
+    s.n++;
+    if (r.w === 1 || r.w === 0) { s.decided++; s.wins += r.w; }
+    if (typeof r.dmg === 'number') { s.dmg += r.dmg; s.dmgN++; s.kills += r.k || 0; }
+    if (r.sh > 0) { s.shots += r.sh; s.hits += r.h || 0; }
+    if (r.ld != null && r.ln > 0) { s.lead += r.ld * r.ln; s.leadN += r.ln; }
+    if (r.ms != null && r.mn > 0) { s.miss += r.ms * r.mn; s.missN += r.mn; }
+    if (r.tk) for (let i = 0; i < 3; i++) s.taken[i] += r.tk[i] || 0;
+    const b = r.b;
+    if (!b) continue;
+    s.builds++;
+    if (b.up) { s.upN++; b.up.forEach((u, i) => { if (!s.up[i]) s.up[i] = new Map(); bump(s.up[i], u || ''); }); }
+    if (b.sk) { s.skN++; for (const k of b.sk) bump(s.sk, k); }
+    for (const c of b.co || []) bump(s.co, c);
+  }
+  return [...ships.values()].map(s => {
+    const tk = s.taken[0] + s.taken[1] + s.taken[2];
+    return { key: s.key, si: s.si, id: s.id, sn: s.sn, cls: s.cls, tier: s.tier, n: s.n, builds: s.builds, upN: s.upN, skN: s.skN,
+      win: s.decided ? s.wins / s.decided * 100 : null, dmg: s.dmgN ? s.dmg / s.dmgN : null, kills: s.dmgN ? s.kills / s.dmgN : null,
+      hit: s.shots ? s.hits / s.shots * 100 : null, shots: s.shots, lead: s.leadN >= 5 ? s.lead / s.leadN : null, leadN: s.leadN, miss: s.missN >= 5 ? s.miss / s.missN : null, missN: s.missN,
+      broad: tk >= 5 ? s.taken[2] / tk * 100 : null, takenN: tk, ups: Array.from(s.up, m => ranked(m || new Map())), sks: ranked(s.sk), cos: ranked(s.co) };
+  }).sort((a, b) => b.n - a.n || (a.key < b.key ? -1 : 1));
+}
+// Ships against items for one kind ('sk' or 'up'): the share of each ship's builds that carry each item.
+// -> { cols: [item names, most used first], rows: [{ ship, n, cells: [share 0-100 or null] }] }
+function buildMatrix(table, kind) {
+  const total = new Map(), per = [];
+  for (const s of table) {
+    const n = kind === 'sk' ? s.skN : s.upN;
+    if (!n) continue;
+    const m = new Map();
+    for (const [name, c] of kind === 'sk' ? s.sks : s.ups.flat()) if (name) { m.set(name, (m.get(name) || 0) + c); total.set(name, (total.get(name) || 0) + c); }
+    per.push({ ship: s, n, m });
+  }
+  const cols = [...total].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).map(x => x[0]);
+  return { cols, rows: per.map(r => ({ ship: r.ship, n: r.n, cells: cols.map(c => r.m.has(c) ? r.m.get(c) / r.n * 100 : null) })) };
+}
+
+/* ---------- the battle inspector: scoreboard figures in the manner of WoWs Toolkit ---------- */
+// The rules here (which result fields make up each figure, the damage mix, Personal Rating for one
+// battle, Match Contribution, the credits sums and the build links) follow landaire/wows-toolkit (MIT).
+// A player's res holds the game's own fields by suffix: dx damage_*, rx received_damage_*, hx hits_*.
+const DETAIL = [['main_ap', 'AP'], ['main_cs', 'SAP'], ['main_he', 'HE'], ['atba_ap', 'AP Sec'], ['atba_ap_manual', 'AP Sec (Manual)'], ['atba_cs', 'SAP Sec'], ['atba_cs_manual', 'SAP Sec (Manual)'],
+  ['atba_he', 'HE Sec'], ['atba_he_manual', 'HE Sec (Manual)'], ['tpd', 'Torps'], ['tpd_normal', 'Torps'], ['tpd_deep', 'Deep Water Torps'], ['tpd_alter', 'Alt Torps'], ['tpd_photon', 'Photon Torps'],
+  ['bomb_avia', 'HE Bomb'], ['bomb_alt', 'Alt Bomb'], ['bomb_airsupport', 'Air Support Bomb'], ['dbomb_airsupport', 'Air Support Depth Charge'], ['tbomb_avia', 'Torpedo Bomber'],
+  ['tbomb_alt', 'Torpedo Bomber (Alt)'], ['tbomb_airsupport', 'Torpedo Bomber Air Support'], ['fire', 'Fire'], ['ram', 'Ram'], ['flood', 'Flood'], ['dbomb', 'Depth Charge'],
+  ['dbomb_direct', 'Depth Charge (Direct)'], ['dbomb_splash', 'Depth Charge (Splash)'], ['sea_mine', 'Sea Mine'], ['rocket_avia', 'Rocket'], ['rocket_alt', 'Alt Rocket'],
+  ['rocket_airsupport', 'Air Supp Rocket'], ['skip_avia', 'Skip Bomb'], ['skip_alt', 'Alt Skip Bomb'], ['skip_airsupport', 'Air Supp Skip Bomb'], ['missile', 'Missile'], ['wave', 'Wave'],
+  ['charge_laser', 'Charge Laser'], ['pulse_laser', 'Pulse Laser'], ['axis_laser', 'Axis Laser'], ['phaser_laser', 'Phaser Laser'], ['phaser_laser_splash', 'Phaser Laser (Splash)']];
+const DETAIL_SUMS = new Set(['bomb', 'tbomb', 'rocket', 'skip', 'adbomb', 'airdefense', 'planes_by_plane', 'shields']);   // the game's own totals of the lines above, and damage to aircraft
+// { suffix: amount } -> [[label, amount, suffix]] in the scoreboard's order, the game's sub-totals left out.
+// received: the taken side, where depth charges come as one figure.
+function detailLines(obj, received) {
+  const o = obj || {}, out = [], seen = new Set();
+  for (const [k, label] of DETAIL) {
+    if (received ? (k === 'dbomb_direct' || k === 'dbomb_splash') : (k === 'dbomb' && (o.dbomb_direct || o.dbomb_splash))) { seen.add(k); continue; }
+    seen.add(k);
+    if (o[k] > 0) out.push([label, o[k], k]);
+  }
+  for (const k of Object.keys(o)) if (!seen.has(k) && !DETAIL_SUMS.has(k) && o[k] > 0) out.push([tidyName(k), o[k], k]);
+  return out;
+}
+const detailSum = (obj, received) => detailLines(obj, received).reduce((t, x) => t + x[1], 0);
+// The kinds of the damage-mix bar with the toolkit's colours.
+const MIX = [['ap', 'AP', '#8CC8FF'], ['sap', 'SAP', '#FF6464'], ['he', 'HE', '#FFB450'], ['sec', 'Secondary', '#FFB450'], ['plane', 'Plane', '#C8A0FF'], ['ram', 'Ram', '#B4825A'],
+  ['torp', 'Torpedo', '#64FFA0'], ['fire', 'Fire', '#FFE146'], ['flood', 'Flood', '#506EEB'], ['other', 'Other', '#A0A0A0']];
+function mixKind(k) {
+  if (k === 'main_ap') return 'ap';
+  if (k === 'main_cs') return 'sap';
+  if (k === 'main_he') return 'he';
+  if (/^atba_/.test(k)) return 'sec';
+  if (/^(bomb|tbomb|rocket|skip)_(avia|alt|airsupport)$/.test(k) || k === 'dbomb_airsupport') return 'plane';
+  if (k === 'ram' || k === 'fire' || k === 'flood') return k;
+  if (/^tpd/.test(k)) return 'torp';
+  return 'other';
+}
+// -> [{ k, label, c, v, share }]: shells, secondaries, aircraft and ramming by size, then torpedoes, fire, flooding, other.
+function damageMix(obj, received) {
+  const sums = {};
+  for (const [, v, k] of detailLines(obj, received)) { const kind = mixKind(k); sums[kind] = (sums[kind] || 0) + v; }
+  const total = Object.values(sums).reduce((t, x) => t + x, 0);
+  if (!total) return [];
+  const seg = m => ({ k: m[0], label: m[1], c: m[2], v: sums[m[0]], share: sums[m[0]] / total });
+  return MIX.slice(0, 6).filter(m => sums[m[0]]).map(seg).sort((a, b) => b.v - a.v).concat(MIX.slice(6).filter(m => sums[m[0]]).map(seg));
+}
+// The Hits column: main battery shells, or rockets and skip bombs for a carrier.
+function relevantHits(hx, cls) {
+  if (!hx) return null;
+  const n = k => hx[k] || 0;
+  return cls === 'CV' ? n('rocket_avia') + n('rocket_alt') + n('rocket_airsupport') + n('skip_avia') + n('skip_alt') + n('skip_airsupport') : n('main_he') + n('main_cs') + n('main_ap');
+}
+// (A), (B)... per team in the order of the division numbers. players: [{ e, team, div }] -> Map e -> 'A'
+function divisionLetters(players) {
+  const out = new Map(), teams = new Map();
+  for (const p of players || []) if (p.div > 0) { if (!teams.has(p.team)) teams.set(p.team, new Set()); teams.get(p.team).add(p.div); }
+  const letter = new Map([...teams].map(([t, ids]) => [t, new Map([...ids].sort((a, b) => a - b).map((id, i) => [id, String.fromCharCode(65 + i)]))]));
+  for (const p of players || []) if (p.div > 0) out.set(p.e, letter.get(p.team).get(p.div));
+  return out;
+}
+// Commander skill points: 0-9 bad, 10-12 warning, 13-16 caution, 17 and up good.
+function skillTone(points, warning) { return warning || points <= 9 ? 'bad' : points <= 12 ? 'warn' : points <= 16 ? 'caution' : 'good'; }
+const ratedBattle = type => /^(random|ranked|oldranked|pvp)/i.test(String(type || '').replace(/battle$/i, ''));
+// Personal Rating of one battle with its three parts. won: whether the recording player won.
+function prParts(expected, shipId, damage, kills, won) {
+  const e = expected && expected.get(shipId);
+  if (!e || typeof damage !== 'number' || !(e[0] > 0)) return null;
+  const parts = [
+    { label: 'Damage', pts: 700 * Math.max(0, (damage / e[0] - 0.4) / 0.6), avg: 700, basis: 'Dynamic', detail: `${fmtInt(damage)} vs ${fmtInt(e[0])} expected` },
+    { label: 'Kills', pts: 300 * Math.max(0, ((kills || 0) / e[1] - 0.1) / 0.9), avg: 300, basis: 'Dynamic', detail: `${kills || 0} vs ${e[1].toFixed(2)} expected` },
+    { label: 'Win', pts: 150 * Math.max(0, ((won ? 1 : 0) / e[2] - 0.7) / 0.3), avg: 150, basis: 'Dynamic', detail: `${won ? 1 : 0} won vs ${e[2].toFixed(2)} expected` },
+  ];
+  return { total: parts.reduce((t, x) => t + x.pts, 0), parts };
+}
+const fmtInt = n => Math.round(n).toLocaleString('en-US');
+const clampN = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+const MC_PENALTY = { DD: 0, SS: 0, CV: 0, CA: 40, BB: 150 };
+// What every player's Match Contribution is measured against: team and class totals of one battle.
+function mcContext(players) {
+  const team = new Map(), cls = new Map(), by = new Map();
+  for (const p of players || []) {
+    by.set(p.e, p);
+    const r = p.res;
+    if (!r) continue;
+    const t = team.get(p.team) || { dmg: 0, dealers: 0, players: 0, pot: 0 };
+    if (typeof r.dmg === 'number') { t.dmg += r.dmg; t.dealers++; }
+    if (p.hp > 0) {
+      t.players++; t.pot += r.pot || 0;
+      const c = cls.get(p.cls) || { players: 0, pot: 0 };
+      c.players++; c.pot += r.pot || 0; cls.set(p.cls, c);
+    }
+    team.set(p.team, t);
+  }
+  return { team, cls, by };
+}
+function spotScore(ratio) {
+  return ratio <= 1 ? 1150 * ratio : ratio <= 2 ? 1150 + (ratio - 1) * 600 : ratio <= 7 / 3 ? 1750 + (ratio - 2) * 3 * 700 : 2450 + (ratio - 7 / 3) * 975;
+}
+// Match Contribution (version 6 of the toolkit's formula) for one player: { total, parts } or { none: reason }.
+// The torpedo-warning bonus needs torpedo ranges from the game files and is left out.
+function matchContribution(p, ctx, expected, opt = {}) {
+  if (!opt.rated) return { none: 'Match contribution applies only to Random and Ranked battles' };
+  if (!opt.ended) return { none: 'The recording ended before the battle did' };
+  const r = p && p.res, e = expected && expected.get(p.ship), t = r && ctx.team.get(p.team);
+  if (!r || typeof r.dmg !== 'number' || !(p.hp > 0) || !(p.cls in MC_PENALTY) || !e || !(e[0] > 0) || !(e[1] > 0) || !t) return { none: '' };
+  const parts = [], pot = r.pot || 0;
+  const priority = (r.vs || []).reduce((s, x) => { const v = ctx.by.get(x[0]); return s + (v && (v.cls === 'DD' || v.cls === 'SS') ? x[1] : 0); }, 0);
+  const weighted = r.dmg + 0.2 * priority;
+  parts.push({ label: 'Damage', pts: 550 * Math.max(0, (weighted / e[0] - 0.4) / 0.6), avg: 550, basis: 'Dynamic', detail: `${fmtInt(weighted)} vs ${fmtInt(e[0])} expected, destroyer and submarine damage x1.2` });
+  parts.push({ label: 'Kills', pts: 150 * Math.max(0, ((r.kills || 0) / e[1] - 0.1) / 0.9), avg: 150, basis: 'Dynamic', detail: `${r.kills || 0} vs ${e[1].toFixed(2)} expected` });
+  if (t.dmg > 0) {
+    const share = r.dmg / t.dmg, even = 1 / t.dealers;
+    parts.push({ label: 'Share of team damage', pts: 200 * share / even, avg: 200, basis: 'Dynamic', detail: `${(share * 100).toFixed(1)}% of the team's damage to enemies, ${(even * 100).toFixed(1)}% is an even share` });
+  }
+  const c = ctx.cls.get(p.cls);
+  if (c && c.players > 1 && c.pot - pot > 0 && t.pot > 0) {
+    const classRatio = pot / ((c.pot - pot) / (c.players - 1)), teamRatio = pot / t.pot * t.players;
+    const pts = clampN(100 * (Math.min(classRatio, teamRatio) - 1), 0, 150) - MC_PENALTY[p.cls] * clampN((0.5 - classRatio) / 0.5, 0, 1);
+    parts.push({ label: 'Fire drawn', pts, avg: 0, basis: 'Dynamic', detail: `${fmtInt(pot)} potential damage, ${classRatio.toFixed(2)}x the class average, ${teamRatio.toFixed(2)}x an even share of the team's` });
+  }
+  if (typeof r.spot === 'number') {
+    const base = p.cls === 'CA' || p.cls === 'BB' ? 35000 : 75000, ships = r.ssd || 0, shipsBase = base / 65000;
+    const ratio = 0.5 * r.spot / base + 0.5 * ships / shipsBase;
+    parts.push({ label: 'Spotting', pts: 0.2 * spotScore(ratio), avg: 230, basis: 'Static', detail: `${fmtInt(r.spot)} spotting damage (class average ${fmtInt(base)}), ${ships.toFixed(2)} ships' HP spotted (average ${shipsBase.toFixed(2)})` });
+  }
+  if (r.obj) {
+    const o = r.obj, n = (...ks) => ks.reduce((s, k) => s + (o[k] || 0), 0);
+    const cap = n('cp_base_capture', 'cp_neutral_capture', 'cp_team_capture'), block = n('cp_base_block', 'cp_neutral_block', 'cp_team_block', 'cp_earning_block'),
+      drop = n('cp_base_drop', 'cp_neutral_drop', 'cp_team_drop'), end = n('cp_battle_end_base', 'cp_battle_end_neutral', 'cp_battle_end_team'), hold = n('cp_hold');
+    const f = v => (v / 100).toFixed(0);
+    parts.push({ label: 'Objectives', pts: (cap + block + drop + end + 0.25 * hold) / 100, basis: 'Static', bonus: true,
+      detail: `Score points: ${f(cap)} capturing, ${f(block)} blocking, ${f(drop)} resetting, ${f(end)} held at the end, ${f(hold)} holding (counted at a quarter)` });
+  }
+  if (r.aa) {
+    const bits = [];
+    if (r.aa[0]) bits.push(`${r.aa[0]} attack plane${r.aa[0] === 1 ? '' : 's'}`);
+    if (r.aa[1]) bits.push(r.aa[1] === 1 ? '1 fighter or scout' : `${r.aa[1]} fighters and scouts`);
+    if (r.aa[2]) bits.push(`${fmtInt(r.aa[2])} AA damage`);
+    parts.push({ label: 'Anti-air', pts: 3 * r.aa[0] + 0.75 * r.aa[1] + r.aa[2] / 2000, basis: 'Static', bonus: true, detail: bits.join(', ') });
+  }
+  if (opt.seen) {
+    const cb = p.cb || [];
+    const items = cb.slice().sort((a, b) => b[1] - a[1]).map(x => { const v = ctx.by.get(x[0]); return `${Math.round(x[1] * 100)}% of ${(v && (opt.shipName ? opt.shipName(v) : v.shipName)) || 'a ship'} ${x[2] < 1 ? 'at once' : 'in ' + Math.round(x[2]) + ' s'}`; });
+    parts.push({ label: 'Critical bursts', pts: 25 * cb.length, basis: 'Static', bonus: true, detail: `${cb.length} critical burst${cb.length === 1 ? '' : 's'}: ${items.join(', ')}. Seen only for ships near the recording player` });
+  }
+  const shown = parts.filter(x => !x.bonus || x.pts > 0).sort((a, b) => b.pts - a.pts);
+  return { total: parts.reduce((s, x) => s + x.pts, 0), parts: shown };
+}
+// The credits and experience of the recording player from the raw figures the engine stores
+// ({ prem, init, com, sub }): the game client's own sums. null when a figure is missing.
+function economics(eco) {
+  if (!eco || !eco.init || !eco.com || !eco.sub) return null;
+  const com = eco.com, init = eco.init, prem = eco.prem | 0;
+  if (prem < 0 || prem > 2) return null;
+  const factor = cur => prem === 0 ? 1 : com[(prem === 2 ? 'wows_premium_' : 'premium_') + cur + '_factor'];
+  const mods = (cur, amount) => { let s = 0; for (const kind of ['base', 'mod', 'sse']) for (const row of eco.sub[cur] || []) if (row[0] === kind) s += row[2] !== 0 ? Math.ceil(row[2] * amount) : row[3] || 0; return s; };
+  const aogas = typeof com.aogas_factor === 'number' ? com.aogas_factor : 1, apply = (v, pen) => Math.max(0, Math.ceil(v * aogas + pen));
+  const on = k => com[k] !== false && com[k] !== 0;                   // flags the engine could not store count as on
+  const cost = (k, flag) => on(flag) ? com[k] || 0 : 0;
+  const out = { premium: ['None', 'Wargaming Premium', 'Warships Premium'][prem] };
+  if (typeof init.credits === 'number' && typeof factor('credits') === 'number') {
+    const battle = Math.ceil(init.credits * factor('credits')), bonuses = mods('credits', battle), compensation = init.credits_compensation || 0, penalty = init.credits_penalty || 0;
+    const gross = Math.max(0, Math.ceil((battle + compensation + bonuses) * aogas - penalty));
+    const costs = { service: cost('auto_repair_credits', 'serve_applied'), resupply: cost('auto_load_credits', 'serve_applied'), camouflage: cost('auto_camo_credits', 'camo_applied'),
+      signals: cost('auto_signals_credits', 'signals_applied'), economic_bonuses: cost('auto_boost_credits', 'boost_applied'), doubloons: cost('auto_camo_gold', 'camo_applied') + cost('auto_boost_gold', 'boost_applied') };
+    const battle_cost = costs.service + costs.resupply + costs.camouflage + costs.signals + costs.economic_bonuses;
+    out.credits = { base: init.credits, battle, bonuses, compensation, penalty, gross, costs, battle_cost, net: gross - battle_cost };
+  }
+  if (typeof init.exp === 'number' && typeof factor('exp') === 'number') {
+    const pen = -(init.exp_penalty || 0), battle = Math.ceil(init.exp * factor('exp'));
+    const xp = { base: init.exp, ship: apply(battle + mods('ship_exp', battle), pen) };
+    if (typeof com.free_exp_factor === 'number') { const bf = Math.ceil(apply(battle, pen) * com.free_exp_factor); xp.free = apply(bf + mods('free_exp', bf), 0); }
+    xp.commander = apply(battle + mods('crew_exp', battle), pen);
+    out.experience = xp;
+  }
+  return out.credits || out.experience ? out : null;
+}
+// Tables as text: rows of cells, the first row the headings.
+const toTsv = rows => rows.map(r => r.map(c => String(c == null ? '' : c).replace(/[\t\r\n]+/g, ' ')).join('\t')).join('\n');
+function toMarkdown(rows) {
+  const cell = c => String(c == null ? '' : c).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\r?\n/g, '<br>').replace(/([\\|`*_\[\]~])/g, '\\$1');
+  const line = r => '| ' + r.map(cell).join(' | ') + ' |';
+  return rows.length ? [line(rows[0]), '| ' + rows[0].map(() => '---').join(' | ') + ' |'].concat(rows.slice(1).map(line)).join('\n') : '';
+}
+const toCsv = rows => rows.map(r => r.map(c => { const s = c == null ? '' : String(c); return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }).join(',')).join('\r\n') + '\r\n';
+
+/* ---------- the state of a battle at one moment, team advantage and the match timeline ---------- */
+// Reads a flat series [t, v, t, v, ...]: the value in force at time t, or dflt before the first.
+function seriesAt(arr, t, dflt, step = 2) {
+  let v = dflt;
+  for (let i = 0; arr && i < arr.length && arr[i] <= t; i += step) v = step === 2 ? arr[i + 1] : i;
+  return v;
+}
+// a: a replay summary (format 7). -> { left, score: {team: n}, caps: [{ owner, invader, progress, has, both, i, type }], teams: Map team -> state }
+function battleState(a, t) {
+  const m = a.meta, score = {}, teams = new Map();
+  for (const s of a.score || []) if (s[0] <= t) score[s[1]] = s[2];
+  const caps = (a.caps || []).map((c, i) => {
+    const log = (a.capT && a.capT[i]) || [], at = seriesAt(log, t, -1, 6);
+    return { i: c[3] != null ? c[3] : i, type: c[4] || 0, x: c[0], z: c[1], r: c[2], owner: at < 0 ? -1 : log[at + 1], invader: at < 0 ? -1 : log[at + 2], progress: at < 0 ? 0 : log[at + 3], has: at >= 0 && !!log[at + 4], both: at >= 0 && !!log[at + 5] };
+  });
+  for (const p of a.players || []) {
+    let T = teams.get(p.team);
+    if (!T) teams.set(p.team, T = { score: score[p.team] || 0, caps: 0, hp: 0, max: 0, alive: 0, total: 0, known: 0, cls: {} });
+    const c = T.cls[p.cls] || (T.cls[p.cls] = { alive: 0, total: 0, hp: 0, max: 0 }), h = a.health && a.health[p.e];
+    T.total++; c.total++;
+    if (!h || !h.length) continue;
+    T.known++; T.max += p.hp || 0;
+    if (p.died == null || t < p.died) { const hp = seriesAt(h, t, p.hp || 0); T.alive++; T.hp += hp; c.alive++; c.hp += hp; c.max += p.hp || 0; }
+  }
+  for (const c of caps) if (!c.has && teams.has(c.owner)) teams.get(c.owner).caps++;
+  const left = m.clock ? Math.max(0, m.clock[1] - Math.max(0, t - m.clock[0])) : null;
+  return { left, score, caps, teams };
+}
+const ADV_LEVELS = [[10, 'Absolute'], [6, 'Strong'], [3, 'Moderate'], [1, 'Weak']];
+const ADV_WEIGHT = { DD: 1.5, CA: 1, BB: 1, SS: 1.3, CV: 1.2 };
+// Which team is ahead and by how much: up to 25 points each from the score projection (10), fleet
+// power (10) and strategic threat (5). t0, t1: team states from battleState; rules { win, reward, period }.
+// -> { team: 0 | 1 | -1, level: '' | 'Weak' | 'Moderate' | 'Strong' | 'Absolute', total: [a, b], parts, pps: [a, b] }
+function teamAdvantage(t0, t1, rules, left) {
+  const even = { team: -1, level: '', total: [0, 0], parts: { score: [0, 0], fleet: [0, 0], threat: [0, 0] }, pps: [0, 0] };
+  if (!t0 || !t1 || !t0.total || !t1.total) return even;
+  const T = [t0, t1], reliable = t0.known === t0.total && t1.known === t1.total;
+  if (reliable) {
+    if (!t0.alive && !t1.alive) return even;
+    if (!t0.alive || !t1.alive) { const w = t0.alive ? 0 : 1; return Object.assign({}, even, { team: w, level: 'Absolute', total: w ? [0, 25] : [25, 0], eliminated: true }); }
+  }
+  const win = (rules && rules.win) || 1000, period = rules && rules.period > 0 ? rules.period : 0, reward = (rules && rules.reward) || 0;
+  const pps = T.map(x => period ? x.caps * reward / period : 0), has = left != null, inTime = s => has && s < left;
+  const proj = T.map((x, i) => Math.min(win, x.score + (has ? pps[i] * left : 0)));
+  const ttw = T.map((x, i) => win - x.score <= 0 ? 0 : pps[i] > 0 ? (win - x.score) / pps[i] : null);
+  const sc = [0, 0], gap = Math.abs(t0.score - t1.score);
+  if (gap > 0) sc[t0.score > t1.score ? 0 : 1] += Math.min(4, gap / win * 4);
+  if (ttw[0] != null && ttw[1] != null && inTime(ttw[0]) && inTime(ttw[1])) { const d = Math.abs(ttw[1] - ttw[0]); sc[ttw[0] < ttw[1] ? 0 : 1] += d > 30 ? 3 : d > 10 ? 2 : d > 3 ? 1 : 0; }
+  else if (ttw[0] != null && inTime(ttw[0])) sc[0] += 3;
+  else if (ttw[1] != null && inTime(ttw[1])) sc[1] += 3;
+  const pg = Math.abs(proj[0] - proj[1]);
+  if (pg > 0) sc[proj[0] > proj[1] ? 0 : 1] += pg >= 300 ? 3 : pg >= 150 ? 2 : pg >= 50 ? 1 : 0;
+  const parts = { score: sc.map(v => Math.min(10, v)), fleet: [0, 0], threat: [0, 0] };
+  if (reliable) {
+    const alive = (x, c) => (x.cls[c] ? x.cls[c].alive : 0);
+    const power = T.map(x => Object.keys(ADV_WEIGHT).reduce((s, c) => { const k = x.cls[c]; return s + (k && k.alive && k.max > 0 ? ADV_WEIGHT[c] * k.alive * k.hp / k.max : 0); }, 0));
+    if (power[0] + power[1] > 0) parts.fleet = power.map(v => v / (power[0] + power[1]) * 10);
+    const tw = has ? Math.min(1, Math.max(0.2, left / 300)) : 0.2;
+    const threat = T.map(x => { const kinds = Object.keys(ADV_WEIGHT).filter(c => alive(x, c) > 0).length; return Math.min(2.5, alive(x, 'DD') + 0.8 * alive(x, 'SS')) * tw + (kinds <= 1 ? 0 : kinds === 2 ? 0.5 : kinds === 3 ? 1 : 1.5); });
+    const cv = alive(t0, 'CV') - alive(t1, 'CV');
+    if (cv > 0) threat[0] += 1; else if (cv < 0) threat[1] += 1;
+    parts.threat = threat.map(v => Math.min(5, v));
+  }
+  const total = [0, 1].map(i => parts.score[i] + parts.fleet[i] + parts.threat[i]), d = Math.abs(total[0] - total[1]);
+  const level = (ADV_LEVELS.find(l => d >= l[0]) || [0, ''])[1];
+  return { team: level ? (total[0] > total[1] ? 0 : 1) : -1, level, total, parts, pps, ttw, reliable };
+}
+const TL_KINDS = [['hp', 'Heavy Damage'], ['death', 'Destroyed'], ['contest', 'Cap Contested'], ['cap', 'Cap Captured'], ['capping', 'Cap Being Captured'], ['radar', 'Radar Used'], ['adv', 'Advantage Change'], ['dc', 'Disconnected']];
+// The significant events of a battle, oldest first: [{ t, kind, text, team, e }]. shipName(p) names a ship.
+// team is the side the event belongs to (the victim's, the capturer's, the user's), e the ship it is about.
+function matchTimeline(a, shipName) {
+  const m = a.meta, out = [], P = new Map((a.players || []).map(p => [p.e, p]));
+  const who = p => p ? `${shipName ? shipName(p) : p.shipName} (${p.name})` : '';
+  for (const p of a.players || []) {                                       // more than a quarter of the ship's health gone inside three seconds
+    const h = a.health && a.health[p.e];
+    if (!h || !h.length || !p.hp) continue;
+    let t0 = h[0], hp0 = h[1];
+    const stop = Math.min(m.end, p.died != null ? p.died + 3 : m.end);
+    for (let t = t0 + 3; t <= stop + 0.01; t += 3) {
+      const hp = Math.max(0, seriesAt(h, t, hp0)), loss = (hp0 - hp) / p.hp;
+      if (loss > 0.25) out.push({ t, kind: 'hp', team: p.team, e: p.e, text: `${who(p)} -${Math.floor(loss * 100)}% HP (${Math.round(hp0)}/${p.hp} -> ${Math.round(hp)}/${p.hp})` });
+      hp0 = hp;
+    }
+  }
+  for (const d of a.deaths || []) { const v = P.get(d[1]), k = P.get(d[2]); if (v) out.push({ t: d[0], kind: 'death', team: v.team, e: v.e, text: k ? `${who(v)} destroyed by ${who(k)}` : `${who(v)} destroyed` }); }
+  (a.capT || []).forEach((log, i) => {
+    const c = (a.caps || [])[i] || [], base = [2, 3, 5].includes(c[4]), label = base ? '\u2691' : String.fromCharCode(65 + (c[3] != null ? c[3] : i));
+    let both = false, inv = -1, owner = null;
+    for (let j = 0; j + 5 < log.length; j += 6) {
+      const t = log[j], o = log[j + 1], iv = log[j + 2], b = !!log[j + 5];
+      if (b && !both) out.push({ t, kind: 'contest', team: o, text: `${label} contested` });
+      if (iv >= 0 && inv < 0 && !b) out.push({ t, kind: 'capping', team: iv, text: `${label} being captured` });
+      if (owner !== null && o !== owner && o >= 0) out.push({ t, kind: 'cap', team: o, text: `${label} captured` });
+      both = b; inv = iv; owner = o;
+    }
+  });
+  for (const c of a.cons || []) if (c[2] === 'rls') { const p = P.get(c[1]); if (p) out.push({ t: c[0], kind: 'radar', team: p.team, e: p.e, text: `${who(p)} used radar` }); }
+  for (const p of a.players || []) for (const c of p.conn || []) if (!c[1] && c[0] > 0 && (p.died == null || c[0] < p.died)) out.push({ t: c[0], kind: 'dc', team: p.team, e: p.e, text: `${who(p)} disconnected` });
+  if (m.myTeam != null && (a.score || a.capT)) {                         // the balance of the battle, looked at every three seconds
+    const rules = { win: m.winScore || 1000, reward: m.hold ? m.hold[0] : 3, period: m.hold ? m.hold[1] : 5 }, other = [...new Set((a.players || []).map(p => p.team))].find(x => x !== m.myTeam);
+    let prev = { side: 0, rank: 0, level: '' };
+    for (let t = m.start + 3; t <= m.end; t += 3) {
+      const s = battleState(a, t), adv = teamAdvantage(s.teams.get(m.myTeam), s.teams.get(other), rules, s.left);
+      const cur = { side: adv.team < 0 ? 0 : adv.team === 0 ? 1 : 2, rank: ADV_LEVELS.findIndex(l => l[1] === adv.level), level: adv.level };
+      if (cur.side === prev.side && cur.level === prev.level) continue;
+      const text = !prev.side ? `${cur.level} advantage gained` : !cur.side ? `${prev.level} advantage lost`
+        : cur.side === prev.side ? (cur.rank < prev.rank ? `${cur.level} advantage gained` : `Dropped to ${cur.level} advantage`) : `${cur.level} advantage gained`;
+      out.push({ t, kind: 'adv', team: (cur.side || prev.side) === 1 ? m.myTeam : other, text });
+      prev = cur;
+    }
+  }
+  return out.sort((x, y) => x.t - y.t);
+}
+
+// ---- Shell ballistics and armour ---------------------------------------------
+// The flight of a shell, what it brings to a plate and what happens plate by plate, after
+// landaire/wows-toolkit (crates/wowsunpack/src/ballistics.rs, MIT), whose formulas are the community's
+// (wows_shell by jcw780). Change these only to track that project. A shell is the short form main
+// serves in game/params.json: d calibre m, m mass kg, v muzzle velocity m/s, cd air drag, k Krupp,
+// norm normalisation deg, ric / aric ricochet angles deg, fuse s, thr fuse threshold mm, cap, kind, pen.
+const BAL = { G: 9.8, T0: 288.15, L: 0.0065, P0: 101325, R: 8.31447, M: 0.0289644, DT: 0.02, MAX_T: 200, TIME: 2.75, OVERMATCH: 14.3, UNIT: 15 };
+// One launch at deg above the horizon -> { range m, v m/s at the sea, fall deg below the horizon, t s of real flight }.
+function shellFly(sh, deg) {
+  const k = 0.5 * sh.cd * Math.pow(sh.d / 2, 2) * Math.PI / sh.m, gm = BAL.G * BAL.M / (BAL.R * BAL.L), DT = BAL.DT;
+  const acc = (y, vx, vy) => {
+    const T = BAL.T0 - BAL.L * y, rho = BAL.M * (BAL.P0 * Math.pow(T / BAL.T0, gm)) / (BAL.R * T), q = k * rho * Math.hypot(vx, vy);
+    return [-q * vx, -BAL.G - q * vy];
+  };
+  let x = 0, y = 0, vx = sh.v * Math.cos(deg * Math.PI / 180), vy = sh.v * Math.sin(deg * Math.PI / 180), t = 0;
+  while (t < BAL.MAX_T) {
+    const a1 = acc(y, vx, vy), y2 = y + vy * DT / 2, vx2 = vx + a1[0] * DT / 2, vy2 = vy + a1[1] * DT / 2;
+    const a2 = acc(y2, vx2, vy2), y3 = y + vy2 * DT / 2, vx3 = vx + a2[0] * DT / 2, vy3 = vy + a2[1] * DT / 2;
+    const a3 = acc(y3, vx3, vy3), y4 = y + vy3 * DT, vx4 = vx + a3[0] * DT, vy4 = vy + a3[1] * DT;
+    const a4 = acc(y4, vx4, vy4);
+    const dx = (vx + 2 * vx2 + 2 * vx3 + vx4) / 6 * DT, dy = (vy + 2 * vy2 + 2 * vy3 + vy4) / 6 * DT;
+    const dvx = (a1[0] + 2 * a2[0] + 2 * a3[0] + a4[0]) / 6 * DT, dvy = (a1[1] + 2 * a2[1] + 2 * a3[1] + a4[1]) / 6 * DT;
+    if (y + dy < 0 && t > DT) {                     // back along the last step to the sea
+      const f = y / -dy, ex = vx + dvx * f, ey = vy + dvy * f;
+      return { range: x + dx * f, v: Math.hypot(ex, ey), fall: Math.atan(Math.abs(ey / ex)) * 180 / Math.PI, t: t + DT * f };
+    }
+    x += dx; y += dy; vx += dvx; vy += dvy; t += DT;
+  }
+  return null;
+}
+// Flights at rising launch angles, to read any range off: [{ deg, range, v, fall, t }] up to the longest range.
+function shellTable(sh) {
+  const rows = [];
+  if (!sh || !(sh.cd > 0) || !(sh.d > 0) || !(sh.m > 0) || !(sh.v > 0)) return rows;
+  for (let deg = 0.25; deg <= 45; deg += deg < 12 ? 0.25 : 0.5) {
+    const f = shellFly(sh, deg);
+    if (!f || (rows.length && f.range <= rows[rows.length - 1].range)) break;
+    rows.push(Object.assign({ deg }, f));
+  }
+  return rows;
+}
+// The flight that reaches range metres -> { deg, v, fall, t (real seconds), game (seconds on the battle clock) } or null.
+function shellAt(table, range) {
+  if (!table.length || !(range >= 0) || range > table[table.length - 1].range) return null;
+  let lo = { deg: 0, range: 0, v: 2 * table[0].v - (table[1] || table[0]).v, fall: 0, t: 0 }, hi = table[0];
+  for (let i = 0; i < table.length && table[i].range < range; i++) { lo = table[i]; hi = table[i + 1] || table[i]; }
+  const f = hi.range > lo.range ? (range - lo.range) / (hi.range - lo.range) : 0, mix = key => lo[key] + (hi[key] - lo[key]) * f, t = mix('t');
+  return { deg: mix('deg'), v: mix('v'), fall: mix('fall'), t, game: t / BAL.TIME };
+}
+// mm of armour a shell defeats head on at speed v.
+function rawPen(sh, v) {
+  return sh && sh.k > 0 ? 1e-7 * sh.k * Math.pow(sh.m, 0.69) * Math.pow(sh.d, -1.07) * Math.pow(v, 1.38) : 0;
+}
+// The plates a straight line meets, in order. armor: { keys, pos, th, mat } as game/armor serves it
+// (model space: starboard +x, up +y, bow +z; one unit 15 m), o a point, d a unit direction.
+// -> [{ key, th mm, ang deg from the plate's normal, dist along the line in model units, name, zone, n the plate's normal }]
+function rayPlates(armor, o, d) {
+  const out = [], P = armor.pos, eps = 1e-9;
+  for (let i = 0, n = armor.keys.length; i < n; i++) {
+    const q = i * 9, e1x = P[q + 3] - P[q], e1y = P[q + 4] - P[q + 1], e1z = P[q + 5] - P[q + 2], e2x = P[q + 6] - P[q], e2y = P[q + 7] - P[q + 1], e2z = P[q + 8] - P[q + 2];
+    const px = d[1] * e2z - d[2] * e2y, py = d[2] * e2x - d[0] * e2z, pz = d[0] * e2y - d[1] * e2x, det = e1x * px + e1y * py + e1z * pz;
+    if (det > -eps && det < eps) continue;
+    const inv = 1 / det, tx = o[0] - P[q], ty = o[1] - P[q + 1], tz = o[2] - P[q + 2], u = (tx * px + ty * py + tz * pz) * inv;
+    if (u < 0 || u > 1) continue;
+    const qx = ty * e1z - tz * e1y, qy = tz * e1x - tx * e1z, qz = tx * e1y - ty * e1x, v = (d[0] * qx + d[1] * qy + d[2] * qz) * inv;
+    if (v < 0 || u + v > 1) continue;
+    const dist = (e2x * qx + e2y * qy + e2z * qz) * inv;
+    if (dist < 0) continue;
+    const nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x, nl = Math.hypot(nx, ny, nz) || 1;
+    const key = armor.keys[i], m = armor.mat && armor.mat[key] || ['', 'Hull'];
+    const dot = (d[0] * nx + d[1] * ny + d[2] * nz) / nl, sg = dot > 0 ? -1 / nl : 1 / nl;          // n faces the shell
+    out.push({ key, th: armor.th[key] || 0, ang: Math.acos(Math.min(1, Math.abs(dot))) * 180 / Math.PI, dist, name: m[0], zone: m[1], n: [nx * sg, ny * sg, nz * sg] });
+  }
+  out.sort((a, b) => a.dist - b.dist);
+  return out.filter((h, i) => h.th > 0 && !(i && out[i - 1].key === h.key && h.dist - out[i - 1].dist < 1e-4));        // a shared edge is one plate, not two
+}
+// The zone a shell is inside after crossing the first n plates: a zone crossed an odd number of times
+// has been entered and not left; plain hull plating bounds no volume.
+function zoneInside(plates, n) {
+  const seen = plates.slice(0, n).map(p => p.zone).filter(z => z !== 'Hull' && z !== 'Default'), count = {};
+  for (const z of seen) count[z] = (count[z] || 0) + 1;
+  for (let i = seen.length - 1; i >= 0; i--) if (count[seen[i]] % 2) return seen[i];
+  return null;
+}
+// An armour-piercing shell arriving at v m/s through plates in order (simulate_shell_through_plates).
+// -> { plates: [{ out: 'overmatch' | 'pen' | 'ricochet' | 'shatter', eff, raw, v0, v1, fuse }], stopped (index or null),
+//      detAt (index of the last plate reached before the fuse fired, or null), det (distance along the line, or null),
+//      zone (where it burst, or null), result: 'citadel' | 'pen' | 'overpen' | 'ricochet' | 'shatter' }
+function shellThrough(sh, v, plates) {
+  const rad = Math.PI / 180, norm = sh.cap ? sh.norm || 0 : 0, res = [], calMm = sh.d * 1000;
+  let stopped = null, detAt = null, det = null, fuse = null, prev = 0;
+  for (let i = 0; i < plates.length; i++) {
+    const h = plates[i];
+    if (fuse) {
+      const gap = h.dist - prev, left = fuse.budget - fuse.gone;
+      if (gap >= left && left > 0) { det = prev + left; detAt = i - 1; break; }
+      fuse.gone += gap;
+    }
+    const raw = rawPen(sh, v), over = calMm > h.th * BAL.OVERMATCH, eff0 = h.th / Math.max(0.001, Math.cos(h.ang * rad));
+    if (!over && sh.aric != null && h.ang >= sh.aric) { res.push({ out: 'ricochet', eff: eff0, raw, v0: v, v1: null, fuse: false }); stopped = i; break; }
+    const eff = h.th / Math.max(0.001, Math.cos(over ? 0 : Math.max(0, h.ang - norm) * rad));
+    if (!over && raw < eff) { res.push({ out: 'shatter', eff, raw, v0: v, v1: null, fuse: false }); stopped = i; break; }
+    const v1 = v * (1 - Math.exp(1 - raw / Math.max(0.001, eff))), armed = !fuse && sh.thr != null && eff >= sh.thr;
+    if (armed) fuse = { at: i, budget: v1 * (sh.fuse || 0) / BAL.UNIT, gone: 0 };
+    res.push({ out: over ? 'overmatch' : 'pen', eff, raw, v0: v, v1, fuse: armed });
+    prev = h.dist; v = v1;
+    if (v < 1) { stopped = i; break; }
+  }
+  if (fuse && det == null) { det = prev + Math.max(0, fuse.budget - fuse.gone); detAt = stopped; }
+  let zone = null;
+  if (detAt != null) { const last = res[detAt], short = stopped === detAt && last && (last.out === 'ricochet' || last.out === 'shatter'); zone = zoneInside(plates, short ? detAt : detAt + 1); }
+  const first = res[0];
+  const result = !first ? 'overpen' : first.out === 'ricochet' ? 'ricochet' : first.out === 'shatter' ? 'shatter'
+    : detAt == null && stopped == null ? 'overpen' : zone === 'Citadel' ? 'citadel' : 'pen';
+  return { plates: res, stopped, detAt, det, zone, result };
+}
+// What a shell of any kind does to the plates on its line. AP goes plate by plate; HE and SAP are settled at
+// the first plate by their flat penetration (SAP can also ricochet). chance is of a ricochet at the first
+// plate, which between the two ricochet angles is a matter of luck.
+function shellOutcome(sh, v, plates) {
+  if (!plates.length) return { result: 'miss', chance: 0, plates: [] };
+  const h = plates[0], over = sh.d * 1000 > h.th * BAL.OVERMATCH;
+  const chance = sh.kind === 'HE' || over || sh.ric == null || sh.aric == null ? 0 : sh.aric > sh.ric ? Math.max(0, Math.min(1, (h.ang - sh.ric) / (sh.aric - sh.ric))) : h.ang >= sh.aric ? 1 : 0;
+  if (sh.kind === 'AP') return Object.assign(shellThrough(sh, v, plates), { chance });
+  const flat = sh.pen || 0, ric = sh.kind === 'CS' && !over && sh.aric != null && h.ang >= sh.aric;
+  const result = ric ? 'ricochet' : flat >= h.th ? (h.zone === 'Citadel' ? 'citadel' : 'pen') : 'shatter';
+  return { result, chance, plates: [{ out: result === 'ricochet' ? 'ricochet' : result === 'shatter' ? 'shatter' : 'pen', eff: h.th, raw: flat, v0: v, v1: null, fuse: false }], stopped: 0, detAt: null, det: null, zone: h.zone };
+}
+// The direction a shell travels in the struck ship's frame: bx, bz its flat heading there (starboard, bow), fall deg.
+function shellDir(bx, bz, fall) {
+  const l = Math.hypot(bx, bz) || 1, c = Math.cos(fall * Math.PI / 180);
+  return [bx / l * c, -Math.sin(fall * Math.PI / 180), bz / l * c];
+}
+// The plates one recorded hit met. h is a hit row of the summary (hx, hy, hz the impact in the ship's frame,
+// bx, bz the way the shell was heading there, ma the server's angle to the plate it struck, when given).
+// The line runs through the recorded impact at the fall angle of the real range. When the server gave its
+// angle, the plate on the line beside the impact that stands at that angle is the one struck (fit 'server');
+// when no plate there does, the shell struck a part the hull's armour model does not carry, such as a turret
+// or the superstructure's own model (fit 'differs'). Without the server's angle the first plate is taken.
+function hitPlates(armor, h, fall) {
+  const d = shellDir(h.bx, h.bz, fall), back = 40, all = rayPlates(armor, [h.hx - d[0] * back, h.hy - d[1] * back, h.hz - d[2] * back], d);
+  if (!all.length) return { d, plates: [], fit: 'none', off: null };
+  let first = 0, fit = 'traced';
+  if (h.ma != null) {
+    let best = -1;
+    all.forEach((p, i) => { if (Math.abs(p.dist - back) <= 1 && Math.abs(p.ang - h.ma) <= 5 && (best < 0 || Math.abs(p.dist - back) < Math.abs(all[best].dist - back))) best = i; });
+    if (best >= 0) { first = best; fit = 'server'; } else fit = 'differs';
+  }
+  const at = all[first].dist, plates = all.slice(first).map(p => Object.assign({}, p, { dist: p.dist - at }));
+  if (fit === 'server') { plates[0].traced = plates[0].ang; plates[0].ang = h.ma; }
+  return { d, plates, fit, off: at - back };
+}
+// A shell that glanced off carries on, at the speed it had, and may strike the ship again: from the point at
+// heading e. -> { result, plates, run } where result is 'ricochet' when it met nothing more or glanced off again.
+function shellBounce(armor, sh, v, at, e) {
+  const plates = rayPlates(armor, [at[0] + e[0] * 1e-3, at[1] + e[1] * 1e-3, at[2] + e[2] * 1e-3], e);
+  if (!plates.length) return { result: 'ricochet', plates, run: null };
+  const run = shellOutcome(sh, v, plates);
+  return { result: run.result, plates, run };
+}
+const mirrored = (d, n) => { const k = 2 * (d[0] * n[0] + d[1] * n[1] + d[2] * n[2]); return [d[0] - k * n[0], d[1] - k * n[1], d[2] - k * n[2]]; };
+// One recorded hit from the gun to its end. fl is the flight at the real range (shellAt), h the hit row.
+// The server sends, for a shell that carried on after its first contact, the velocity it left with: a shell
+// turned as a mirror would turn it glanced off there (bounce 'server'), and its second leg follows that
+// velocity. With no such record the model decides, and mirrors the shell off the plate (bounce 'model').
+// -> { d, fit, off, plates, first (shellOutcome of the first leg), bounce, second, result, vOut, defl,
+//      at (where the first plate was met), from and e (start and heading of the second leg) }
+function hitRun(armor, sh, fl, h) {
+  const tr = hitPlates(armor, h, fl.fall), d = tr.d, first = shellOutcome(sh, fl.v, tr.plates);
+  const out = { d, fit: tr.fit, off: tr.off, plates: tr.plates, first, bounce: null, second: null, result: first.result, vOut: null, defl: null };
+  // where the second leg starts: on the plate struck, just clear of it, or at the recorded impact when that plate is not known
+  const n = tr.plates.length && tr.fit !== 'differs' ? tr.plates[0].n : null;
+  const at = n ? [h.hx + d[0] * tr.off + n[0] * 2e-3, h.hy + d[1] * tr.off + n[1] * 2e-3, h.hz + d[2] * tr.off + n[2] * 2e-3] : [h.hx, h.hy, h.hz];
+  out.at = [h.hx + d[0] * (tr.off || 0), h.hy + d[1] * (tr.off || 0), h.hz + d[2] * (tr.off || 0)];      // where the first plate was met
+  const leg = e => { out.from = at; out.e = e; return e; };
+  if (sh.kind === 'HE') return out;
+  if (h.vx != null && h.vy != null && h.vz != null) {
+    const sp = Math.hypot(h.vx, h.vy, h.vz) || 1, e = [h.vx / sp, h.vy / sp, h.vz / sp];
+    out.vOut = sp;
+    out.defl = Math.acos(Math.max(-1, Math.min(1, d[0] * e[0] + d[1] * e[1] + d[2] * e[2]))) * 180 / Math.PI;
+    const turned = h.ma != null && out.defl >= 6 && Math.abs(out.defl - 2 * (90 - h.ma)) <= 10;
+    // a graze so flat that the mirror barely turns the shell still glanced off when the plate could not be pierced
+    if (turned || first.result === 'ricochet') { out.bounce = 'server'; out.second = shellBounce(armor, sh, sp, at, leg(e[0] * (n ? n[0] : 0) + e[1] * (n ? n[1] : 0) + e[2] * (n ? n[2] : 0) < 0 ? mirrored(e, n) : e)); }
+  } else if (first.result === 'ricochet' && tr.plates.length) {
+    out.bounce = 'model'; out.second = shellBounce(armor, sh, fl.v, at, leg(mirrored(d, tr.plates[0].n)));
+  }
+  if (out.second) out.result = out.second.result;
+  return out;
+}
+// The armour with its main turrets turned to where the ship was aiming: ty degrees from the bow towards
+// starboard. Each turret turns about its own pivot from where it points as built, and stops at the end of
+// its arc (sec, degrees either side of its built position). Other mounts stay as built. -> a new armour
+// object sharing everything but the corners; the same object when there is nothing to turn.
+function armorAimed(armor, ty) {
+  const turn = (armor.parts || []).filter(p => p.main);
+  if (ty == null || !turn.length) return armor;
+  const pos = Float32Array.from(armor.pos), wrap = a => ((a + 180) % 360 + 360) % 360 - 180;
+  for (const p of turn) {
+    let by = wrap(ty - p.rest);
+    if (p.sec) by = Math.max(p.sec[0], Math.min(p.sec[1], by));
+    const c = Math.cos(by * Math.PI / 180), s = Math.sin(by * Math.PI / 180);
+    for (let i = p.from * 9, end = (p.from + p.n) * 9; i < end; i += 3) {
+      const x = armor.pos[i] - p.p[0], z = armor.pos[i + 2] - p.p[2];
+      pos[i] = p.p[0] + x * c + z * s; pos[i + 2] = p.p[2] - x * s + z * c;
+    }
+  }
+  return Object.assign({}, armor, { pos, aimed: ty });
+}
+// Parallel shells over the whole ship from one direction, to say what a shell arriving like this one was
+// likely to do wherever it landed. -> { cols, rows, u0, w1, step, right, up, cells: [result or '' per cell,
+// row by row from the top], share: { citadel, pen, overpen, ricochet, shatter } of the shells that struck }
+function armorGrid(armor, sh, v, d, cols) {
+  const rl = Math.hypot(d[0], d[2]) || 1, right = [d[2] / rl, 0, -d[0] / rl], up = [-d[1] * d[0] / rl, rl, -d[1] * d[2] / rl];
+  let u0 = Infinity, u1 = -Infinity, w0 = Infinity, w1 = -Infinity, back = 0;
+  for (let i = 0; i < armor.pos.length; i += 3) {
+    const x = armor.pos[i], y = armor.pos[i + 1], z = armor.pos[i + 2], u = x * right[0] + z * right[2], w = x * up[0] + y * up[1] + z * up[2];
+    u0 = Math.min(u0, u); u1 = Math.max(u1, u); w0 = Math.min(w0, w); w1 = Math.max(w1, w); back = Math.max(back, Math.hypot(x, y, z));
+  }
+  const step = (u1 - u0) / cols, rows = Math.max(1, Math.ceil((w1 - w0) / step)), cells = [], tally = { citadel: 0, pen: 0, overpen: 0, ricochet: 0, shatter: 0 };
+  let struck = 0;
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+    const u = u0 + (c + 0.5) * step, w = w1 - (r + 0.5) * step;
+    const o = [right[0] * u + up[0] * w - d[0] * (back + 1), up[1] * w - d[1] * (back + 1), right[2] * u + up[2] * w - d[2] * (back + 1)];
+    const plates = rayPlates(armor, o, d);
+    if (!plates.length) { cells.push(''); continue; }
+    const got = shellOutcome(sh, v, plates);
+    struck++;
+    // a glancing shell carries on: what it does next is its result, weighed by the chance of glancing off
+    let res = got.result, alt = null;
+    if (sh.kind !== 'HE' && (res === 'ricochet' || got.chance > 0)) {
+      const at = [o[0] + d[0] * plates[0].dist, o[1] + d[1] * plates[0].dist, o[2] + d[2] * plates[0].dist], next = shellBounce(armor, sh, v, at, mirrored(d, plates[0].n)).result;
+      if (res === 'ricochet') res = next; else alt = next;
+    }
+    if (alt) { tally[alt] += got.chance; tally[res] += 1 - got.chance; if (got.chance > 0.5) res = alt; } else tally[res]++;
+    cells.push(res);
+  }
+  const share = {};
+  for (const key of Object.keys(tally)) share[key] = struck ? tally[key] / struck : 0;
+  return { cols, rows, u0, w1, step, right, up, cells, share, struck };
+}
+
 if (typeof module === 'object' && module.exports) {
   module.exports = { HOUR, DAY, PR_BANDS, WR_STEPS, CORE, Z, core, add, sub, derive, bandOf, wrBand, ymd, ymdDate, ymdLabel, parseExpected, prFrom, normDays, ymdNext, mergeHistory, defaultBase, RECENT_PERIODS, recentModel, replayModel, replayCard, periodChange, landBetween,
-    TREND_PERIODS, median, trendStats, trendPeriods, trendByDay, trendDays, localDay, dayLabel, trendSeries, trendSpan, niceStep, trendDomain };
+    TREND_PERIODS, median, trendStats, trendPeriods, trendByDay, trendDays, localDay, dayLabel, trendSeries, trendSpan, niceStep, trendDomain, scoreValue, tidyName, mapTitle, metCounts, battlePr, groupBattles, sessionStats, replayQuery, DETAIL, detailLines, detailSum, MIX, mixKind, damageMix, relevantHits, divisionLetters, skillTone, ratedBattle, prParts, mcContext, spotScore, matchContribution, economics, toTsv, toMarkdown, toCsv, seriesAt, battleState, teamAdvantage, TL_KINDS, matchTimeline, gameName, buildLabel, shipTable, buildMatrix,
+    BAL, shellFly, shellTable, shellAt, rawPen, rayPlates, zoneInside, shellThrough, shellOutcome, shellDir, hitPlates, shellBounce, hitRun, armorAimed, armorGrid };
 }

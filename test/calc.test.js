@@ -314,3 +314,428 @@ test('replayCard builds per-ship totals, solo and division, and records from bat
   assert.deepEqual(c.records, [['Most damage', 120000, 9], ['Most kills', 2, 7]]);
   assert.deepEqual(C.replayCard([]), { totals: [0, 0, 0, 0, 0, 0], ships: [], last: 0, records: [] });
 });
+
+test('scoreValue reads a scoreboard figure from a replay player, null when it was not recorded', () => {
+  const p = { res: { dmg: 90000, xp: 1500, kills: 2, shots: 120, hits: 30, life: 600, rd: { ap: 20000, fire: 5000 }, rib: { BURN: 3 }, planes: 0 } };
+  assert.equal(C.scoreValue(p, 'dmg'), 90000);
+  assert.equal(C.scoreValue(p, 'taken'), 25000);
+  assert.equal(C.scoreValue(p, 'fires'), 3);
+  assert.equal(C.scoreValue(p, 'cits'), 0, 'ribbons recorded, none of this kind');
+  assert.equal(C.scoreValue(p, 'planes'), 0);
+  assert.equal(C.scoreValue(p, 'hit'), 25);
+  const old = { res: { dmg: 10, shots: 0, hits: 0 } };            // a summary from before the full scoreboard
+  assert.equal(C.scoreValue(old, 'taken'), null);
+  assert.equal(C.scoreValue(old, 'fires'), null);
+  assert.equal(C.scoreValue(old, 'hit'), null, 'no shells fired');
+  assert.equal(C.scoreValue({}, 'dmg'), null, 'no results for this player');
+});
+
+test('tidyName makes a label from a game constant', () => {
+  assert.equal(C.tidyName('BASE_CAPTURE_ASSIST'), 'Base capture assist');
+  assert.equal(C.tidyName('TORPEDO'), 'Torpedo');
+  assert.equal(C.tidyName(null), '');
+});
+
+test('mapTitle names a map from its key, like the replay engine', () => {
+  assert.equal(C.mapTitle('47_Sleeping_Giant'), 'Sleeping Giant');
+  assert.equal(C.mapTitle('15_NE_north'), 'North');
+  assert.equal(C.mapTitle('00_CO_ocean'), 'Ocean');
+  assert.equal(C.mapTitle('s01_NavalBase'), 'NavalBase');
+  assert.equal(C.mapTitle(''), '');
+});
+
+test('metCounts adds up the battles each name was in, with the newest date', () => {
+  const m = C.metCounts([{ d: '2026-12-01T10:00:00', n: ['a', 'b', 'b'] }, { d: '2026-12-04T10:00:00', n: ['b'] }, null, { d: 'x' }]);
+  assert.deepEqual(m.get('a'), { n: 1, last: '2026-12-01T10:00:00' });
+  assert.deepEqual(m.get('b'), { n: 2, last: '2026-12-04T10:00:00' }, 'a name listed twice in one battle counts once');
+  assert.equal(m.size, 2);
+});
+
+test('battlePr rates one battle on damage and kills, with the win term at the average', () => {
+  const exp = new Map([[7, [50000, 1, 0.5]]]);
+  close(C.battlePr(exp, 7, 50000, 1), 700 + 300 + 150);          // exactly the ship's averages
+  close(C.battlePr(exp, 7, 20000, 0), 150);                        // below the floors: only the fixed win term
+  close(C.battlePr(exp, 7, 80000, 2), 700 * 2 + 300 * (1.9 / 0.9) + 150);
+  assert.equal(C.battlePr(exp, 8, 50000, 1), null, 'no averages for this ship');
+  assert.equal(C.battlePr(null, 7, 50000, 1), null);
+  assert.equal(C.battlePr(exp, 7, null, 1), null, 'no damage recorded');
+});
+
+test('replayQuery filters battles by words, fields and comparisons', () => {
+  const list = [
+    { map: 'North', ship: 'Conqueror', name: 'Me', cls: 'BB', tier: 10, result: 'win', damage: 140568, kills: 1, hit: 36, pr: 1900, date: '2026-12-05T17:57:56' },
+    { map: 'Sleeping Giant', ship: 'New Jersey', name: 'Me', cls: 'BB', tier: 9, result: 'loss', damage: 63745, kills: 0, hit: 38, pr: 700, date: '2026-12-05T17:47:54' },
+    { map: 'Okinawa', ship: 'Shimakaze', name: 'Other', cls: 'DD', tier: 10, result: null, damage: null, kills: null, hit: null, pr: null, date: '2026-12-04T17:48:04' },
+  ];
+  const find = q => list.filter(C.replayQuery(q)).map(r => r.map);
+  assert.deepEqual(find(''), ['North', 'Sleeping Giant', 'Okinawa']);
+  assert.deepEqual(find('win'), ['North']);
+  assert.deepEqual(find('result:loss'), ['Sleeping Giant']);
+  assert.deepEqual(find('bb damage>=100k'), ['North']);
+  assert.deepEqual(find('damage<100000'), ['Sleeping Giant'], 'a battle with no damage recorded matches no comparison');
+  assert.deepEqual(find('map:giant'), ['Sleeping Giant']);
+  assert.deepEqual(find('JERSEY'), ['Sleeping Giant']);
+  assert.deepEqual(find('tier:10 class:dd'), ['Okinawa']);
+  assert.deepEqual(find('date:2026-12-04'), ['Okinawa']);
+  assert.deepEqual(find('player:other'), ['Okinawa']);
+  assert.deepEqual(find('pr>1000 kills=1'), ['North']);
+  assert.deepEqual(find('colour:red'), [], 'an unknown field matches nothing');
+});
+
+test('gameName finds the game text for ships, upgrades, consumables, skills and achievements', () => {
+  const names = { IDS_PBSB110: 'Conqueror', IDS_TITLE_PCM030_MAINWEAPON_MOD_I: 'Main Armaments Modification 1', IDS_DOCK_CONSUME_TITLE_PCY009_CRASHCREWPREMIUM: 'Damage Control Party',
+    IDS_SKILL_AP_DAMAGE_BB: 'Super-Heavy AP Shells', IDS_ACHIEVEMENT_FIRST_BLOOD: 'First Blood' };
+  assert.equal(C.gameName(names, 'ship', 'PBSB110'), 'Conqueror');
+  assert.equal(C.gameName(names, 'up', 'PCM030_MainWeapon_Mod_I'), 'Main Armaments Modification 1');
+  assert.equal(C.gameName(names, 'co', 'PCY009_CrashCrewPremium'), 'Damage Control Party');
+  assert.equal(C.gameName(names, 'sk', 'ApDamageBb'), 'Super-Heavy AP Shells');
+  assert.equal(C.gameName(names, 'ach', 'FIRST_BLOOD'), 'First Blood');
+  assert.equal(C.gameName(names, 'sk', 'GmTurn'), '');
+  assert.equal(C.gameName(null, 'ship', 'PBSB110'), '');
+  assert.equal(C.gameName(names, 'ship', ''), '');
+  assert.equal(C.buildLabel(names, 'sk', 'ApDamageBb'), 'Super-Heavy AP Shells');
+  assert.equal(C.buildLabel({}, 'up', 'PCM030_MainWeapon_Mod_I'), 'Main Weapon Mod I');
+  assert.equal(C.buildLabel({}, 'sk', 'TriggerBurnGmReload'), 'Trigger Burn Gm Reload');
+  assert.equal(C.buildLabel({}, 'sk', ''), 'Unknown');
+});
+
+test('shipTable adds battles up by ship and counts what was fitted', () => {
+  const row = (o = {}) => Object.assign({ si: 'PBSB110', id: 1, sn: 'Conqueror', c: 'BB', t: 10, me: 0, w: 1, dmg: 100000, k: 1, sh: 100, h: 30, ld: 10, ln: 5, ms: 40, mn: 5, tk: [2, 2, 1],
+    b: { up: ['A', 'B'], sk: ['S1', 'S2'], co: ['C1'] } }, o);
+  const recs = [{ ps: [row(), row({ me: 1, w: 0, dmg: 50000, k: 0, sh: 100, h: 20, ld: -10, ln: 15, tk: [0, 0, 5], b: { up: ['A', ''], sk: ['S1'], co: ['C1', 'C2'] } })] },
+    { ps: [row({ w: null, dmg: null, sh: 0, ld: null, ln: 0, ms: null, mn: 0, tk: null, b: null }), row({ si: 'PASD021', id: 2, sn: 'Fletcher', c: 'DD', t: 9, b: { sk: ['D1'] } })] }, null, {}];
+  const t = C.shipTable(recs);
+  assert.deepEqual(t.map(s => [s.key, s.n]), [['PBSB110', 3], ['PASD021', 1]]);
+  const c = t[0];
+  assert.equal(c.win, 50); assert.equal(c.dmg, 75000); assert.equal(c.kills, 0.5); assert.equal(c.hit, 25);
+  assert.equal(c.lead, -5); assert.equal(c.leadN, 20); assert.equal(c.miss, 40); assert.equal(c.broad, 60); assert.equal(c.takenN, 10);
+  assert.equal(c.builds, 2); assert.equal(c.upN, 2); assert.equal(c.skN, 2);
+  assert.deepEqual(c.ups, [[['A', 2]], [['', 1], ['B', 1]]]);
+  assert.deepEqual(c.sks, [['S1', 2], ['S2', 1]]);
+  assert.deepEqual(c.cos, [['C1', 2], ['C2', 1]]);
+  assert.deepEqual([t[1].upN, t[1].skN, t[1].ups], [0, 1, []]);
+  const mine = C.shipTable(recs, { me: true });
+  assert.deepEqual(mine.map(s => [s.key, s.n, s.win, s.lead]), [['PBSB110', 1, 0, -10]]);
+  assert.deepEqual(C.shipTable(null), []);
+  const few = C.shipTable([{ ps: [row({ ln: 2, mn: 2, tk: [1, 0, 1] })] }])[0];
+  assert.deepEqual([few.lead, few.miss, few.broad], [null, null, null], 'too few salvos or hits to say');
+});
+
+test('buildMatrix gives each ship its share of builds carrying each item', () => {
+  const t = C.shipTable([{ ps: [
+    { si: 'A', c: 'BB', b: { up: ['U1', 'U2'], sk: ['S1', 'S2'] } }, { si: 'A', c: 'BB', b: { up: ['U1', ''], sk: ['S1'] } },
+    { si: 'B', c: 'BB', b: { up: ['U3', 'U2'], sk: ['S2'] } }, { si: 'C', c: 'BB' }] }]);
+  const sk = C.buildMatrix(t, 'sk');
+  assert.deepEqual(sk.cols, ['S1', 'S2']);
+  assert.deepEqual(sk.rows.map(r => [r.ship.key, r.n, r.cells]), [['A', 2, [100, 50]], ['B', 1, [null, 100]]]);
+  const up = C.buildMatrix(t, 'up');
+  assert.deepEqual(up.cols, ['U1', 'U2', 'U3']);
+  assert.deepEqual(up.rows.map(r => r.cells), [[100, 50, null], [null, 100, 100]]);
+  assert.deepEqual(C.buildMatrix([], 'sk'), { cols: [], rows: [] });
+});
+
+/* ---------- the inspector scoreboard ---------- */
+test('detailLines lists damage by the game\'s fields and leaves out its own sub-totals', () => {
+  const dx = { main_ap: 100, fire: 40, bomb: 30, bomb_avia: 30, airdefense: 999, dbomb: 12, dbomb_direct: 7, dbomb_splash: 5, odd_new_gun: 3 };
+  assert.deepEqual(C.detailLines(dx).map(x => [x[0], x[1]]), [['AP', 100], ['HE Bomb', 30], ['Fire', 40], ['Depth Charge (Direct)', 7], ['Depth Charge (Splash)', 5], ['Odd new gun', 3]]);
+  assert.equal(C.detailSum(dx), 185);
+  assert.deepEqual(C.detailLines({ dbomb: 12, dbomb_direct: 7 }, true).map(x => x[0]), ['Depth Charge'], 'damage taken has depth charges as one figure');
+  assert.deepEqual(C.detailLines(null), []);
+});
+
+test('damageMix sorts shells, secondaries, aircraft and ramming by size and keeps torpedoes, fire, flooding and other last', () => {
+  const mix = C.damageMix({ main_ap: 10, main_he: 30, atba_he: 5, ram: 50, tpd_normal: 100, fire: 4, flood: 1, sea_mine: 2, rocket_avia: 20 });
+  assert.deepEqual(mix.map(x => x.k), ['ram', 'he', 'plane', 'ap', 'sec', 'torp', 'fire', 'flood', 'other']);
+  close(mix.reduce((t, x) => t + x.share, 0), 1);
+  assert.deepEqual(C.damageMix({}), []);
+  assert.equal(C.mixKind('main_cs'), 'sap');
+  assert.equal(C.mixKind('dbomb_airsupport'), 'plane');
+  assert.equal(C.mixKind('dbomb_direct'), 'other');
+});
+
+test('relevantHits counts main battery shells, or rockets and skip bombs for a carrier', () => {
+  const hx = { main_ap: 4, main_he: 6, main_cs: 1, atba_he: 50, rocket_avia: 9, skip_alt: 2 };
+  assert.equal(C.relevantHits(hx, 'BB'), 11);
+  assert.equal(C.relevantHits(hx, 'CV'), 11);
+  assert.equal(C.relevantHits({ rocket_avia: 9 }, 'CV'), 9);
+  assert.equal(C.relevantHits(null, 'BB'), null);
+});
+
+test('divisionLetters letters each team\'s divisions in the order of their numbers', () => {
+  const m = C.divisionLetters([{ e: 1, team: 0, div: 900 }, { e: 2, team: 0, div: 500 }, { e: 3, team: 0, div: 900 }, { e: 4, team: 1, div: 700 }, { e: 5, team: 1, div: 0 }]);
+  assert.deepEqual([...m], [[1, 'B'], [2, 'A'], [3, 'B'], [4, 'A']]);
+});
+
+test('skillTone and ratedBattle', () => {
+  assert.deepEqual([9, 10, 12, 13, 16, 17, 21].map(n => C.skillTone(n)), ['bad', 'warn', 'warn', 'caution', 'caution', 'good', 'good']);
+  assert.equal(C.skillTone(21, 'tower defense'), 'bad');
+  assert.deepEqual(['RandomBattle', 'pvp', 'RankedBattle', 'ranked', 'CooperativeBattle', 'pve', 'ClanBattle', ''].map(C.ratedBattle), [true, true, true, true, false, false, false, false]);
+});
+
+test('prParts is the Personal Rating formula with the win counted', () => {
+  const exp = new Map([[7, [50000, 1, 0.5]]]);
+  const won = C.prParts(exp, 7, 50000, 1, true), lost = C.prParts(exp, 7, 50000, 1, false);
+  close(won.total, 700 + 300 + 150 * ((2 - 0.7) / 0.3));
+  close(lost.total, 1000);
+  assert.deepEqual(won.parts.map(x => x.label), ['Damage', 'Kills', 'Win']);
+  assert.equal(C.prParts(exp, 8, 1, 1, true), null);
+});
+
+test('matchContribution adds the toolkit\'s parts and says why there is none', () => {
+  const res = (dmg, pot, extra) => Object.assign({ dmg, kills: 1, pot, spot: 35000, ssd: 35000 / 65000 }, extra);
+  const players = [
+    { e: 1, team: 0, cls: 'BB', hp: 80000, ship: 7, res: res(100000, 1000000, { vs: [[4, 50000, 0, 0, 0, 0]], obj: { cp_neutral_capture: 2000, cp_hold: 4000 }, aa: [2, 4, 4000] }), cb: [[4, 0.6, 5]] },
+    { e: 2, team: 0, cls: 'BB', hp: 80000, ship: 7, res: res(100000, 1000000) },
+    { e: 3, team: 1, cls: 'BB', hp: 80000, ship: 7, res: res(50000, 1000000) },
+    { e: 4, team: 1, cls: 'DD', hp: 20000, ship: 7, res: res(50000, 0) },
+  ];
+  const ctx = C.mcContext(players), exp = new Map([[7, [100000, 1, 0.5]]]), opt = { rated: true, ended: true, seen: 1 };
+  assert.deepEqual(ctx.team.get(0), { dmg: 200000, dealers: 2, players: 2, pot: 2000000 });
+  const mc = C.matchContribution(players[0], ctx, exp, opt), by = Object.fromEntries(mc.parts.map(x => [x.label, x.pts]));
+  close(by.Damage, 550 * ((1.1 - 0.4) / 0.6));           // 50,000 into a destroyer counts 1.2 times
+  close(by.Kills, 150);
+  close(by['Share of team damage'], 200);
+  close(by['Fire drawn'], 0);
+  close(by.Spotting, 230);
+  close(by.Objectives, 20 + 0.25 * 40);
+  close(by['Anti-air'], 6 + 3 + 2);
+  close(by['Critical bursts'], 25);
+  close(mc.total, Object.values(by).reduce((t, x) => t + x, 0));
+  assert.ok(!C.matchContribution(players[1], ctx, exp, opt).parts.some(x => x.label === 'Objectives'), 'a bonus worth nothing is not listed');
+  assert.match(C.matchContribution(players[0], ctx, exp, { rated: false, ended: true }).none, /Random and Ranked/);
+  assert.match(C.matchContribution(players[0], ctx, exp, { rated: true, ended: false }).none, /ended before/);
+  assert.equal(C.matchContribution(players[0], ctx, new Map(), opt).total, undefined);
+  close(C.spotScore(2), 1750); close(C.spotScore(7 / 3), 2450);
+});
+
+test('economics repeats the game client\'s credits and experience sums', () => {
+  const eco = { prem: 2, init: { credits: 309633, credits_compensation: 0, credits_penalty: 0, exp: 1822, exp_penalty: 0 },
+    com: { wows_premium_credits_factor: 1.5, wows_premium_exp_factor: 1.65, premium_exp_factor: 1.5, premium_credits_factor: 1.5, free_exp_factor: 0.1, auto_repair_credits: 51000, auto_load_credits: 12490, auto_signals_credits: 168000, aogas_factor: 1 },
+    sub: { credits: [['mod', 'x', 0.1, 0]], ship_exp: [['base', 'FIRST_WIN', 0.5, 0], ['base', 'CLAN', 0.05, 0], ['mod', 'x', 1, 0]], free_exp: [['base', 'a', 0.5, 0], ['base', 'b', 0.5, 0], ['mod', 'x', 1, 0]], crew_exp: [['base', 'a', 0.5, 0], ['base', 'b', 0.15, 0], ['mod', 'x', 1, 0]] } };
+  const e = C.economics(eco);
+  assert.deepEqual([e.credits.battle, e.credits.bonuses, e.credits.gross, e.credits.battle_cost, e.credits.net], [464450, 46445, 510895, 231490, 279405]);
+  assert.deepEqual(e.experience, { base: 1822, ship: 7669, free: 904, commander: 7970 });
+  assert.equal(C.economics(Object.assign({}, eco, { prem: 1 })).experience.ship, 6970);
+  assert.equal(C.economics(Object.assign({}, eco, { com: Object.assign({}, eco.com, { signals_applied: false }) })).credits.battle_cost, 63490, 'a cost that was not charged is left out');
+  assert.equal(C.economics(Object.assign({}, eco, { sub: Object.assign({}, eco.sub, { credits: [['base', 'fixed', 0, 500]] }) })).credits.bonuses, 500, 'a fixed bonus');
+  assert.equal(C.economics(null), null);
+  assert.equal(C.economics({ prem: 0, init: {}, com: {}, sub: {} }), null);
+});
+
+test('toTsv, toMarkdown and toCsv', () => {
+  const rows = [['Name', 'Dmg'], ['a|b', '1,200'], ['c\td', null]];
+  assert.equal(C.toTsv(rows), 'Name\tDmg\na|b\t1,200\nc d\t');
+  assert.equal(C.toMarkdown(rows), '| Name | Dmg |\n| --- | --- |\n| a\\|b | 1,200 |\n| c\td |  |');
+  assert.equal(C.toCsv([['a', 'b'], ['x,y', 'say "hi"']]), 'a,b\r\n"x,y","say ""hi"""\r\n');
+});
+
+test('battleState reads score, capture areas, health and the clock at a moment', () => {
+  const a = { meta: { start: 30, end: 600, myTeam: 0, clock: [40, 1200] }, score: [[100, 0, 50], [200, 1, 30], [300, 0, 90]], caps: [[0, 0, 100, 0, 1]], capT: [[0, -1, -1, 0, 0, 0, 150, -1, 0, 0.5, 1, 0, 250, 0, -1, 0, 0, 0]],
+    players: [{ e: 1, team: 0, cls: 'BB', hp: 1000, died: null }, { e: 2, team: 1, cls: 'DD', hp: 500, died: 220 }], health: { 1: [0, 1000, 210, 600], 2: [0, 500, 220, 0] } };
+  const s = C.battleState(a, 260);
+  assert.deepEqual(s.score, { 0: 50, 1: 30 });
+  assert.equal(s.left, 980);
+  assert.deepEqual([s.caps[0].owner, s.caps[0].has, s.caps[0].progress], [0, false, 0]);
+  assert.deepEqual([s.teams.get(0).alive, s.teams.get(0).hp, s.teams.get(0).caps, s.teams.get(1).alive], [1, 600, 1, 0]);
+  assert.equal(C.battleState(a, 160).caps[0].progress, 0.5);
+  assert.equal(C.seriesAt([10, 5, 20, 7], 15, 0), 5);
+});
+
+test('teamAdvantage weighs score, fleet and threat', () => {
+  const team = (score, caps, alive) => ({ score, caps, total: 3, known: 3, alive, cls: { DD: { alive: Math.min(1, alive), hp: 100, max: 100 }, BB: { alive: Math.max(0, alive - 1), hp: 100, max: 100 } } });
+  const rules = { win: 1000, reward: 3, period: 5 };
+  assert.equal(C.teamAdvantage(team(300, 1, 3), team(300, 1, 3), rules, 600).level, '');
+  const ahead = C.teamAdvantage(team(700, 2, 3), team(300, 1, 1), rules, 600);
+  assert.equal(ahead.team, 0);
+  assert.ok(['Strong', 'Absolute'].includes(ahead.level), ahead.level);
+  assert.deepEqual([C.teamAdvantage(team(0, 0, 0), team(0, 0, 2), rules, 600).team, C.teamAdvantage(team(0, 0, 0), team(0, 0, 2), rules, 600).level], [1, 'Absolute']);
+  assert.equal(C.teamAdvantage(null, team(0, 0, 1), rules, 1).team, -1);
+});
+
+test('matchTimeline finds heavy damage, sinkings, captures, radar and disconnections', () => {
+  const a = { meta: { start: 0, end: 60, myTeam: 0 }, caps: [[0, 0, 100, 1, 1]], capT: [[0, -1, -1, 0, 0, 0, 10, -1, 0, 0.1, 1, 0, 20, -1, 0, 0.5, 1, 1, 30, 0, -1, 0, 0, 0]],
+    players: [{ e: 1, team: 0, name: 'Ann', shipName: 'Alpha', cls: 'BB', hp: 1000, died: null, conn: [[0, 1], [40, 0]] }, { e: 2, team: 1, name: 'Bob', shipName: 'Beta', cls: 'DD', hp: 1000, died: 50 }],
+    health: { 1: [0, 1000], 2: [0, 1000, 13, 600, 50, 0] }, deaths: [[50, 2, 1, 'AP_SHELL']], cons: [[25, 1, 'rls', 20], [26, 1, 'sonar', 20]] };
+  const tl = C.matchTimeline(a).filter(e => e.kind !== 'adv').map(e => [e.t, e.kind, e.text]);
+  assert.deepEqual(tl, [[10, 'capping', 'B being captured'], [15, 'hp', 'Beta (Bob) -40% HP (1000/1000 -> 600/1000)'], [20, 'contest', 'B contested'], [25, 'radar', 'Alpha (Ann) used radar'], [30, 'cap', 'B captured'],
+    [40, 'dc', 'Alpha (Ann) disconnected'], [50, 'death', 'Beta (Bob) destroyed by Alpha (Ann)'], [51, 'hp', 'Beta (Bob) -60% HP (600/1000 -> 0/1000)']]);
+  assert.ok(C.matchTimeline(a).some(e => e.kind === 'adv' && /advantage gained/.test(e.text)), 'the side left alone gains the advantage');
+});
+
+/* ---------- the battle list and session stats ---------- */
+test('groupBattles groups by day or ship and counts Random and Ranked results', () => {
+  const b = (date, shipName, result, rated = true) => ({ date, shipName, result, rated });
+  const items = [b('2026-12-05T18:40:00', 'Conqueror', 'win'), b('2026-12-05T12:00:00', 'Zao', 'loss'), b('2026-12-05T11:00:00', 'Zao', 'win', false), b('2026-12-04T09:00:00', 'Zao', 'win')];
+  const d = C.groupBattles(items, 'date');
+  assert.deepEqual(d.map(g => [g.key, g.items.length, g.w, g.l]), [['2026-12-05', 3, 1, 1], ['2026-12-04', 1, 1, 0]]);
+  assert.equal(d[0].wr, 50);
+  assert.equal(d[0].name, 'Dec 5, 2026');
+  assert.deepEqual(C.groupBattles(items, 'date', true).map(g => [g.w, g.l]), [[2, 1], [1, 0]]);
+  assert.deepEqual(C.groupBattles(items, 'ship').map(g => [g.name, g.items.length, g.w, g.l]), [['Zao', 3, 1, 1], ['Conqueror', 1, 1, 0]]);
+  const none = C.groupBattles(items, 'none');
+  assert.deepEqual([none.length, none[0].key, none[0].items.length], [1, '', 4]);
+});
+
+test('sessionStats adds a session up overall and by ship', () => {
+  const exp = new Map([[7, [50000, 1, 0.5]]]);
+  const S = C.sessionStats([
+    { ship: 7, shipName: 'Alpha', result: 'win', damage: 60000, kills: 2, mc: 1500, net: 100, gross: 500, fxp: 10 },
+    { ship: 7, shipName: 'Alpha', result: 'loss', damage: 40000, kills: 0, mc: 900, net: -50, gross: 300, fxp: 5 },
+    { ship: 9, shipName: 'Beta', result: 'win', damage: 10000, kills: 3, mc: null, net: null, gross: null, fxp: null },
+  ], exp);
+  assert.deepEqual([S.n, S.w, S.l], [3, 2, 1]);
+  close(S.wr, 200 / 3); close(S.dmg, 110000 / 3); close(S.kills, 5 / 3); close(S.mc, 1200);
+  close(S.pr, 700 + 300 + 150);                    // only Alpha has expected values: 100,000 damage, 2 kills and 1 win in 2 battles
+  assert.deepEqual([S.best, S.max], [{ name: 'Beta', kills: 3 }, { name: 'Alpha', damage: 60000 }]);
+  assert.deepEqual([S.net, S.gross, S.fxp], [50, 800, 15]);
+  assert.deepEqual(S.ships.map(x => [x.name, x.n, x.wr, x.dmg]), [['Alpha', 2, 50, 50000], ['Beta', 1, 100, 10000]]);
+  assert.equal(S.ships[1].pr, null);
+  assert.deepEqual([C.sessionStats([], exp).n, C.sessionStats([], exp).wr, C.sessionStats([], exp).best], [0, null, null]);
+});
+
+test('replayQuery reads mc, mode and division', () => {
+  const r = { map: 'Okinawa', ship: 'Zao', name: 'Ann', mc: 1600, mode: 'RandomBattle', div: ['Bob'] };
+  assert.equal(C.replayQuery('mc>=1500 mode:random div:bob')(r), true);
+  assert.equal(C.replayQuery('mc>=1700')(r), false);
+  assert.equal(C.replayQuery('div:carl')(r), false);
+});
+
+// ---- shell ballistics and armour ----
+const COLOMBO = { kind: 'AP', d: 0.381, m: 884.8, v: 850, cd: 0.2954, k: 2434, norm: 6, ric: 45, aric: 60, fuse: 0.033, thr: 64, cap: 1 };
+// a box of plates: 2 wide (x), 1 high (y), 4 long (z), centred on the origin; sides 100 mm (key 1), top and bottom 30 mm (key 2), ends 200 mm (key 3)
+function boxArmor() {
+  const keys = [], pos = [], quad = (k, a, b, c, d) => { keys.push(k, k); pos.push(...a, ...b, ...c, ...a, ...c, ...d); };
+  const X = 1, Y = 0.5, Z = 2;
+  quad(1, [X, -Y, -Z], [X, Y, -Z], [X, Y, Z], [X, -Y, Z]); quad(1, [-X, -Y, -Z], [-X, Y, -Z], [-X, Y, Z], [-X, -Y, Z]);
+  quad(2, [-X, Y, -Z], [X, Y, -Z], [X, Y, Z], [-X, Y, Z]); quad(2, [-X, -Y, -Z], [X, -Y, -Z], [X, -Y, Z], [-X, -Y, Z]);
+  quad(3, [-X, -Y, Z], [X, -Y, Z], [X, Y, Z], [-X, Y, Z]); quad(3, [-X, -Y, -Z], [X, -Y, -Z], [X, Y, -Z], [-X, Y, -Z]);
+  return { keys, pos, th: { 1: 100, 2: 30, 3: 200 }, mat: { 1: ['Cit_Belt', 'Citadel'], 2: ['Cit_Deck', 'Citadel'], 3: ['Cit_Trans', 'Citadel'] } };
+}
+
+test('shellTable and shellAt give the flight to a range', () => {
+  const t = C.shellTable(COLOMBO);
+  assert.ok(t.length > 50 && t.every((r, i) => !i || r.range > t[i - 1].range));
+  const a = C.shellAt(t, 10000), b = C.shellAt(t, 20000);
+  assert.ok(a.fall > 4.5 && a.fall < 6.5 && a.v > 640 && a.v < 710, JSON.stringify(a));
+  assert.ok(b.fall > a.fall && b.v < a.v && b.game > a.game);
+  assert.ok(Math.abs(a.game - a.t / 2.75) < 1e-9);
+  assert.equal(C.shellAt(t, 1e6), null);
+  assert.deepEqual(C.shellTable({ d: 0.2, m: 100, v: 800 }), []);
+  assert.ok(C.shellAt(t, 50).v > 840 && C.shellAt(t, 50).v <= 851);
+});
+
+test('rawPen follows the Krupp formula', () => {
+  close(C.rawPen(COLOMBO, 699), 1e-7 * 2434 * Math.pow(884.8, 0.69) * Math.pow(0.381, -1.07) * Math.pow(699, 1.38));
+  assert.equal(C.rawPen({ kind: 'HE', d: 0.2, m: 100 }, 700), 0);
+});
+
+test('rayPlates lists the plates on a line in order, with angle and zone', () => {
+  const A = boxArmor(), p = C.rayPlates(A, [-5, 0, 0], [1, 0, 0]);
+  assert.deepEqual(p.map(x => [x.key, x.th, Math.round(x.ang), +x.dist.toFixed(6), x.zone]), [[1, 100, 0, 4, 'Citadel'], [1, 100, 0, 6, 'Citadel']]);
+  assert.deepEqual(p[0].n.map(v => Math.round(v) + 0), [-1, 0, 0]);
+  const s = Math.SQRT1_2, q = C.rayPlates(A, [-3, 0, -2], [s, 0, s]);
+  assert.equal(Math.round(q[0].ang), 45);
+  assert.equal(C.rayPlates(A, [-5, 3, 0], [1, 0, 0]).length, 0);
+  assert.equal(C.rayPlates(Object.assign(boxArmor(), { th: { 2: 30, 3: 200 } }), [-5, 0, 0], [1, 0, 0]).length, 0);        // plates of no thickness are left out
+});
+
+test('shellThrough matches the toolkit: fuse travel in ship-model units', () => {
+  const pl = (dist, th, ang = 24.7, zone = 'Citadel') => ({ dist, th, ang, zone });
+  const sim = C.shellThrough(COLOMBO, 699, [pl(0, 425), pl(0.42, 40), pl(0.6, 375)]);
+  assert.equal(sim.plates.length, 2);
+  assert.ok(sim.plates[0].fuse && sim.plates[1].out === 'pen');
+  assert.equal(sim.detAt, 1);
+  assert.ok(Math.abs(sim.plates[0].v1 * 0.033 - 7.4) < 0.2);
+  assert.ok(Math.abs(sim.det - sim.plates[0].v1 * 0.033 / 15) < 0.02);
+});
+
+test('shellThrough: ricochet, shatter, overmatch, overpenetration and citadel', () => {
+  const pl = (dist, th, ang, zone = 'Hull') => ({ dist, th, ang, zone });
+  assert.equal(C.shellThrough(COLOMBO, 700, [pl(0, 100, 65)]).result, 'ricochet');
+  assert.equal(C.shellThrough(COLOMBO, 700, [pl(0, 25, 80)]).plates[0].out, 'overmatch');          // 381 mm overmatches 26 mm and less
+  assert.equal(C.shellThrough(COLOMBO, 700, [pl(0, 27, 80)]).result, 'ricochet');
+  assert.equal(C.shellThrough(COLOMBO, 300, [pl(0, 600, 0)]).result, 'shatter');
+  assert.equal(C.shellThrough(COLOMBO, 700, [pl(0, 20, 10), pl(1, 20, 10)]).result, 'overpen');     // too thin to arm the fuse
+  const cit = C.shellThrough(COLOMBO, 700, [pl(0, 200, 10, 'Citadel'), pl(5, 200, 10, 'Citadel')]);
+  assert.equal(cit.result, 'citadel');
+  assert.equal(cit.zone, 'Citadel');
+  assert.equal(C.shellThrough(COLOMBO, 700, [pl(0, 200, 10, 'Casemate'), pl(5, 200, 10, 'Casemate')]).result, 'pen');
+  assert.equal(C.zoneInside([{ zone: 'Casemate' }, { zone: 'Hull' }, { zone: 'Citadel' }, { zone: 'Citadel' }], 4), 'Casemate');
+});
+
+test('shellOutcome settles HE and SAP at the first plate and gives the ricochet chance', () => {
+  const pl = (th, ang, zone = 'Bow') => [{ dist: 0, th, ang, zone }];
+  const he = { kind: 'HE', d: 0.203, m: 118, v: 800, pen: 33 }, sap = { kind: 'CS', d: 0.203, m: 118, v: 800, pen: 54, ric: 70, aric: 80 };
+  assert.equal(C.shellOutcome(he, 500, pl(32, 85)).result, 'pen');
+  assert.equal(C.shellOutcome(he, 500, pl(34, 0)).result, 'shatter');
+  assert.equal(C.shellOutcome(he, 500, pl(30, 0, 'Citadel')).result, 'citadel');
+  assert.equal(C.shellOutcome(sap, 500, pl(50, 82)).result, 'ricochet');
+  assert.equal(C.shellOutcome(sap, 500, pl(50, 60)).result, 'pen');
+  close(C.shellOutcome(COLOMBO, 700, pl(100, 52.5)).chance, 0.5);
+  assert.equal(C.shellOutcome(COLOMBO, 700, pl(100, 30)).chance, 0);
+  assert.equal(C.shellOutcome(COLOMBO, 700, pl(20, 52.5)).chance, 0);                             // overmatched: cannot glance off
+  assert.equal(C.shellOutcome(COLOMBO, 700, []).result, 'miss');
+});
+
+test('hitPlates takes the plate the server’s angle names', () => {
+  const A = boxArmor(), h = { hx: -1, hy: 0, hz: 0, bx: 1, bz: 0 };
+  const plain = C.hitPlates(A, h, 0);
+  assert.equal(plain.fit, 'traced');
+  assert.equal(plain.plates.length, 2);
+  assert.ok(Math.abs(plain.off) < 1e-6 && Math.abs(plain.plates[1].dist - 2) < 1e-6);
+  const named = C.hitPlates(A, Object.assign({ ma: 2 }, h), 0);
+  assert.equal(named.fit, 'server');
+  assert.equal(named.plates[0].ang, 2);
+  assert.equal(C.hitPlates(A, Object.assign({ ma: 50 }, h), 0).fit, 'differs');
+  assert.equal(C.hitPlates(A, { hx: -1, hy: 5, hz: 0, bx: 1, bz: 0 }, 0).fit, 'none');
+  const d = C.shellDir(1, 0, 30);
+  assert.ok(Math.abs(d[0] - Math.cos(Math.PI / 6)) < 1e-9 && Math.abs(d[1] + 0.5) < 1e-9 && d[2] === 0);
+});
+
+test('hitRun follows a shell that glanced off, by the server’s exit velocity or by mirroring', () => {
+  const A = boxArmor(), fl = { v: 700, fall: 0 }, s = Math.SQRT1_2;
+  // into the side at 70 deg from its normal: the model mirrors it away from the ship
+  const glance = { hx: -1, hy: 0, hz: 0, bx: Math.cos(70 * Math.PI / 180), bz: Math.sin(70 * Math.PI / 180) };
+  const model = C.hitRun(A, COLOMBO, fl, glance);
+  assert.equal(model.bounce, 'model');
+  assert.equal(model.result, 'ricochet');
+  // the server saw it leave mirrored (turned 40 deg): the same end, marked as the server's
+  const out = [-Math.cos(70 * Math.PI / 180) * 700, 0, Math.sin(70 * Math.PI / 180) * 700];
+  const seen = C.hitRun(A, COLOMBO, fl, Object.assign({ ma: 70, vx: out[0], vy: out[1], vz: out[2] }, glance));
+  assert.equal(seen.bounce, 'server');
+  assert.ok(Math.abs(seen.defl - 40) < 0.5 && Math.abs(seen.vOut - 700) < 1e-6);
+  assert.equal(seen.result, 'ricochet');
+  // straight through both sides, the server's velocity not turned: no bounce
+  const thru = C.hitRun(A, COLOMBO, fl, { hx: -1, hy: 0, hz: 0, bx: 1, bz: 0, ma: 0, vx: 600, vy: 0, vz: 0 });
+  assert.equal(thru.bounce, null);
+  assert.equal(thru.first.plates[0].out, 'pen');
+  assert.ok(s > 0);
+});
+
+test('armorGrid shares out what a shell does over the ship seen from the gun', () => {
+  const G = C.armorGrid(boxArmor(), COLOMBO, 700, [1, 0, 0], 16);
+  assert.equal(G.cols, 16);
+  assert.equal(G.cells.length, G.cols * G.rows);
+  assert.ok(G.struck > 0 && G.cells.every(c => c === 'citadel'));
+  close(Object.values(G.share).reduce((a, b) => a + b, 0), 1);
+  const he = C.armorGrid(boxArmor(), { kind: 'HE', d: 0.203, m: 118, v: 800, pen: 33 }, 500, [1, 0, 0], 16);
+  close(he.share.shatter, 1);
+});
+
+test('armorAimed turns main turrets about their pivot to the aim, within their arc', () => {
+  // one hull triangle, then a forward turret (pivot z 4) and an aft one (pivot z -4, built facing aft), each a triangle with a corner 1 ahead of its pivot
+  const armor = { keys: [1, 2, 2, 3, 3], th: {}, mat: {}, pos: [0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1, 4, 0, 1, 5, 0, 2, 4, 0, 1, 4, 0, 1, 5, 0, 2, 4, 0, 1, -4, 0, 1, -5, 0, 2, -4, 9, 9, 9, 9, 9, 9, 9, 9, 9],
+    parts: [{ hp: 'A', from: 1, n: 2, p: [0, 1, 4], rest: 0, main: 1, sec: [-150, 150] }, { hp: 'X', from: 3, n: 1, p: [0, 1, -4], rest: 180, main: 1, sec: [-150, 150] }, { hp: 'S', from: 4, n: 1, p: [9, 9, 9], rest: 0, main: 0, sec: null }] };
+  const tip = (a, tri) => [a.pos[tri * 9 + 3], a.pos[tri * 9 + 5]].map(v => +v.toFixed(4));
+  const stb = C.armorAimed(armor, 90);
+  assert.deepEqual(tip(stb, 1), [1, 4]);                      // forward turret now points to starboard (+x)
+  assert.deepEqual(tip(stb, 3), [1, -4]);                     // so does the aft one, turned 90 from facing aft
+  assert.deepEqual(Array.from(stb.pos.slice(0, 9)), armor.pos.slice(0, 9));
+  assert.deepEqual(Array.from(stb.pos.slice(36)), armor.pos.slice(36));              // the secondary mount stays as built
+  assert.equal(stb.pos[3 * 9 + 4], 1);                        // heights are kept
+  const ahead = C.armorAimed(armor, 0);
+  assert.deepEqual(tip(ahead, 1), [0, 5]);
+  assert.deepEqual(tip(ahead, 3), [0.5, -3.134]);             // the aft turret cannot face the bow: it stops 150 from its built position
+  assert.equal(C.armorAimed(armor, null), armor);
+  assert.equal(C.armorAimed({ keys: [], pos: [], parts: [] }, 30).aimed, undefined);
+});

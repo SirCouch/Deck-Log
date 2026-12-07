@@ -8,4 +8,6 @@ contextBridge.exposeInMainWorld('decklogDesktop', {
   readReplay: rel => ipcRenderer.invoke('desk:read', String(rel)),
   refreshExpected: () => ipcRenderer.invoke('desk:expected'),
   onNewReplay: fn => { ipcRenderer.on('replays:new', (event, entry) => fn(entry)); },
+  arena: () => ipcRenderer.invoke('desk:arena'),
+  onArena: fn => { ipcRenderer.on('arena:change', (event, arena) => fn(arena)); },
 });

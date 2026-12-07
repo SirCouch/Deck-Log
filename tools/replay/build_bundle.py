@@ -47,7 +47,7 @@ def build(upstream, out, pyodide_dir=None, keep_versions=12):
             with open(os.path.join(pkg, 'clients', 'wows', name), 'rb') as f:
                 zip_write(zf, 'replay_unpack/clients/wows/' + name, f.read())
         add_tree(zf, os.path.join(pkg, 'clients', 'wows', 'network'), 'replay_unpack/clients/wows/network/', lambda rel: rel.endswith('.py'))
-        for name in ('decklog_replay.py', 'map_sizes.json'):
+        for name in ('decklog_replay.py', 'map_sizes.json', 'consumable_ids.json'):
             with open(os.path.join(HERE, name), 'rb') as f:
                 zip_write(zf, name, f.read())
         add_tree(zf, os.path.join(HERE, 'shims'), 'shims/', lambda rel: rel.endswith('.py'))
@@ -72,6 +72,10 @@ def build(upstream, out, pyodide_dir=None, keep_versions=12):
             gp = os.path.join(vdir, 'game_params.py')
             ships = decklog_replay.distill_ships(gp) if os.path.isfile(gp) else {}
             zip_write(zf, 'ships.json', json.dumps(ships, separators=(',', ':'), sort_keys=True))
+            awards = decklog_replay.distill_names(gp) if os.path.isfile(gp) else {}
+            zip_write(zf, 'achievements.json', json.dumps(awards, separators=(',', ':'), sort_keys=True))
+            items = decklog_replay.distill_items(gp) if os.path.isfile(gp) else {}
+            zip_write(zf, 'items.json', json.dumps(items, separators=(',', ':'), sort_keys=True))
         with open(os.path.join(out, 'defs', v + '.zip'), 'wb') as f:
             f.write(buf.getvalue())
     with open(os.path.join(out, 'defs', 'index.json'), 'w') as f:

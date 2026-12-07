@@ -73,6 +73,27 @@ async function listReplays(folder) {
   return out.sort((a, b) => b.mtime - a.mtime);
 }
 
+// The battle being played, from the tempArenaInfo.json the game keeps in the replay folder from the
+// moment a battle loads until it ends: who is in it and in which ship. Only the fields the page
+// uses are passed on, with their types checked. rel: 0 the player, 1 own team, 2 enemy.
+const ARENA_FILE = 'tempArenaInfo.json';
+function arenaFrom(raw, at) {
+  if (!raw || typeof raw !== 'object' || !Array.isArray(raw.vehicles)) return null;
+  const text = (v, max) => typeof v === 'string' ? v.slice(0, max) : '';
+  const players = raw.vehicles.filter(v => v && typeof v.name === 'string' && v.name && Number.isSafeInteger(v.shipId) && [0, 1, 2].includes(v.relation))
+    .slice(0, 64).map(v => ({ name: v.name.slice(0, 40), ship: v.shipId, rel: v.relation }));
+  if (!players.length) return null;
+  return { at: at || 0, date: text(raw.dateTime, 24), map: text(raw.mapName, 80).split('/').pop(), mode: text(raw.matchGroup, 24), me: text(raw.playerName, 40), players };
+}
+async function readArena(folder) {
+  if (!folder) return null;
+  try {
+    const file = path.join(folder, ARENA_FILE), st = await fsp.stat(file);
+    if (!st.isFile() || st.size > 2e6) return null;
+    return arenaFrom(JSON.parse(await fsp.readFile(file, 'utf8')), st.mtimeMs);
+  } catch (e) { return null; }            // no battle running, or the game is still writing the file
+}
+
 // The replays folder of a World of Warships install in one of the usual places, or ''.
 function guessReplayFolder(env = process.env, platform = process.platform) {
   if (platform !== 'win32') return '';
@@ -87,4 +108,4 @@ function guessReplayFolder(env = process.env, platform = process.platform) {
   return '';
 }
 
-module.exports = { within, replayPath, assetPath, readJson, writeAtomic, versionsIn, listReplays, guessReplayFolder };
+module.exports = { within, replayPath, assetPath, readJson, writeAtomic, versionsIn, listReplays, guessReplayFolder, ARENA_FILE, arenaFrom, readArena };

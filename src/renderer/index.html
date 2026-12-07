@@ -6,14 +6,21 @@
 <title>Deck Log</title>
 <link rel="stylesheet" href="app.css">
 <script src="calc.js" defer></script>
+<script src="skillgrid.js" defer></script>
 <script src="app.js" defer></script>
 <script src="replays.js" defer></script>
+<script src="match.js" defer></script>
+<script src="inspect.js" defer></script>
+<script src="render.js" defer></script>
+<script src="armor3d.js" defer></script>
+<script src="armor.js" defer></script>
+<script src="library.js" defer></script>
 </head>
 <body>
 <div class="wrap">
   <header class="top">
     <div class="brand"><span class="brand-name">Deck Log</span><span class="brand-sub">World of Warships stats</span></div>
-    <nav class="seg nav" aria-label="Sections"><button type="button" data-act="view" data-v="stats">Stats</button><button type="button" data-act="view" data-v="replays">Replays</button></nav>
+    <nav class="seg nav" aria-label="Sections"><button type="button" data-act="view" data-v="stats">Stats</button><button type="button" data-act="view" data-v="replays">Replays</button><button type="button" data-act="view" data-v="match">Match</button></nav>
     <div class="top-actions">
       <select class="ctl" id="region" aria-label="Server"><option value="na">NA</option><option value="eu">EU</option><option value="asia">Asia</option></select>
       <button class="btn" type="button" data-act="settings">Settings</button>

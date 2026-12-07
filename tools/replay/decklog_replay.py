@@ -25,11 +25,12 @@ import struct
 import zlib
 from collections import Counter, defaultdict
 
-ENGINE_VERSION = 4
+ENGINE_VERSION = 9
 UNIT_M = 30.0            # metres per world unit
 SIGNATURE = b'\x12\x32\x34\x11'
 BLOWFISH_KEY = bytes([0x29, 0xB7, 0xC9, 0x09, 0x38, 0x3F, 0x84, 0x88, 0xFA, 0x98, 0xEC, 0x4E, 0x13, 0x19, 0x79, 0xFB])
 SPECIES = {'Destroyer': 'DD', 'Cruiser': 'CA', 'Battleship': 'BB', 'AirCarrier': 'CV', 'Submarine': 'SS'}
+HULL_HALF_LENGTH, HULL_HALF_BEAM = 10.5, 2.2      # world units: longer and wider than any ship's armour model
 HIT_ENTITY = 3           # collision type: the shell struck a ship
 AP_OUTCOMES = (0, 1, 2, 4)   # pen, ricochet, citadel, overpen: only armour-piercing shells produce these
 MAP_SIZES = {}           # filled from map_sizes.json when present
@@ -40,10 +41,55 @@ SALVO_COLS = ['t', 'o', 'n', 'sec', 'ap', 'hits', 't1', 'rng', 'tg', 'ahead', 'l
               'px', 'pz', 'hd', 'crs', 'kn', 'acc', 'om', 'rud',  # target when the guns fired: position, heading, course, knots, kn/s, turn deg/s, rudder deg
               'ax', 'az', 'ahd',                            # target when the shells arrived
               'slx', 'slz', 'tlx', 'tlz',                   # where it would have been: holding course and speed / continuing its turn
-              'path', 'sh']                                 # its real path in between; each shell's landing offset in metres and whether it hit
+              'path', 'sh', 'pid']                                 # its real path in between; each shell's landing offset in metres and whether it hit
 KNOT = 2.6854 / 30.0     # world units per second for one knot (the game runs ships 5.22 times faster than scale)
 SPEED_RAW = 5.22         # serverSpeedRaw per knot
-HIT_COLS = ['t', 'o', 'v', 'beta', 'r', 'ma', 'sec', 'ap']
+HIT_COLS = ['t', 'o', 'v', 'beta', 'r', 'ma', 'sec', 'ap',
+            # format 8, for the armour view: the shell's game parameter id, the salvo it belongs to, whether the impact
+            # lies on the hull of the ship it is given to (1) or only near it (0), metres flown along the sea,
+            'pid', 'sv', 'sure', 'rng',
+            # the impact in the struck ship's own frame (starboard, up, towards the bow; world units, the armour
+            # model's scale), the direction the shell came from in that frame (starboard, towards the bow), the
+            # shell's velocity after the impact in that frame (m/s) and whether its fuse was armed
+            'hx', 'hy', 'hz', 'bx', 'bz', 'vx', 'vy', 'vz', 'det',
+            # format 9: where the struck ship's guns pointed then, degrees from its bow towards starboard (None when not aiming)
+            'ty']
+CHAT_LIMIT, CHAT_TEXT = 400, 300   # most chat lines kept from one battle, and the longest one
+
+# Damage in the results block is split by weapon ('damage_main_ap', 'received_damage_tpd_deep', ...).
+# The scoreboard groups those into a few kinds, by how the weapon's name starts.
+DAMAGE_KINDS = (('main_ap', 'ap'), ('main_he', 'he'), ('main_cs', 'sap'), ('atba', 'sec'), ('tpd', 'torp'),
+                ('fire', 'fire'), ('flood', 'flood'), ('ram', 'ram'),
+                ('tbomb', 'air'), ('bomb', 'air'), ('rocket', 'air'), ('skip', 'air'),
+                ('dbomb', 'dc'), ('adbomb', 'dc'))
+NOT_WEAPONS = ('airdefense', 'planes_by_plane', 'shields', 'shield')     # 'damage_' fields that are not damage to ships
+# These repeat part of a figure already counted: 'damage_bomb_avia' is the share of 'damage_bomb' dropped by
+# carrier aircraft, 'damage_dbomb_airsupport' the share of the depth-charge damage that came from an airstrike.
+SHARES = ('_avia', '_alt', '_airsupport')
+# Damage to aircraft, by continuous fire and by flak bursts ('damage_bombers_bubble'): not damage to a ship.
+TO_AIRCRAFT = ('_const', '_bubble')
+
+
+def damage_kind(weapon):
+    """'main_ap' -> 'ap', 'tpd_deep' -> 'torp', 'from_buildings_atba_he' -> 'sec'; anything unlisted is 'other'."""
+    if weapon.startswith('from_buildings_'):
+        weapon = weapon[len('from_buildings_'):]
+    for start, kind in DAMAGE_KINDS:
+        if weapon == start or weapon.startswith(start + '_'):
+            return kind
+    return 'other'
+
+
+def damage_split(row, prefix):
+    """{kind: damage} from the fields of `row` (name -> value) that start with `prefix`, zero kinds left out."""
+    out = {}
+    for key, value in row.items():
+        if not key.startswith(prefix) or key[len(prefix):] in NOT_WEAPONS or key.endswith(SHARES + TO_AIRCRAFT):
+            continue
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+            kind = damage_kind(key[len(prefix):])
+            out[kind] = out.get(kind, 0) + value
+    return {k: int(round(v)) for k, v in out.items()}
 
 
 # --------------------------------------------------------------------------
@@ -135,6 +181,7 @@ class _Sink(object):
         self.torps = {}                    # (owner, shotID) -> torpedo in the water: {'o', 'params', 'v': (vx, vz), 'pts': [(t, x, z)], 'end'}
         self.torp_done = []                # torpedoes whose shot number was used again
         self.deaths = []                   # (t, victim, killer, kind)
+        self.chat = []                     # (t, sender's player id, channel, text)
         self.health = defaultdict(list)    # entity -> [(t, hp)]
         self.fire_main = defaultdict(list)
         self.fire_sec = defaultdict(list)
@@ -144,6 +191,21 @@ class _Sink(object):
         self.avatar = None
         self.created = {}                  # entity -> (x, z) at creation, for objects that never move
         self.props = {'ruddersAngle': defaultdict(list), 'serverSpeedRaw': defaultdict(list), 'speedSignDir': defaultdict(list)}
+        # format 7: the state of the battle over time, for the scoreboard extras and the map
+        self.score = []                    # (t, team, score)
+        self.stage = []                    # (t, battleStage); 0 once the battle is running
+        self.clock = []                    # (t, timeLeft) while the battle runs, thinned
+        self.caps = defaultdict(list)      # zone entity -> [(t, owner team, invader team, progress, has invaders, both inside)]
+        self.smoke = {}                    # smoke entity -> {'r': radius, 's': [(t, [(x, z)])], 'end': t}
+        self.planes = {}                   # squadron id -> {'team', 'params', 'pts': [(t, x, z)], 'end'}
+        self.planes_done = []
+        self.cons = []                     # (t, ship, consumable type id, seconds it works for)
+        self.charges = {}                  # ship -> {consumable type id: number carried}
+        self.series = {'visibilityFlags': defaultdict(list), 'targetLocalPos': defaultdict(list), 'burningFlags': defaultdict(list)}
+        self.seen_damage = defaultdict(float)   # attacker ship -> damage the recorder's client saw it do
+        self.seen_hits = defaultdict(list)      # (attacker ship, victim ship) -> [(t, damage)]
+        self.ended = None                       # replay time the battle was seen to end
+        self.conn = defaultdict(list)      # player id -> [(t, connected)]
 
 
 def _load_py(path, name):
@@ -161,6 +223,103 @@ def distill_ships(game_params_path):
     by_id = _load_py(game_params_path, 'decklog_gp').BY_ID
     return {str(k): [v.get('index', ''), v.get('level') or 0, (v.get('typeinfo') or {}).get('species') or '']
             for k, v in by_id.items() if (v.get('typeinfo') or {}).get('type') == 'Ship'}
+
+
+def distill_names(game_params_path):
+    """{achievement id: name as the game's data spells it, e.g. 'FIRST_BLOOD'} from a replays_unpack game_params.py"""
+    by_id = _load_py(game_params_path, 'decklog_gp').BY_ID
+    return {str(k): v.get('uiName') or v.get('name') or ''
+            for k, v in by_id.items() if (v.get('typeinfo') or {}).get('type') == 'Achievement'}
+
+
+_NAMES_CACHE = {}
+_ITEMS_CACHE = {}
+
+
+def distill_items(game_params_path):
+    """{id: [index, kind, slot]} for upgrades ('M', with the slot they fit) and consumables ('A', slot -1),
+    from a replays_unpack game_params.py"""
+    by_id = _load_py(game_params_path, 'decklog_gp').BY_ID
+    out = {}
+    for k, v in by_id.items():
+        info = v.get('typeinfo') or {}
+        kind = {'Modernization': 'M', 'Ability': 'A'}.get(info.get('type')) or ('F' if info.get('type') == 'Exterior' and info.get('species') == 'Flags' else None)
+        if kind:
+            slot = v.get('slot')
+            out[str(k)] = [v.get('index') or v.get('name') or '', kind, slot if isinstance(slot, int) and kind == 'M' else -1]
+    return out
+
+
+def _items_table(vdir):
+    if vdir not in _ITEMS_CACHE:
+        table = {}
+        try:
+            js = os.path.join(vdir, 'items.json')
+            if os.path.isfile(js):
+                with open(js) as f:
+                    table = json.load(f)
+            elif os.path.isfile(os.path.join(vdir, 'game_params.py')):
+                table = distill_items(os.path.join(vdir, 'game_params.py'))
+        except Exception:
+            table = {}
+        _ITEMS_CACHE[vdir] = table
+    return _ITEMS_CACHE[vdir]
+
+
+def ship_build(raw, items):
+    """Upgrades and consumables from a player's ship configuration: little-endian 32-bit numbers,
+    [1, ship, length, hull parts: count then ids, a second counted list, upgrades: slot count, then for each slot the upgrade
+    fitted (0: empty), a count and that many upgrades the slot could take, ...]. Consumables are every
+    consumable id after the upgrades. -> {'up': [name per slot, '' when empty], 'co': [names]}, or None
+    when the layout is not the expected one."""
+    if not isinstance(raw, (bytes, bytearray)) or len(raw) < 20 or not items:
+        return None
+    n = len(raw) // 4
+    vals = struct.unpack('<%dI' % n, bytes(raw[:n * 4]))
+    upgrade = lambda v: (items.get(str(v)) or ['', '', -1])[1] == 'M'
+    p = 4 + vals[3]
+    if p >= n:
+        return None
+    p += 1 + vals[p]
+    if p >= n or not 0 < vals[p] <= 8:
+        return None
+    slots, ups = vals[p], []
+    p += 1
+    for _ in range(slots):
+        if p + 1 >= n:
+            return None
+        fitted, count = vals[p], vals[p + 1]
+        if count > 12 or p + 2 + count > n or (fitted and not upgrade(fitted)) or not all(upgrade(v) for v in vals[p + 2:p + 2 + count]):
+            return None
+        ups.append(items[str(fitted)][0] if fitted else '')
+        p += 2 + count
+    cons, flags = [], []
+    for v in vals[p:]:
+        it = items.get(str(v))
+        if it and it[1] == 'A' and it[0] not in cons:
+            cons.append(it[0])
+        elif it and it[1] == 'F' and it[0] not in flags:
+            flags.append(it[0])
+    out = {'up': ups, 'co': cons}
+    if flags:
+        out['sg'] = flags                       # signal flags (format 7)
+    return out
+
+
+def _names_table(vdir):
+    if vdir not in _NAMES_CACHE:
+        table = {}
+        try:
+            js = os.path.join(vdir, 'achievements.json')
+            if os.path.isfile(js):
+                with open(js) as f:
+                    table = json.load(f)
+            elif os.path.isfile(os.path.join(vdir, 'game_params.py')):
+                table = distill_names(os.path.join(vdir, 'game_params.py'))
+        except Exception:
+            table = {}
+        _NAMES_CACHE[vdir] = table
+    return _NAMES_CACHE[vdir]
 
 
 def _ships_table(vdir):
@@ -212,6 +371,8 @@ def _play(version, stream, sink):
 
         def destroy_entity(self, entity):
             self._entities.pop(entity.id, None)
+            if entity.id in sink.smoke and sink.smoke[entity.id]['end'] is None:
+                sink.smoke[entity.id]['end'] = sink.t
 
         def on_player_enter_world(self, entity_id):
             sink.avatar = entity_id
@@ -269,10 +430,17 @@ def _play(version, stream, sink):
             d = {}
             for key, value in entry:
                 name = maps[kind].get(key)
-                if name in ('accountDBID', 'avatarId', 'clanTag', 'id', 'maxHealth', 'name', 'prebattleId', 'shipId', 'shipParamsId', 'teamId', 'realm'):
+                if name in ('accountDBID', 'avatarId', 'clanTag', 'id', 'maxHealth', 'name', 'prebattleId', 'shipId', 'shipParamsId', 'teamId', 'realm',
+                            'clanColor', 'isHidden', 'isConnected', 'isAbuser'):
                     d[name] = _text(value)
+                elif name == 'shipConfigDump' and isinstance(value, bytes):
+                    d[name] = value
             if 'id' in d:
                 d['bot'] = kind == 2
+                if 'isConnected' in d:
+                    log, on = sink.conn[d['id']], 1 if d['isConnected'] else 0
+                    if not log or log[-1][1] != on:
+                        log.append((sink.t, on))
                 sink.players.setdefault(d['id'], {}).update(d)
 
     # Methods arrive with positional or named arguments depending on the definition file.
@@ -297,7 +465,7 @@ def _play(version, stream, sink):
             owner, ids = pack['ownerID'], []
             for s in pack['shots']:
                 ids.append(s['shotID'])
-                sink.shots[(owner, s['shotID'])] = (t, s['pos'][0], s['pos'][2], s['tarPos'][0], s['tarPos'][2], s['serverTimeLeft'], s.get('speed') or 0.0)
+                sink.shots[(owner, s['shotID'])] = (t, s['pos'][0], s['pos'][2], s['tarPos'][0], s['tarPos'][2], s['serverTimeLeft'], s.get('speed') or 0.0, s['pos'][1])
             sink.packs.append((t, owner, pack['salvoID'], pack['paramsID'], ids))
 
     # Torpedoes: 'dir' is the velocity in world units a second. Later packets give new positions
@@ -335,10 +503,23 @@ def _play(version, stream, sink):
                         continue
                 tbi = k.get('terminalBallisticsInfo')
                 angle = tbi.get('materialAngle') if isinstance(tbi, dict) else None
-                sink.kills[(pack['ownerID'], k['shotID'])] = (t, pack['hitType'], k['pos'][0], k['pos'][2], angle)
+                vel, det = None, None
+                try:
+                    if isinstance(tbi, dict):
+                        v = tbi.get('velocity')
+                        vel = (float(v[0]), float(v[1]), float(v[2])) if v is not None else None
+                        det = 1 if tbi.get('detonatorActivated') else 0
+                except (TypeError, ValueError, IndexError):
+                    vel = None
+                sink.kills[(pack['ownerID'], k['shotID'])] = (t, pack['hitType'], k['pos'][0], k['pos'][2], angle, k['pos'][1], vel, det)
 
     def on_death(avatar, *a, **kw):
         sink.deaths.append((sink.t, arg(a, kw, 'killedVehicleId', 0), arg(a, kw, 'fraggerVehicleId', 1), arg(a, kw, 'typeDeath', 2)))
+
+    def on_chat(avatar, *a, **kw):
+        text = arg(a, kw, 'message', 2)
+        if isinstance(text, (str, bytes)) and len(sink.chat) < CHAT_LIMIT:
+            sink.chat.append((sink.t, arg(a, kw, 'playerId', 0), _text(arg(a, kw, 'namespace', 1)) or '', (_text(text) or '')[:CHAT_TEXT]))
 
     def on_minimap(avatar, *a, **kw):
         t = sink.t
@@ -364,7 +545,141 @@ def _play(version, stream, sink):
         except (TypeError, ValueError):
             pass
 
+    # ---- format 7 -----------------------------------------------------------------
+    def series(name, gap):
+        store = sink.series[name]
+        def on_value(entity, value, *rest):
+            log = store[entity.id]
+            if not isinstance(value, int) or (log and log[-1][1] == value):
+                return
+            if log and gap and sink.t - log[-1][0] < gap:
+                log[-1] = (log[-1][0], value)
+            else:
+                log.append((sink.t, value))
+        return on_value
+
+    def on_stage(entity, value, *rest):
+        sink.stage.append((sink.t, value))
+
+    def on_clock(entity, value, *rest):
+        if isinstance(value, int) and (not sink.clock or sink.t - sink.clock[-1][0] >= 20.0):
+            sink.clock.append((sink.t, value))
+
+    def on_score(entity, obj, *rest):
+        try:
+            if isinstance(obj, dict) and 'teamId' in obj:
+                sink.score.append((sink.t, int(obj['teamId']), int(obj['score'])))
+        except (TypeError, ValueError, KeyError):
+            pass
+
+    def cap_state(entity):
+        client = entity.properties.get('client', {})
+        logic = (client.get('componentsState') or {}).get('captureLogic') or {}
+        try:
+            row = (sink.t, int(client.get('teamId', -1)), int(logic.get('invaderTeam', -1)), round(float(logic.get('progress') or 0.0), 3),
+                   1 if logic.get('hasInvaders') else 0, 1 if logic.get('bothInside') else 0)
+        except (TypeError, ValueError):
+            return
+        log = sink.caps[entity.id]
+        if log and log[-1][1:] == row[1:]:
+            return
+        if log and sink.t - log[-1][0] < 1.0 and log[-1][1:3] == row[1:3] and log[-1][4:] == row[4:]:
+            log[-1] = (log[-1][0],) + row[1:]                   # progress ticks several times a second
+        else:
+            log.append(row)
+
+    def on_cap(entity, *rest):
+        cap_state(entity)
+
+    def smoke_state(entity, *rest):
+        client = entity.properties.get('client', {})
+        try:
+            pts = [(round(float(p[0])), round(float(p[2]))) for p in client.get('points') or []]
+            radius = float(client.get('bcRadius') or client.get('radius') or 0.0)
+        except (TypeError, ValueError, IndexError):
+            return
+        rec = sink.smoke.setdefault(entity.id, {'r': 0.0, 's': [], 'end': None})
+        rec['r'] = max(rec['r'], radius)
+        if not rec['s'] or rec['s'][-1][1] != pts:
+            rec['s'].append((sink.t, pts))
+
+    def on_squadron_add(avatar, *a, **kw):
+        sid, pos = arg(a, kw, 'planeID', 0), arg(a, kw, 'position', 3)
+        try:
+            old = sink.planes.pop(sid, None)
+            if old:
+                sink.planes_done.append(old)
+            sink.planes[sid] = {'id': sid, 'team': arg(a, kw, 'teamID', 1), 'params': arg(a, kw, 'paramsID', 2), 'pts': [(sink.t, float(pos[0]), float(pos[1]))], 'end': None}
+        except (TypeError, ValueError, IndexError):
+            pass
+
+    def on_squadron_move(avatar, *a, **kw):
+        sq, pos = sink.planes.get(arg(a, kw, 'planeID', 0)), arg(a, kw, 'position', 1)
+        try:
+            if sq is not None:
+                sq['pts'].append((sink.t, float(pos[0]), float(pos[1])))
+        except (TypeError, ValueError, IndexError):
+            pass
+
+    def on_squadron_gone(avatar, *a, **kw):
+        sq = sink.planes.pop(arg(a, kw, 'planeID', 0), None)
+        if sq is not None:
+            sq['end'] = sink.t
+            sink.planes_done.append(sq)
+
+    def on_consumable(entity, *a, **kw):
+        params, left = arg(a, kw, 'consumableUsageParams', 0), arg(a, kw, 'workTimeLeft', 1)
+        try:
+            if isinstance(params, (bytes, bytearray)) and len(params) >= 2 and len(sink.cons) < 4000:
+                sink.cons.append((sink.t, entity.id, params[1], float(left or 0.0)))
+        except (TypeError, ValueError):
+            pass
+
+    def on_charges(entity, *a, **kw):
+        if entity.id in sink.charges:
+            return                                      # the first one is the load-out; later ones are mid-battle states
+        try:
+            state = safe_loads(arg(a, kw, 'dump', 0))
+            got = {}
+            for cid, body in (state.get(b'consumablesDict') or state.get('consumablesDict') or []):
+                life = body.get(b'lifecycleDump') or body.get('lifecycleDump') or {}
+                ctx = life.get(b'contextDump') or life.get('contextDump') or {}
+                n = ctx.get(b'numConsumables', ctx.get('numConsumables'))
+                if isinstance(cid, int) and isinstance(n, int):
+                    got[cid] = n
+            sink.charges[entity.id] = got
+        except Exception:
+            pass
+
+    def on_seen_damage(vehicle, *a, **kw):
+        try:
+            for d in arg(a, kw, 'damages', 0) or []:
+                sink.seen_damage[d['vehicleID']] += float(d['damage'])
+                sink.seen_hits[(d['vehicleID'], vehicle.id)].append((sink.t, float(d['damage'])))
+        except (TypeError, ValueError, KeyError):
+            pass
+
     sub = Entity.subscribe_method_call
+    sub('Avatar', 'receive_addMinimapSquadron', on_squadron_add)
+    sub('Avatar', 'receive_updateMinimapSquadron', on_squadron_move)
+    sub('Avatar', 'receive_removeMinimapSquadron', on_squadron_gone)
+    sub('Vehicle', 'onConsumableUsed', on_consumable)
+    sub('Vehicle', 'setConsumables', on_charges)
+    sub('Vehicle', 'receiveDamagesOnShip', on_seen_damage)
+    sub('Avatar', 'onBattleEnd', lambda *a, **kw: setattr(sink, 'ended', sink.t))
+    Entity.subscribe_property_change('BattleLogic', 'battleResult', lambda *a, **kw: setattr(sink, 'ended', sink.t) if sink.ended is None and sink.t > 0 else None)
+    Entity.subscribe_property_change('Vehicle', 'visibilityFlags', series('visibilityFlags', 0))
+    Entity.subscribe_property_change('Vehicle', 'burningFlags', series('burningFlags', 0))
+    Entity.subscribe_property_change('Vehicle', 'targetLocalPos', series('targetLocalPos', 1.0))
+    Entity.subscribe_property_change('BattleLogic', 'battleStage', on_stage)
+    Entity.subscribe_property_change('BattleLogic', 'timeLeft', on_clock)
+    Entity.subscribe_nested_property_change('BattleLogic', 'state.missions.teamsScore', on_score)
+    Entity.subscribe_property_change('InteractiveZone', 'teamId', on_cap)
+    Entity.subscribe_property_change('InteractiveZone', 'componentsState', on_cap)
+    Entity.subscribe_nested_property_change('InteractiveZone', 'componentsState.captureLogic', on_cap)
+    for prop in ('points', 'radius', 'bcRadius'):
+        Entity.subscribe_property_change('SmokeScreen', prop, smoke_state)
+    Entity.subscribe_nested_property_change('SmokeScreen', 'points', smoke_state)
     sub('Avatar', 'onArenaStateReceived', on_arena)
     sub('Avatar', 'onGameRoomStateChanged', on_roster)
     sub('Avatar', 'onNewPlayerSpawnedInBattle', on_roster)
@@ -376,6 +691,7 @@ def _play(version, stream, sink):
     sub('Avatar', 'receiveShotKills', on_kills)
     sub('Vehicle', 'receiveShotKills', on_kills)
     sub('Avatar', 'receiveVehicleDeath', on_death)
+    sub('Avatar', 'onChatMessage', on_chat)
     sub('Avatar', 'updateMinimapVisionInfo', on_minimap)
     sub('Avatar', 'receiveDamageStat', on_damage_stat)
     sub('Vehicle', 'shootOnClient', lambda e, *a: sink.fire_main[e.id].append(sink.t))
@@ -493,6 +809,17 @@ def predict_travel(state, seconds, turning):
 # --------------------------------------------------------------------------
 # analysis
 # --------------------------------------------------------------------------
+def ap_shell_types(shot_params, kills):
+    """The shell types (paramsID) that are armour-piercing: those whose hits on ships, from every ship firing
+    them, mostly end in an AP outcome. One such hit is not enough, because a high-explosive shell now and
+    then reports outcome 0 too. shot_params: (owner, shotID) -> paramsID; kills: (owner, shotID) -> (t, hitType, ...)."""
+    outcomes = defaultdict(lambda: [0, 0])
+    for key, k in kills.items():
+        if k[1] >> 5 == HIT_ENTITY and key in shot_params:
+            outcomes[shot_params[key]][1 if (k[1] & 31) in AP_OUTCOMES else 0] += 1
+    return {p for p, v in outcomes.items() if v[1] > v[0]}
+
+
 def thin_path(pts, tol=0.5):
     """[(t, x, z)] with the points left out that a straight run at steady speed between their
     neighbours already gives to within `tol` world units."""
@@ -552,6 +879,11 @@ def analyze_stream(meta, stream, file_name=''):
 
     # ---- roster ----------------------------------------------------------
     ships_db = _ships_table(vdir)
+    items_db = _items_table(vdir)
+    skill_names = getattr(consts, 'SKILL_TYPE_ID_TO_NAME', None) or {}
+    con_names = consumable_names(version)
+    con_name = lambda cid: con_names.get(cid) or str(cid)
+    type_index = {name: i for i, name in (getattr(consts, 'SHIP_TYPE_BY_ID', None) or {}).items()}
     relation = {v.get('name'): v.get('relation') for v in meta.get('vehicles', [])}
     players, by_ent = [], {}
     for p in sink.players.values():
@@ -567,7 +899,34 @@ def analyze_stream(meta, stream, file_name=''):
             'div': p.get('prebattleId') or 0, 'bot': bool(p.get('bot')),
             'cls': SPECIES.get(info[2], ''), 'tier': info[1] or 0,
             'shipName': index.split('_', 1)[1].replace('_', ' ') if '_' in index else index,
+            'si': index.split('_', 1)[0],          # the game's code for the ship ('PBSB110'), which its texts name
+            'idx': index,                           # format 7: the full index, which build links use
         }
+        if isinstance(p.get('clanColor'), int):
+            rec['cc'] = p['clanColor'] & 0xFFFFFF
+        if p.get('isHidden'):
+            rec['hid'] = 1
+        if p.get('isAbuser'):
+            rec['abuser'] = 1
+        if ent in sink.seen_damage:
+            rec['od'] = int(math.ceil(sink.seen_damage[ent]))
+        if sink.charges.get(ent):
+            rec['cn'] = {con_name(k): v for k, v in sink.charges[ent].items()}
+        conn = sink.conn.get(p.get('id')) or []
+        if any(not on for _, on in conn):
+            rec['conn'] = [[round(t, 1), on] for t, on in conn]
+        # format 6: what the ship was fitted with. Skills come from the ship itself, so only for ships
+        # the recorder's client was sent; the captain has one list of skills per ship type.
+        build = ship_build(p.get('shipConfigDump'), items_db) or {}
+        try:
+            learned = ents[ent].properties['client']['crewModifiersCompactParams']['learnedSkills']
+            picked = learned[type_index[info[2]]]
+            build['sk'] = [str(skill_names.get(i) or i) for i in picked if isinstance(i, int)]
+            build['ski'] = [i for i in picked if isinstance(i, int)]      # format 7: the numbers build links use
+        except (KeyError, IndexError, TypeError):
+            pass
+        if build:
+            rec['build'] = build
         players.append(rec)
         by_ent[ent] = rec
     me = next((p for p in players if p['name'] == meta.get('playerName')), None)
@@ -628,14 +987,14 @@ def analyze_stream(meta, stream, file_name=''):
                     votes[(owner, params)][which] += 1
     secondary = {k for k, v in votes.items() if v[1] > v[0]}
 
-    ap_like = set()
     shot_params = {}
+    salvo_of = {}
     for t, owner, salvo, params, ids in sink.packs:
         for sid in ids:
             shot_params[(owner, sid)] = params
-    for key, k in sink.kills.items():
-        if k[1] >> 5 == HIT_ENTITY and (k[1] & 31) in AP_OUTCOMES and key in shot_params:
-            ap_like.add((key[0], shot_params[key]))
+            salvo_of[(owner, sid)] = salvo
+    ap_params = ap_shell_types(shot_params, sink.kills)
+    ap_like = {(owner, params) for t, owner, salvo, params, ids in sink.packs if params in ap_params}
 
     def nearest(point_x, point_z, t, teams_excluded, limit, precise=True):
         best = None
@@ -687,7 +1046,7 @@ def analyze_stream(meta, stream, file_name=''):
         lx, lz, ox, oz = lx / n, lz / n, ox / n, oz / n
         t1 = statistics.median(times)
         row = {'t': round(t0, 1), 'o': owner, 'n': n, 'sec': 1 if (owner, params) in secondary else 0,
-               'ap': 1 if (owner, params) in ap_like else 0, 'hits': hits, 't1': round(t1, 1),
+               'pid': params, 'ap': 1 if (owner, params) in ap_like else 0, 'hits': hits, 't1': round(t1, 1),
                'rng': round(math.hypot(lx - ox, lz - oz) * UNIT_M),
                'ox': round(ox, 1), 'oz': round(oz, 1), 'lx': round(lx, 1), 'lz': round(lz, 1)}
         hit = nearest(lx, lz, t1, (team_of.get(owner),), 40.0)
@@ -785,12 +1144,46 @@ def analyze_stream(meta, stream, file_name=''):
         s = sink.shots.get((owner, sid))
         if not s:
             continue
-        found = nearest(k[2], k[3], k[0], (team_of.get(owner),), 14.0)
+        # The packet does not name the ship that was struck. It is the enemy whose hull the impact lies on:
+        # each ship near the impact is tried in its own frame (along and across the hull), which tells two
+        # ships sailing close together apart where the nearest centre would not.
+        found, sure = None, 0
+        for e, tr in tracks.items():
+            if team_of.get(e) == team_of.get(owner) or e not in by_ent or not alive(e, k[0]):
+                continue
+            c = tr.precise(k[0])
+            if not c or math.hypot(c[1] - k[2], c[2] - k[3]) > 14.0:
+                continue
+            dx, dz = k[2] - c[1], k[3] - c[2]
+            along, across = dx * math.sin(c[3]) + dz * math.cos(c[3]), dx * math.cos(c[3]) - dz * math.sin(c[3])
+            score = (along / HULL_HALF_LENGTH) ** 2 + (across / HULL_HALF_BEAM) ** 2
+            if found is None or score < found[0]:
+                found, sure = (score, e, c), 1 if score <= 1.0 else 0
         if not found:
             continue
         d, victim, q = found
         params = shot_params.get((owner, sid))
+        fwd, stb = (math.sin(q[3]), math.cos(q[3])), (math.cos(q[3]), -math.sin(q[3]))      # the ship's bow and starboard on the map (x, z)
+        off = (k[2] - q[1], k[3] - q[2])
+        came = (k[2] - s[1], k[3] - s[2])
+        flown = math.hypot(came[0], came[1])
+        local = lambda v: (v[0] * stb[0] + v[1] * stb[1], v[0] * fwd[0] + v[1] * fwd[1])
+        bear = local((came[0] / flown, came[1] / flown)) if flown > 1e-6 else (0.0, 0.0)
+        vel = k[6]
+        vloc = local((vel[0], vel[2])) if vel else None
+        ty = None
+        for at, v in sink.series['targetLocalPos'].get(victim, ()):
+            if at > k[0]:
+                break
+            ty = None if v == 65535 else ((v & 0xFF) / 256.0 * 360.0 - 180.0) % 360.0
+        if ty is not None:
+            ty = round(math.degrees(_wrap(math.radians(ty) - q[3])), 1)
         hits.append({
+            'ty': ty, 'pid': params, 'sv': salvo_of.get((owner, sid)), 'sure': sure, 'rng': round(flown * 30.0),
+            'hx': round(local(off)[0], 3), 'hy': round(k[5], 3), 'hz': round(local(off)[1], 3),
+            'bx': round(bear[0], 4), 'bz': round(bear[1], 4),
+            'vx': round(vloc[0], 1) if vloc else None, 'vy': round(vel[1], 1) if vel else None, 'vz': round(vloc[1], 1) if vloc else None,
+            'det': k[7],
             't': round(k[0], 1), 'o': owner, 'v': victim,
             'beta': round(math.degrees(_wrap(math.atan2(s[1] - q[1], s[2] - q[2]) - q[3]))),
             'r': k[1] & 31,
@@ -850,6 +1243,91 @@ def analyze_stream(meta, stream, file_name=''):
             if where and 5.0 < radius < 400.0 and isinstance(comp, dict) and comp.get('controlPoint'):
                 caps.append([round(where[0]), round(where[1]), round(radius)])
 
+    # ---- format 7: score, capture areas, smoke, aircraft ----------------------------
+    cap_ids, cap_log = [], []
+    for ent in ents.values():
+        try:
+            if ent.get_name() != 'InteractiveZone':
+                continue
+        except Exception:
+            continue
+        client = ent.properties.get('client', {})
+        where, comp = sink.created.get(ent.id), client.get('componentsState')
+        try:
+            radius = float(client.get('radius') or 0)
+        except (TypeError, ValueError):
+            radius = 0.0
+        if where and 5.0 < radius < 400.0 and isinstance(comp, dict) and comp.get('controlPoint'):
+            cp = comp['controlPoint']
+            cap_ids.append(ent.id)
+            caps[len(cap_ids) - 1] += [cp.get('index') if isinstance(cp.get('index'), int) else len(cap_ids) - 1, cp.get('type') if isinstance(cp.get('type'), int) else 0]
+            flat = []
+            for row in sink.caps.get(ent.id, []):
+                flat += [round(row[0], 1)] + list(row[1:])
+            cap_log.append(flat)
+    score = [[round(t, 1), team, value] for t, team, value in sink.score]
+    win_score, hold = None, None
+    for ent in ents.values():
+        try:
+            if ent.get_name() == 'BattleLogic':
+                missions = (ent.properties.get('client', {}).get('state') or {}).get('missions') or {}
+                if isinstance(missions.get('teamWinScore'), (int, float)):
+                    win_score = missions['teamWinScore']
+                h = (missions.get('hold') or [None])[0]
+                if isinstance(h, dict) and isinstance(h.get('reward'), (int, float)) and isinstance(h.get('period'), (int, float)):
+                    hold = [h['reward'], h['period']]
+                if not score:
+                    score = [[round(t_end, 1), s.get('teamId'), s.get('score')] for s in missions.get('teamsScore') or [] if isinstance(s, dict)]
+        except Exception:
+            pass
+    running = next((t for t, stage in sink.stage if stage == 0), None)
+    clock = None                             # [replay time, seconds left on the battle clock then]
+    if running is not None:
+        after = [c for c in sink.clock if c[0] >= running]
+        if after:
+            clock = [round(after[0][0], 1), after[0][1]]
+    smoke = []
+    for rec in sink.smoke.values():
+        if not rec['s'] or rec['r'] <= 0:
+            continue
+        row = [round(rec['r'], 1), round(rec['end'] if rec['end'] is not None else t_end, 1)]
+        for t, pts in rec['s']:
+            row += [round(t, 1), len(pts)] + [c for pt in pts for c in pt]
+        smoke.append(row)
+    smoke.sort(key=lambda r: r[2])
+    planes = []
+    for sq in sink.planes_done + list(sink.planes.values()):
+        owner = sq['id'] & 0xFFFFFFFF if isinstance(sq['id'], int) else 0
+        row = [owner if owner in by_ent else 0, sq['team'] if isinstance(sq['team'], int) else -1, sq['params'] if isinstance(sq['params'], int) else 0,
+               round(sq['end'] if sq['end'] is not None else t_end, 1)]
+        last = -9.0
+        for t, x, z in sq['pts']:
+            if t - last >= 1.0:
+                row += [round(t, 1), round(x), round(z)]
+                last = t
+        if len(row) > 4:
+            planes.append(row)
+    planes.sort(key=lambda r: r[4])
+
+    def flags_out(name):
+        out = {}
+        for e, log in sink.series[name].items():
+            if e in by_ent and any(v for _, v in log):
+                out[str(e)] = [c for t, v in log for c in (round(t, 1), v)]
+        return out
+    aim = {}                                 # where each ship's guns point: [t, bearing in degrees clockwise from north, ...]; -1 when not aiming
+    for e, log in sink.series['targetLocalPos'].items():
+        if e not in by_ent:
+            continue
+        arr, prev = [], None
+        for t, v in log:
+            deg = -1 if v == 65535 else int(round(((v & 0xFF) / 256.0 * 360.0 - 180.0) % 360.0))
+            if deg != prev:
+                arr += [round(t, 1), deg]
+                prev = deg
+        if len(arr) > 2:
+            aim[str(e)] = arr
+
     # ---- map -------------------------------------------------------------------
     map_key = (meta.get('mapName') or '').split('/')[-1]
     size, size_known = MAP_SIZES.get(map_key), True
@@ -864,8 +1342,38 @@ def analyze_stream(meta, stream, file_name=''):
         size = next((w for w in (800, 1000, 1200, 1400, 1600) if w >= 2 * ext - 2), 1600)
 
     # ---- scoreboard from the post-battle block (present when the recorder stayed to the end)
+    # format 7: bursts, an enemy losing half its health to one ship within ten seconds, as far as the recorder's client saw
+    for (attacker, victim), blows in sink.seen_hits.items():
+        shooter, target = by_ent.get(attacker), by_ent.get(victim)
+        if not shooter or not target or shooter['team'] == target['team'] or not target.get('hp'):
+            continue
+        blows.sort()
+        best, lo, run = (0.0, 0.0), 0, 0.0
+        for hi in range(len(blows)):
+            run += blows[hi][1]
+            while blows[hi][0] - blows[lo][0] > 10.0:
+                run -= blows[lo][1]
+                lo += 1
+            if run > best[0]:
+                best = (run, blows[hi][0] - blows[lo][0])
+        if best[0] / float(target['hp']) >= 0.5:
+            shooter.setdefault('cb', []).append([victim, round(best[0] / float(target['hp']), 3), round(best[1], 1)])
+    common_out, eco = {}, None
     if isinstance(sink.results, dict):
         names = getattr(consts, 'CLIENT_PUBLIC_RESULTS', ())
+        versus = list(getattr(consts, 'CLIENT_VEH_INTERACTION_DETAILS', ()))
+        awards = _names_table(vdir)
+
+        def detail(row, prefix):                 # every non-zero field of one family, by the game's own suffix
+            out = {}
+            for k, v in row.items():
+                if k.startswith(prefix) and isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 and not k.endswith(SHARES):
+                    if prefix == 'received_hits_' and k.startswith('received_hits_from_buildings'):
+                        continue
+                    if prefix == 'damage_' and k in ('damage_airdefense', 'damage_planes_by_plane'):
+                        continue                    # damage to aircraft, which the battle's damage figure leaves out
+                    out[k[len(prefix):]] = round(v)
+            return out
         by_acc = {p['acc']: p for p in players if p['acc']}
         by_name = {p['name']: p for p in players}
         for raw in (sink.results.get('playersPublicInfo') or {}).values():
@@ -876,13 +1384,110 @@ def analyze_stream(meta, stream, file_name=''):
             if not p:
                 continue
             num = lambda key: r.get(key) if isinstance(r.get(key), (int, float)) else 0
-            p['res'] = {
+            total = lambda start: sum(num(k) for k in r if k.startswith(start))
+            res = p['res'] = {
                 'dmg': round(num('damage')), 'xp': round(num('raw_exp')), 'kills': num('ships_killed'),
                 'shots': sum(num(k) for k in ('shots_main_ap', 'shots_main_he', 'shots_main_cs')),
                 'hits': sum(num(k) for k in ('hits_main_ap', 'hits_main_he', 'hits_main_cs')),
-                'pot': round(num('agro_art') + num('agro_tpd')), 'spot': round(num('scouting_damage')),
+                'pot': round(num('agro_art') + num('agro_tpd') + num('agro_air') + num('agro_dbomb')), 'spot': round(num('scouting_damage')),
                 'life': num('life_time_sec'),
+                # format 5: the rest of the results screen
+                'd': damage_split(r, 'damage_'), 'rd': damage_split(r, 'received_damage_'),
+                'rib': {k[len('RIBBON_'):]: int(v) for k, v in r.items()
+                        if k.startswith('RIBBON_') and isinstance(v, (int, float)) and v > 0},
+                'tp': [int(num('shots_tpd')), int(num('hits_tpd'))],
+                'sec': [int(total('shots_atba_')), int(total('hits_atba_'))],
+                'planes': int(num('planes_killed_by_ship') + num('planes_killed_by_plane')),
+                'left': round(num('remained_hp')),
+                # format 7: what the rest of the toolkit-style scoreboard shows
+                'bxp': round(num('exp')), 'dist': round(num('distance'), 2),
+                'ev': [int(num('module_fires')), int(num('module_floods')), int(num('RIBBON_CITADEL')), int(num('module_crits'))],
+                'ag': [round(num(k)) for k in ('agro_art', 'agro_tpd', 'agro_air', 'agro_dbomb')],
+                'dx': detail(r, 'damage_'), 'rx': detail(r, 'received_damage_'), 'hx': detail(r, 'hits_'), 'rhx': detail(r, 'received_hits_'),
+                'cap': [round(num('capture_points'), 1), round(num('dropped_capture_points'), 1)],
+                'obj': {k[len('victory_points_'):]: round(v, 1) for k, v in r.items() if k.startswith('victory_points_cp_') and isinstance(v, (int, float)) and v},
+                # aircraft shot down: attack aircraft, then fighters and spotters, then damage done to aircraft
+                'aa': [int(sum(num('planes_killed_' + k) for k in ('fighters', 'bombers', 'tbombers', 'skipbombers'))),
+                       int(num('planes_killed_sfighters') + num('planes_killed_scouts')), round(num('damage_airdefense'))],
+                'tsp': int(num('tpds_spotted')), 'ssp': int(num('first_ships_spotted_by_ship') + num('first_ships_spotted_by_plane')),
             }
+            if r.get('is_hidden'):
+                p['hid'] = 1
+            if isinstance(r.get('clan_color'), int) and 'cc' not in p:
+                p['cc'] = r['clan_color'] & 0xFFFFFF
+            ach = r.get('achievements')
+            if isinstance(ach, list):
+                got = []
+                for item in ach:
+                    if isinstance(item, (list, tuple)) and len(item) >= 2 and isinstance(item[1], int):
+                        got.append([str(awards.get(str(item[0])) or ''), item[1]])
+                if got:
+                    res['ach'] = got
+            # what this player did to each opponent: [ship, damage, sank it, fires, floods, citadels]
+            inter = r.get('interactions')
+            if isinstance(inter, dict) and versus:
+                rows, spotted = [], 0.0
+                for acc, vals in inter.items():
+                    try:
+                        victim = by_acc.get(int(acc))
+                    except (TypeError, ValueError):
+                        victim = None
+                    if not victim or not isinstance(vals, list):
+                        continue
+                    v = dict(zip(versus, vals))
+                    n = lambda key: v.get(key) if isinstance(v.get(key), (int, float)) else 0
+                    row = [victim['e'], sum(damage_split(v, 'damage_').values()), 1 if n('is_killed') else 0,
+                           int(n('fires')), int(n('floods')), int(n('citadels')), int(n('crits')), round(n('scouting_damage'))]
+                    if victim.get('hp'):
+                        spotted += n('scouting_damage') / float(victim['hp'])
+                    if any(row[1:]):
+                        rows.append(row)
+                res['ssd'] = round(spotted, 3)           # spotting damage in ships' worth of health (format 7)
+                if rows:
+                    res['vs'] = sorted(rows, key=lambda x: -x[1])
+        # the results name the winner even when the recorder had left the battle before it ended
+        common = sink.results.get('commonList')
+        fields = list(getattr(consts, 'COMMON_RESULTS', ()))
+        if isinstance(common, list) and 'winner_team_id' in fields and len(common) > fields.index('winner_team_id'):
+            won = common[fields.index('winner_team_id')]
+            if isinstance(won, int) and not isinstance(won, bool):
+                winner = won
+        if isinstance(common, list):
+            c = dict(zip(fields, common))
+            common_out = {k: c.get(k) for k in ('duration_sec', 'win_type_id', 'scenario_name', 'game_mode') if isinstance(c.get(k), (int, float, str))}
+        # the recorder's own credits and experience: the raw figures, added up on the page
+        private = sink.results.get('privateDataList')
+        pnames = list(getattr(consts, 'PLAYER_PRIVATE_RESULTS', ()))
+        if isinstance(private, list) and pnames:
+            pv = dict(zip(pnames, private))
+            scalar = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
+            eco = {'prem': pv.get('premium_type') if scalar(pv.get('premium_type')) else 0}
+            init = pv.get('init_economics')
+            if isinstance(init, list):
+                eco['init'] = {k: v for k, v in zip(getattr(consts, 'INIT_ECONOMICS', ()), init) if scalar(v)}
+            com = pv.get('common_economics')
+            if isinstance(com, list):
+                eco['com'] = {k: v for k, v in zip(getattr(consts, 'COMMON_ECONOMICS', ()), com) if scalar(v) or isinstance(v, bool)}
+            sub_e = pv.get('subtotal_economics')
+            if isinstance(sub_e, list):
+                bonus = {}
+                for k, v in zip(getattr(consts, 'SUBTOTAL_ECONOMICS', ()), sub_e):
+                    if isinstance(v, dict):
+                        rows = []
+                        for kind in ('sse', 'base', 'mod'):
+                            for item in v.get(kind) or []:
+                                if isinstance(item, (list, tuple)) and len(item) >= 2 and scalar(item[1]):
+                                    label = item[0] if isinstance(item[0], str) else (items_db.get(str(item[0])) or [str(item[0])])[0]
+                                    rows.append([kind, str(label)[:60], item[1], item[3] if len(item) > 3 and scalar(item[3]) else 0])       # [group, name, factor, fixed amount]
+                        bonus[k] = rows
+                eco['sub'] = bonus
+    elif winner is not None and winner < -1:
+        winner = None                           # the battle was still running when the recording stopped
+    by_player_id = {pid: by_ent.get(p.get('shipId')) for pid, p in sink.players.items()}
+    chat = []
+    for t, sender, channel, text in sink.chat:
+        who = by_player_id.get(sender)
+        chat.append([round(t, 1), who['e'] if who else 0, channel, text])
     my_damage = None
     if isinstance(sink.damage, dict):
         total = 0.0
@@ -917,14 +1522,32 @@ def analyze_stream(meta, stream, file_name=''):
             'start': round(t_start, 1), 'end': round(t_end, 1), 'me': me['e'] if me else None, 'myTeam': my_team,
             'winner': winner, 'result': result, 'damage': my_damage, 'hasResults': isinstance(sink.results, dict),
             'realm': next((p.get('realm') for p in sink.players.values() if p.get('realm')), ''),
+            'common': common_out, 'winScore': win_score, 'hold': hold, 'clock': clock,
+            'ended': round(sink.ended, 1) if sink.ended is not None else None, 'seen': 1 if sink.seen_hits else 0,
+            'gameType': meta.get('gameType') or meta.get('matchGroup') or '',
         },
+        # format 7. Times are replay seconds like everywhere else; teams are the game's team ids.
+        'score': score,                     # [t, team, score] each time a team's score changes
+        'capT': cap_log,                    # per capture area, in the order of 'caps': [t, owner, invader, progress 0-1, has invaders, both inside, ...]
+        'smoke': smoke,                     # [radius, t end, t, n, x, z, ..., t, n, x, z, ...] one row per screen: its puffs each time they change
+        'planes': planes,                   # [owner ship, team, params id, t end, t, x, z, ...] per squadron on the minimap
+        'cons': [[round(t, 1), e, con_name(cid), round(d, 1)] for t, e, cid, d in sink.cons if e in by_ent],       # [t, ship, consumable, seconds it works]
+        'vis': flags_out('visibilityFlags'), 'burn': flags_out('burningFlags'), 'aim': aim,
+        'eco': eco,
         'players': players, 'tracks': out_tracks, 'health': out_health, 'caps': caps,
         'salvoCols': SALVO_COLS, 'salvos': [[r.get(c) for c in SALVO_COLS] for r in salvos],
         'hitCols': HIT_COLS, 'hits': [[r.get(c) for c in HIT_COLS] for r in hits],
-        'deaths': [[round(t, 1), v, k] for t, v, k, kind in sink.deaths],
+        'deaths': [[round(t, 1), v, k, _death_cause(consts, kind)] for t, v, k, kind in sink.deaths],
+        'chat': chat,                       # [t, sender's ship (0: not in the roster), channel, text]
         'secFire': sec_fire,
         'torps': torps,                     # [owner, kind, t, x, z, t, x, z, ...] (see torpedo_path), oldest launch first
     }
+
+
+def _death_cause(consts, kind):
+    """The game's name for what sank a ship ('AP_SHELL', 'TORPEDO', 'BURNING', ...), '' when it gives none."""
+    entry = (getattr(consts, 'DEATH_TYPES', None) or {}).get(kind)
+    return str(entry.get('name') or '') if isinstance(entry, dict) else ''
 
 
 def _map_title(key):
@@ -944,6 +1567,33 @@ def _load_map_sizes():
 
 
 _load_map_sizes()
+
+CONSUMABLE_LAYOUTS = []   # [((major, minor, patch), {type id: name})], oldest first, from consumable_ids.json
+
+
+def _load_consumables():
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'consumable_ids.json')
+    if os.path.isfile(path):
+        with open(path) as f:
+            for lay in json.load(f).get('layouts', []):
+                CONSUMABLE_LAYOUTS.append((tuple(int(x) for x in lay['version'].split('.')), {int(k): v for k, v in lay['ids'].items()}))
+        CONSUMABLE_LAYOUTS.sort(key=lambda x: x[0])
+
+
+def consumable_names(version):
+    """{consumable type id: the game's name for it} for a game version given as ['15', '11', '0', ...]."""
+    try:
+        v = tuple(int(x) for x in list(version)[:3])
+    except (TypeError, ValueError):
+        return {}
+    best = {}
+    for ver, ids in CONSUMABLE_LAYOUTS:
+        if ver <= v:
+            best = ids
+    return best
+
+
+_load_consumables()
 
 
 def analyze_bytes(data, file_name=''):
