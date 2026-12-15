@@ -7,7 +7,7 @@
 'use strict';
 const RP = { ready: false, list: [], cur: null, a: null, b: null, t: null, status: '', errors: [], pending: 0, charts: {}, rv: { who: 'a', filter: 'all', i: 0 }, shot: null, map: null, sight: true,
   playing: false, speed: +LS.get('rpSpeed', 10) || 10, shells: LS.get('rpShells', true), torps: LS.get('rpTorps', true),
-  tab: ['list', 'trends', 'ships'].includes(LS.get('rpTab', 'list')) ? LS.get('rpTab', 'list') : 'list', trend: { who: '', cls: '', ship: '', metric: LS.get('rpMetric', 'hitRate'), range: String(LS.get('rpRange', '30')) }, trendPrep: '',
+  tab: ['list', 'trends', 'ships', 'maps'].includes(LS.get('rpTab', 'list')) ? LS.get('rpTab', 'list') : 'list', trend: { who: '', cls: '', ship: '', metric: LS.get('rpMetric', 'hitRate'), range: String(LS.get('rpRange', '30')) }, trendPrep: '',
   trends: null, trendMapsFor: null, trendBroken: '',
   btab: ['score', 'replay', 'builds', 'armor', 'compare'].includes(LS.get('rpBtab', 'score')) ? LS.get('rpBtab', 'score') : 'score', sb: { k: 'dmg', d: -1, open: null }, q: '', names: LS.get('rpNames', true) };
 const RP_ENGINE = 9;                   // summary format the engine writes now
@@ -224,6 +224,7 @@ async function rpStore(a) {
   const sh = shRecord(cur);
   await DB.put('rp:sh:' + a.id, sh);
   if (SH.recs) SH.recs.set(a.id, sh);
+  await hmStore(a);
   if (typeof MT !== 'undefined') MT.met = null;                // the Match view counts battles together afresh
   if (RP.trends) RP.trends.set(a.id, tr);
   rpDismiss(a.file, false);                // added again by hand
@@ -488,7 +489,7 @@ const RP_TREND_METRICS = {
 };
 const RP_RANGES = { 30: '30 days', 90: '90 days', all: 'All' };
 const rpTop = () => `<div class="rp-top"><h1>Replays</h1><div class="seg" role="group" aria-label="Replays view">
-  <button data-act="rp-tab" data-v="list" aria-pressed="${RP.tab === 'list'}">Battles</button><button data-act="rp-tab" data-v="trends" aria-pressed="${RP.tab === 'trends'}">Trends</button><button data-act="rp-tab" data-v="ships" aria-pressed="${RP.tab === 'ships'}">Ships</button><button data-act="rp-tab" data-v="session" aria-pressed="${RP.tab === 'session'}">Session</button></div></div>`;
+  <button data-act="rp-tab" data-v="list" aria-pressed="${RP.tab === 'list'}">Battles</button><button data-act="rp-tab" data-v="trends" aria-pressed="${RP.tab === 'trends'}">Trends</button><button data-act="rp-tab" data-v="ships" aria-pressed="${RP.tab === 'ships'}">Ships</button><button data-act="rp-tab" data-v="maps" aria-pressed="${RP.tab === 'maps'}">Maps</button><button data-act="rp-tab" data-v="session" aria-pressed="${RP.tab === 'session'}">Session</button></div></div>`;
 function rpTrendsView() {
   if (rpTrendsNeedWork()) rpTrendsPrepare();
   const trOf = r => RP.trends && RP.trends.get(r.id);
@@ -554,7 +555,7 @@ function rpTrendsView() {
 
 /* ---------- battle screen ---------- */
 function rpView() {
-  if (!RP.cur) return RP.tab === 'trends' ? rpTrendsView() : RP.tab === 'ships' ? shView() : RP.tab === 'session' ? libSessionView() : rpLibrary();
+  if (!RP.cur) return RP.tab === 'trends' ? rpTrendsView() : RP.tab === 'ships' ? shView() : RP.tab === 'maps' ? hmView() : RP.tab === 'session' ? libSessionView() : rpLibrary();
   const cur = RP.cur, m = cur.raw.meta, A = cur.P.get(RP.a), B = cur.P.get(RP.b);
   if (!A || !B) return rpLibrary();
   const opt = p => `<option value="${p.e}">${esc(pname(p))}, ${esc(pship(p))}${p.res ? ', ' + int(p.res.dmg) : ''}</option>`;
@@ -1220,7 +1221,7 @@ document.addEventListener('click', e => {
   else if (act === 'rp-folder') DESK.chooseFolder().then(async s => { RP.desk.folder = s.folder; RP.desk.note = ''; await rpDeskRefresh(); rpDeskUpgrade(); });
   else if (act === 'rp-import') rpDeskImport(rpDeskWaiting().slice(0, v === 'all' ? Infinity : 10), false);
   else if (act === 'rp-stop') { if (RP.desk.queued.size) { RP.desk.stop = true; render(); } }
-  else if (act === 'rp-tab') { RP.tab = ['trends', 'ships', 'session'].includes(v) ? v : 'list'; LS.set('rpTab', RP.tab); render(); }
+  else if (act === 'rp-tab') { RP.tab = ['trends', 'ships', 'maps', 'session'].includes(v) ? v : 'list'; LS.set('rpTab', RP.tab); render(); }
   else if (act === 'rp-trange') { RP.trend.range = v; LS.set('rpRange', v); render(); }
   else if (act === 'rp-back') { RP.playing = false; RP.cur = null; render(); }
   else if (act === 'rp-btab') { RP.playing = false; RP.btab = ['replay', 'builds', 'armor', 'compare'].includes(v) ? v : 'score'; LS.set('rpBtab', RP.btab); render(); }
@@ -1233,7 +1234,7 @@ document.addEventListener('click', e => {
   else if (act === 'rp-del') {
     e.stopPropagation();
     const gone = RP.list.find(x => x.id === v);
-    RP.list = RP.list.filter(x => x.id !== v); DB.set('rp:index', RP.list); DB.del('rp:' + v); DB.del('rp:tr:' + v); DB.del('rp:ros:' + v); DB.del('rp:sh:' + v); if (SH.recs) SH.recs.delete(v); if (typeof MT !== 'undefined') MT.met = null;
+    RP.list = RP.list.filter(x => x.id !== v); DB.set('rp:index', RP.list); DB.del('rp:' + v); DB.del('rp:tr:' + v); DB.del('rp:ros:' + v); DB.del('rp:sh:' + v); DB.del('rp:hm:' + v); if (SH.recs) SH.recs.delete(v); if (HM.recs) HM.recs.delete(v); if (typeof MT !== 'undefined') MT.met = null;
     if (RP.trends) RP.trends.delete(v);
     if (gone) rpDismiss(gone.file, true);
     render();

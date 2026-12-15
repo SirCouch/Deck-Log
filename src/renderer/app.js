@@ -27,7 +27,8 @@ const INFO_FIELDS = ['account_id', 'nickname', 'created_at', 'last_battle_time',
 const SHIP_FIELDS = ['ship_id', 'last_battle_time']
   .concat(CORE.concat(['planes_killed', 'max_damage_dealt', 'max_frags_battle', 'max_xp',
     'main_battery.hits', 'main_battery.shots', 'torpedoes.hits', 'torpedoes.shots']).map(f => 'pvp.' + f))
-  .concat(...['pvp_solo', 'pvp_div2', 'pvp_div3'].map(m => CORE.map(f => m + '.' + f))).join(',');
+  .concat(RATE.map(f => 'pvp.' + f))
+  .concat(...['pvp_solo', 'pvp_div2', 'pvp_div3'].map(m => CORE.concat(RATE).map(f => m + '.' + f))).join(',');
 
 /* ---------- small helpers ---------- */
 const $ = (s, r = document) => r.querySelector(s);
@@ -128,6 +129,9 @@ const state = {
   shipsAt: 0,
   expected: null,        // Map ship_id -> [dmg, frags, winrate 0..1]
   expectedAt: null,
+  sample: new Map(),     // Map ship_id -> [accounts, battles, spotting, potential, objectives]: what Deck Rating's extra averages are made from
+  seen: new Set(),       // 'region:account id' of every account already in the sample
+  extra: new Map(),      // Map ship_id -> [spotting, potential, objectives] per battle, from the sample
   player: null,
   stale: false,
   loading: false,
@@ -262,6 +266,27 @@ async function loadExpected() {
   } catch (e) { /* PR stays unavailable until the shell has downloaded the averages */ }
 }
 function prOf(items) { return prFrom(state.expected, items); }
+/* ---------- Deck Rating: its own averages, gathered from the accounts Deck Log looks up ---------- */
+// Each account is counted once, the first time its ships are fetched (a player card or a Match line-up).
+// Kept under dr:sample; nothing is sent anywhere.
+async function loadSample() {
+  const saved = await DB.get('dr:sample');
+  if (!saved || !Array.isArray(saved.ships)) return;
+  state.sample = new Map(saved.ships); state.seen = new Set(saved.seen || []); state.extra = sampleExpected(state.sample);
+}
+let sampleTimer = null;
+function drLearn(region, id, ships) {
+  const key = region + ':' + id;
+  if (state.demo || !id || state.seen.has(key) || !ships.some(rateBattles)) return;
+  state.seen.add(key); sampleAdd(state.sample, ships); state.extra = sampleExpected(state.sample);
+  if (!sampleTimer) sampleTimer = setTimeout(() => { sampleTimer = null; DB.set('dr:sample', { ships: [...state.sample], seen: [...state.seen] }); }, 2000);
+}
+function drOf(items) { const d = drFrom(state.expected, state.extra, items); return d ? d.total : null; }
+// Match Contribution on the stats page. Wargaming's API has nothing to work it out from (it needs a
+// battle's whole results), so it is the mean over the Random battles this player recorded and Deck Log
+// analysed: the MC kept with each entry of the battle list (libExtra).
+const mcBattles = p => recentMine(p).filter(r => r.mc != null && randomBattle(r.mode)).map(r => ({ ship: r.ship, mc: r.mc, div: (r.div || []).length > 0 }));
+const mcOf = (B, items) => mcMean(B, state.mode, items ? new Set(items.map(it => it.id)) : null).mc;
 
 /* ---------- loading a player ---------- */
 async function fetchPlayer(region, id) {
@@ -286,6 +311,7 @@ async function fetchPlayer(region, id) {
     ships.push({
       id: s.ship_id, last: s.last_battle_time || 0,
       all: core(p), solo: core(s.pvp_solo), div: add(core(s.pvp_div2), core(s.pvp_div3)),
+      r: { all: rate(p), solo: rate(s.pvp_solo), div: rate(s.pvp_div2).map((v, i) => v + rate(s.pvp_div3)[i]) },
       x: [p.planes_killed || 0, p.max_damage_dealt || 0, p.max_frags_battle || 0, p.max_xp || 0, mb.hits || 0, mb.shots || 0, tp.hits || 0, tp.shots || 0],
     });
   }
@@ -328,6 +354,7 @@ async function openPlayer(region, id, nick, quiet) {
     const [p] = await Promise.all([fetchPlayer(region, id).then(keepHistory), needShips]);
     if (seq !== loadSeq) return;
     state.player = p; state.stale = false; state.ms = p.ms;
+    if (!p.hidden) drLearn(region, id, p.ships.map(s => ({ id: s.id, s: s.all, r: s.r.all })));
     DB.set(`player:${region}:${id}`, p);
     remember(p);
     await recordSnapshot(p);
@@ -459,7 +486,7 @@ function sessionBases(p) {       // earlier snapshots that differ from what is o
 
 /* ---------- rendering ---------- */
 const app = $('#app');
-function modeShips(p) { return p.ships.filter(s => s[state.mode][0] > 0).map(s => ({ id: s.id, s: s[state.mode], src: s })); }
+function modeShips(p) { return p.ships.filter(s => s[state.mode][0] > 0).map(s => ({ id: s.id, s: s[state.mode], r: s.r ? s.r[state.mode] : null, src: s })); }
 
 function render() {
   document.querySelectorAll('.nav button').forEach(b => { if (b.dataset.v === state.view) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
@@ -499,7 +526,9 @@ function render() {
     const left = [p.left.other ? `${plural(p.left.other, 'battle')} of other kinds` : '', p.left.open ? `${plural(p.left.open, 'battle')} with no result in the replay` : ''].filter(Boolean).join(' and ');
     h += `<p class="count">Counted from the ${plural(p.totals[0], 'Random battle')} among the replays ${esc(p.nick)} recorded and Deck Log has analysed, without asking Wargaming. Battles with no replay here are missing, and XP is left out.${left ? ` Not counted: ${left}.` : ''}${state.ships.size ? '' : ' Ship names are the game’s own until an application ID is added in Settings.'}</p>`;
   }
-  h += prView(pr);
+  const mine = recentMine(p), B = mcBattles(p), mc = mcMean(B, state.mode);
+  if (mine.length) libBackfill();                // battles stored before the server averages arrived get their MC now
+  h += `<div class="pr-pair">${prView(pr)}${drView(drFrom(state.expected, state.extra, items))}${mcView(mc, mine.length)}</div>`;
   h += `<div class="stats">
     ${stat(int(d.b || 0), 'Battles')}
     ${stat(d.b ? pct(d.wr, 2) : dash, 'Win rate', d.b ? PR_BANDS[wrBand(d.wr)] : null)}
@@ -553,6 +582,39 @@ function prView(pr) {
     <div class="pr-ticks" aria-hidden="true">${PR_BANDS.slice(1).map((x, j) => `<span style="left:${(j + 1) * 12.5}%">${x.min}</span>`).join('')}</div>
   </div>`;
 }
+function drView(d) {
+  if (!d) return '';                              // PR's own line already says the server averages are missing
+  const v = d.total, i = bandOf(v), b = PR_BANDS[i], next = PR_BANDS[i + 1], hi = next ? next.min : 3000;
+  const pos = (i + Math.min(1, (v - b.min) / (hi - b.min))) / 8 * 100, full = d.parts.length > 3;
+  return `<div class="pr">
+    <div class="pr-head"><span class="pr-val">${int(v)}</span><span class="pr-unit" title="Deck Rating: the player’s own performance first, win rate under a tenth of it">DR</span><span class="pr-band">${b.name}</span>
+      <span class="pr-next">win rate is under a tenth of it</span></div>
+    <div class="pr-scale" role="img" aria-label="Deck Rating ${int(v)}, ${b.name}">
+      ${PR_BANDS.map((x, j) => `<div class="pr-seg${j === i ? ' on' : ''}" style="--c:${x.c}"></div>`).join('')}
+      <div class="pr-pointer" style="left:${pos.toFixed(2)}%"></div></div>
+    <div class="pr-ticks" aria-hidden="true">${PR_BANDS.slice(1).map((x, j) => `<span style="left:${(j + 1) * 12.5}%">${x.min}</span>`).join('')}</div>
+    <p class="dr-parts">${d.parts.map(x => `<span title="An average player scores ${int(x.avg)} here">${x.label} <b>${int(x.pts)}</b></span>`).join('')}</p>
+    <p class="dr-note">${full ? `Spotting, potential damage and objectives are set against averages from the ${plural(state.seen.size, 'account')} Deck Log has looked up; they are known for ${pct(d.cover * 100, 0)} of these battles and weigh in by that share.`
+      : `Damage, kills and win rate only so far. Spotting, potential damage and objectives join in once Deck Log has seen a ship on five accounts; it has looked up ${plural(state.seen.size, 'account')}. Each Match line-up adds up to 24.`}</p>
+  </div>`;
+}
+function mcView(m, recorded) {
+  if (m.mc == null) {
+    return `<p class="pr-none">${m.n === 0 && recorded && state.mode !== 'all' ? `No ${MODES[state.mode].toLowerCase()} battle among this player’s analysed replays has a Match Contribution.`
+      : recorded ? 'Match Contribution needs a Random battle recorded to its results screen, in a ship with known server averages. None of this player’s analysed replays has one yet.'
+      : 'Match Contribution is worked out from replays, which Wargaming does not share: it appears here for a player whose own replays Deck Log has analysed.'}</p>`;
+  }
+  const v = Math.max(0, m.mc), i = bandOf(v), b = PR_BANDS[i], next = PR_BANDS[i + 1], hi = next ? next.min : 3000;
+  const pos = (i + Math.min(1, (v - b.min) / (hi - b.min))) / 8 * 100;
+  return `<div class="pr">
+    <div class="pr-head"><span class="pr-val">${int(m.mc)}</span><span class="pr-unit" title="Match Contribution">MC</span><span class="pr-band">${b.name}</span>
+      <span class="pr-next">mean of ${plural(m.n, 'recorded battle')}, no win or loss in it</span></div>
+    <div class="pr-scale" role="img" aria-label="Match Contribution ${int(m.mc)}, ${b.name}, the mean of ${plural(m.n, 'recorded battle')}">
+      ${PR_BANDS.map((x, j) => `<div class="pr-seg${j === i ? ' on' : ''}" style="--c:${x.c}"></div>`).join('')}
+      <div class="pr-pointer" style="left:${pos.toFixed(2)}%"></div></div>
+    <div class="pr-ticks" aria-hidden="true">${PR_BANDS.slice(1).map((x, j) => `<span style="left:${(j + 1) * 12.5}%">${x.min}</span>`).join('')}</div>
+  </div>`;
+}
 function emptyView() {
   if (state.loading) return '';
   const recent = LS.get('recent', []), names = replayNames().slice(0, 6);
@@ -581,13 +643,13 @@ function renderTab() {
 }
 
 /* ----- overview ----- */
-function groupTable(title, groups, total) {
+function groupTable(title, groups, total, B) {
   const rows = groups.filter(g => g.s[0] > 0).map(g => {
     const d = derive(g.s);
     return `<tr><td>${g.label}<span class="share" title="${pct(d.b / total * 100)} of battles"><i style="width:${(d.b / total * 100).toFixed(1)}%"></i></span></td>
-      <td>${int(d.b)}</td><td>${wrCell(d.wr)}</td><td>${int(d.dmg)}</td><td class="wide">${dec(d.fr)}</td><td class="wide">${pct(d.sv)}</td><td>${prChip(prOf(g.items))}</td></tr>`;
+      <td>${int(d.b)}</td><td>${wrCell(d.wr)}</td><td>${int(d.dmg)}</td><td class="wide">${dec(d.fr)}</td><td class="wide">${pct(d.sv)}</td><td>${prChip(prOf(g.items))}</td><td>${prChip(drOf(g.items))}</td>${B.length ? `<td>${inChip(mcOf(B, g.items))}</td>` : ''}</tr>`;
   }).join('');
-  return `<section class="panel"><h2>${title}</h2><table><thead><tr><th></th><th>Battles</th><th>Win rate</th><th>Damage</th><th class="wide">Kills</th><th class="wide">Survived</th><th>PR</th></tr></thead><tbody>${rows}</tbody></table></section>`;
+  return `<section class="panel"><h2>${title}</h2><table><thead><tr><th></th><th>Battles</th><th>Win rate</th><th>Damage</th><th class="wide">Kills</th><th class="wide">Survived</th><th>PR</th><th title="Deck Rating: the player’s own performance first, win rate under a tenth of it">DR</th>${B.length ? '<th title="Match Contribution: the mean over the Random battles this player recorded">MC</th>' : ''}</tr></thead><tbody>${rows}</tbody></table></section>`;
 }
 function overviewView(p) {
   const items = modeShips(p);
@@ -597,7 +659,8 @@ function overviewView(p) {
   const types = by(i => i.y), tiers = by(i => i.t);
   const typeRows = TYPE_ORDER.concat('?').filter(k => types.has(k)).map(k => Object.assign({ label: TYPE_NAMES[k] || 'Unlisted ships' }, types.get(k)));
   const tierRows = [...tiers.keys()].sort((a, b) => b - a).map(k => Object.assign({ label: k ? (k === 11 ? 'Superships' : 'Tier ' + ROMAN[k]) : 'Unlisted ships' }, tiers.get(k)));
-  let h = groupTable('By ship class', typeRows, total) + groupTable('By tier', tierRows, total);
+  const B = mcBattles(p);
+  let h = groupTable('By ship class', typeRows, total, B) + groupTable('By tier', tierRows, total, B);
   if (p.records.length || p.created) {
     h += `<section class="panel"><h2>Records</h2><dl class="records">${p.records.map(r => `<div><dt>${r[0]}</dt><dd>${int(r[1])}${r[2] ? ` <small>in ${esc(shipInfo(r[2]).n)}</small>` : ''}</dd></div>`).join('')}
       ${p.created ? `<div><dt>Account created</dt><dd>${new Date(p.created * 1000).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })}</dd></div>` : ''}</dl></section>`;
@@ -608,7 +671,7 @@ function overviewView(p) {
 /* ----- ships ----- */
 const SORTS = {
   name: it => shipInfo(it.id).n.toLowerCase(), tier: it => shipInfo(it.id).t, b: it => it.d.b, wr: it => it.d.wr,
-  dmg: it => it.d.dmg, fr: it => it.d.fr, sv: it => it.d.sv, xp: it => it.d.xp, pr: it => it.pr == null ? -1 : it.pr, last: it => it.src.last,
+  dmg: it => it.d.dmg, fr: it => it.d.fr, sv: it => it.d.sv, xp: it => it.d.xp, pr: it => it.pr == null ? -1 : it.pr, dr: it => it.dr == null ? -1 : it.dr, mc: it => it.mc == null ? -1 : it.mc, last: it => it.src.last,
 };
 function shipsShell() {
   const f = state.filter;
@@ -621,13 +684,13 @@ function shipsShell() {
     <select class="ctl" id="f-min" aria-label="Minimum battles">${[[1, 'Any battles'], [10, '10+ battles'], [50, '50+ battles'], [100, '100+ battles']].map(o => opt(o[0], o[1], f.min)).join('')}</select>
   </div>
   <p class="count" id="count"></p>
-  <table id="ships" class="stack"><thead><tr>${th('name', 'Ship')}${th('b', 'Battles')}${th('wr', 'Win rate')}${th('dmg', 'Damage')}${th('fr', 'Kills', 'wide')}${th('sv', 'Survived', 'wide')}${state.player.replay ? '' : th('xp', 'XP', 'wide')}${th('last', 'Last battle', 'wide')}${th('pr', 'PR')}</tr></thead><tbody></tbody></table>`;
+  <table id="ships" class="stack"><thead><tr>${th('name', 'Ship')}${th('b', 'Battles')}${th('wr', 'Win rate')}${th('dmg', 'Damage')}${th('fr', 'Kills', 'wide')}${th('sv', 'Survived', 'wide')}${state.player.replay ? '' : th('xp', 'XP', 'wide')}${th('last', 'Last battle', 'wide')}${th('pr', 'PR')}${th('dr', 'DR')}${mcBattles(state.player).length ? th('mc', 'MC') : ''}</tr></thead><tbody></tbody></table>`;
 }
 function renderShipRows() {
   const p = state.player, tb = $('#ships tbody');
   if (!tb) return;
-  const f = state.filter, q = f.q.trim().toLowerCase();
-  let rows = modeShips(p).map(it => Object.assign(it, { d: derive(it.s), pr: prOf([it]) })).filter(it => {
+  const f = state.filter, q = f.q.trim().toLowerCase(), B = mcBattles(p);
+  let rows = modeShips(p).map(it => Object.assign(it, { d: derive(it.s), pr: prOf([it]), dr: drOf([it]), mc: mcOf(B, [it]) })).filter(it => {
     const i = shipInfo(it.id);
     return it.d.b >= f.min && (!f.type || i.y === f.type) && (!f.tier || i.t === +f.tier) && (!q || i.n.toLowerCase().includes(q));
   });
@@ -641,7 +704,7 @@ function renderShipRows() {
     const i = shipInfo(it.id), d = it.d, open = state.open === it.id;
     return `<tr class="row${open ? ' open' : ''}" data-act="ship" data-v="${it.id}" tabindex="0" aria-expanded="${open}">
       <td class="ship"><span class="shipline"><span class="tier">${ROMAN[i.t] || '?'}</span><span class="cls">${i.y}</span><span class="nm">${esc(i.n)}</span></span></td>
-      <td>${int(d.b)}</td><td>${wrCell(d.wr)}</td><td>${int(d.dmg)}</td><td class="wide">${dec(d.fr)}</td><td class="wide">${pct(d.sv)}</td>${p.replay ? '' : `<td class="wide">${int(d.xp)}</td>`}<td class="wide">${ago(it.src.last)}</td><td>${prChip(it.pr)}</td></tr>${open ? shipDetail(it) : ''}`;
+      <td>${int(d.b)}</td><td>${wrCell(d.wr)}</td><td>${int(d.dmg)}</td><td class="wide">${dec(d.fr)}</td><td class="wide">${pct(d.sv)}</td>${p.replay ? '' : `<td class="wide">${int(d.xp)}</td>`}<td class="wide">${ago(it.src.last)}</td><td>${prChip(it.pr)}</td><td>${prChip(it.dr)}</td>${B.length ? `<td>${inChip(it.mc)}</td>` : ''}</tr>${open ? shipDetail(it) : ''}`;
   }).join('');
 }
 function shipDetail(it) {
@@ -649,7 +712,11 @@ function shipDetail(it) {
   const vs = (mine, avg, fmt) => avg ? ` <small>server ${fmt(avg)}, ${mine >= avg ? '+' : ''}${Math.round((mine / avg - 1) * 100)}%</small>` : '';
   const sub2 = (label, st) => { const m = derive(st); return m.b ? `<div><dt>${label}</dt><dd>${pct(m.wr)} <small>over ${int(m.b)}</small></dd></div>` : ''; };
   const cell = (l, v) => `<div><dt>${l}</dt><dd>${v}</dd></div>`;
-  return `<tr class="detail"><td colspan="9"><dl class="dgrid">
+  const dr = drFrom(state.expected, state.extra, [it]), mc = mcMean(mcBattles(state.player), state.mode, new Set([it.id]));
+  return `<tr class="detail"><td colspan="11"><dl class="dgrid">
+    ${cell('PR', prChip(it.pr))}
+    ${cell('DR', prChip(dr ? dr.total : null) + (dr ? ` <small>${dr.parts.map(q => `${esc(q.label.toLowerCase())} ${int(q.pts)}`).join(', ')}</small>` : ''))}
+    ${cell('Match Contribution', inChip(mc.mc) + ` <small>${mc.n ? `over ${int(mc.n)} recorded battle${mc.n === 1 ? '' : 's'}` : 'no recorded battle in this ship'}</small>`)}
     ${cell('Win rate', pct(d.wr, 2) + (e ? ` <small>server ${pct(e[2] * 100)}, ${d.wr >= e[2] * 100 ? '+' : ''}${dec(d.wr - e[2] * 100, 1)} pts</small>` : ''))}
     ${cell('Avg damage', int(d.dmg) + (e ? vs(d.dmg, e[0], int) : ''))}
     ${cell('Avg kills', dec(d.fr) + (e ? vs(d.fr, e[1], v => dec(v)) : ''))}
@@ -877,9 +944,9 @@ function sessionView(p) {
       ${stat(d.b ? dec(d.fr) : dash, 'Avg kills')}
       ${stat(pr != null ? int(pr) : dash, 'PR', pr != null ? PR_BANDS[bandOf(pr)] : null)}
     </div>
-    <section class="panel"><table class="stack"><thead><tr><th>Ship</th><th>Battles</th><th>Win rate</th><th>Damage</th><th class="wide">Kills</th>${p.replay ? '' : '<th class="wide">XP</th>'}<th>PR</th></tr></thead><tbody>
+    <section class="panel"><table class="stack"><thead><tr><th>Ship</th><th>Battles</th><th>Win rate</th><th>Damage</th><th class="wide">Kills</th>${p.replay ? '' : '<th class="wide">XP</th>'}<th>PR</th><th>DR</th></tr></thead><tbody>
     ${rows.map(r => { const i = shipInfo(r.id); return `<tr><td class="ship"><span class="shipline"><span class="tier">${ROMAN[i.t] || '?'}</span><span class="cls">${i.y}</span><span class="nm">${esc(i.n)}</span></span></td>
-      <td>${int(r.d.b)}</td><td>${wrCell(r.d.wr)}</td><td>${int(r.d.dmg)}</td><td class="wide">${dec(r.d.fr)}</td>${p.replay ? '' : `<td class="wide">${int(r.d.xp)}</td>`}<td>${prChip(prOf([r]))}</td></tr>`; }).join('')}
+      <td>${int(r.d.b)}</td><td>${wrCell(r.d.wr)}</td><td>${int(r.d.dmg)}</td><td class="wide">${dec(r.d.fr)}</td>${p.replay ? '' : `<td class="wide">${int(r.d.xp)}</td>`}<td>${prChip(prOf([r]))}</td><td>${prChip(drOf([r]))}</td></tr>`; }).join('')}
     </tbody></table></section>
     <div class="sessline">${auto}</div>
     <p class="count">Sessions are counted on this device, from the totals saved each time you open or refresh this player. All Random battles, whatever the grouping above.</p>`;
@@ -1058,6 +1125,7 @@ document.addEventListener('DOMContentLoaded', async function start() {
   await bootShips(state.region);
   loadExpected();
   DESK.refreshExpected().then(r => { if (r && r.updated) loadExpected(); }, () => {});
+  await loadSample().catch(() => {});
   await rpBoot().catch(() => {});
   rpDeskBoot(desk);
   mtBoot().catch(() => {});

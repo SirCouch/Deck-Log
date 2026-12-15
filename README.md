@@ -133,6 +133,23 @@ little lower here. Most of this comes from the results the game sends at the end
 so it is missing when the recording stopped before then; observed damage, heals, consumables and
 bursts hold only what the recorder's client saw.
 
+**DR** (Deck Rating) is Deck Log's own rating in the manner of WN8 in World of Tanks: the player's
+own performance first, on the same scale and colour bands as PR (1,150 is average). Each part is
+the player's total against what the average player would have in the same ships over the same
+battles: damage (550 points at the average), kills (190), win rate (100, under a tenth, and it
+stops counting at 1.8 times that), spotting damage (110), potential damage (90) and capture and
+defence points (110). Damage, kills and win rate use the WoWS Numbers averages. Nobody publishes
+averages for the other three, so Deck Log builds its own from the accounts it looks up (each player
+card and each Match line-up, every account counted once, kept on this computer). A ship joins in
+once it has been seen on five accounts, and those three parts weigh in by the share of the battles
+they are known for, so DR starts as damage, kills and wins and fills out with use. It is on the
+Stats page beside PR (overall, by class, by tier, by ship) and in the Match view.
+
+The Stats page shows MC as an account figure beside PR: the mean MC of the Random battles that
+player recorded and Deck Log analysed, overall, by ship class, by tier and by ship, following the
+All / Solo / Division switch. Unlike PR it has no win term. Wargaming's API cannot supply it, so it
+covers only battles with a replay here, and other players' cards do not have it.
+
 A battle has five tabs: Scoreboard, Replay, Builds, Armour and Compare two players.
 
 **Replay** plays the whole battle on the map, in the manner of the toolkit's replay renderer:
@@ -273,6 +290,12 @@ client could see:
   over the 7, 14 or 30 days up to each day, and all analysed battles for
   comparison), and read a day-by-day table. Typical values are medians over
   every salvo in the period, not averages of battles.
+- **Maps.** The Maps tab adds up where ships spent their time on each map over
+  every analysed battle, as a heatmap over the map with a layer for each ship
+  type: one colour per type, or the shown types together. Filter by everyone,
+  the recorder's team, the enemy team or the recorder alone, and by game mode;
+  point at a square for each type's share of time there. Enemy ships count
+  only while they were spotted, bots and the pre-battle countdown are left out.
   Use **Analyse all** in the replay folder bar to bring in your older replays.
 
 About the turn-aware prediction: it holds the turn rate the ship was showing
@@ -346,6 +369,7 @@ src/main/       Electron main process: decklog:// file server, replay folder wat
 src/preload/    the nine-method bridge the page may call
 src/renderer/   the page: index.html, app.css, calc.js (pure maths), app.js (stats), replays.js, match.js,
                 inspect.js (the scoreboard), render.js (the Replay tab), library.js (battle list, session),
+                heatmap.js (the Maps tab),
                 skillgrid.js (captain skill costs)
 replay/         analysis worker, engine.zip, defs/ per game version, Pyodide runtime
 tools/replay/   engine source and the script that rebuilds replay/

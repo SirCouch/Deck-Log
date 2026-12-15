@@ -67,6 +67,67 @@ function prFrom(expected, items) {
   return 700 * nD + 300 * nF + 150 * nW;
 }
 
+/* ---------- Deck Rating: a rating in the manner of WN8, the player's own performance first ---------- */
+// Beyond CORE, the rating reads four more per-ship totals from Wargaming: [battles they were counted
+// in, spotting damage, potential damage (shells and torpedoes), capture and defence points]. The game
+// has counted spotting and potential damage only since version 0.5.12, hence the battle count.
+const RATE = ['battles_since_512', 'damage_scouting', 'art_agro', 'torpedo_agro', 'capture_points', 'dropped_capture_points'];
+const rate = o => o ? [+o.battles_since_512 || 0, +o.damage_scouting || 0, (+o.art_agro || 0) + (+o.torpedo_agro || 0), (+o.capture_points || 0) + (+o.dropped_capture_points || 0)] : [0, 0, 0, 0];
+// The battles an item's extra totals cover: 0 when it has none (an old cache, a replay card).
+function rateBattles(it) {
+  const r = it && it.r, b = it && it.s ? it.s[0] : 0;
+  if (!r || !b || !(r[1] || r[2] || r[3])) return 0;
+  return r[0] > 0 ? Math.min(r[0], b) : b;
+}
+// WoWS Numbers publishes expected damage, kills and win rate per ship, nothing for the other three, so
+// Deck Log gathers its own from the accounts it looks up. sample: Map ship id -> [accounts, battles,
+// spotting, potential, objective points]. ships: one account's [{ id, s, r }].
+function sampleAdd(sample, ships) {
+  for (const it of ships || []) {
+    const b = rateBattles(it);
+    if (!b) continue;
+    const a = sample.get(it.id) || [0, 0, 0, 0, 0];
+    a[0]++; a[1] += b; a[2] += it.r[1]; a[3] += it.r[2]; a[4] += it.r[3];
+    sample.set(it.id, a);
+  }
+  return sample;
+}
+// -> Map ship id -> [spotting, potential, objective points] per battle, for ships seen on enough accounts.
+function sampleExpected(sample, minAccounts = 5, minBattles = 100) {
+  const out = new Map();
+  for (const [id, a] of sample || []) if (a[0] >= minAccounts && a[1] >= minBattles) out.set(id, [a[2] / a[1], a[3] / a[1], a[4] / a[1]]);
+  return out;
+}
+// [label, points at the ship's average, the share of the average that scores nothing]
+const DR_PARTS = [['Damage', 550, 0.4], ['Kills', 190, 0.1], ['Win rate', 100, 0.7], ['Spotting damage', 110, 0], ['Potential damage', 90, 0], ['Capture and defence', 110, 0]];
+// items: [{ id, s, r }] as for prFrom, with the extra totals in r. Each part is the player's total
+// against what the average player would have in the same ships over the same battles, as in PR; an
+// average player scores 1150, so the PR colour bands apply. Damage, kills and win rate use the WoWS
+// Numbers averages; the win rate is under a tenth of an average score (PR gives it 13%, WN8 about 9%)
+// and stops counting at 1.8 times its average part, as in WN8. The other three use `extra` (sampleExpected) and weigh in by the share of the battles
+// they are known for, so the rating leans on them more as the sample grows. They stop counting at
+// three times the average. -> { total, parts: [{ label, pts, avg }], cover: 0-1 } or null.
+function drFrom(expected, extra, items) {
+  if (!expected) return null;
+  let eD = 0, eF = 0, eW = 0, aD = 0, aF = 0, aW = 0, all = 0, known = 0;
+  const eX = [0, 0, 0], aX = [0, 0, 0];
+  for (const it of items || []) {
+    const e = expected.get(it.id), b = it.s[0];
+    if (!e || !b) continue;
+    eD += e[0] * b; eF += e[1] * b; eW += e[2] * b; aW += it.s[1]; aD += it.s[2]; aF += it.s[3]; all += b;
+    const x = extra && extra.get(it.id), rb = rateBattles(it);
+    if (!x || !rb) continue;
+    known += b;
+    for (let k = 0; k < 3; k++) { eX[k] += x[k] * rb; aX[k] += it.r[k + 1]; }
+  }
+  if (!eD || !eF || !eW) return null;
+  const cover = known / all, norm = (a, e, floor) => Math.max(0, (a / e - floor) / (1 - floor));
+  const raw = [[norm(aD, eD, 0.4), 1], [norm(aF, eF, 0.1), 1], [Math.min(1.8, norm(aW, eW, 0.7)), 1]].concat(eX.map((e, k) => (e > 0 ? [Math.min(3, aX[k] / e), cover] : [0, 0])));
+  const weight = raw.reduce((t, x, k) => t + DR_PARTS[k][1] * x[1], 0), parts = [];
+  raw.forEach((x, k) => { if (x[1] > 0) parts.push({ label: DR_PARTS[k][0], pts: 1150 * DR_PARTS[k][1] * x[1] * x[0] / weight, avg: 1150 * DR_PARTS[k][1] * x[1] / weight }); });
+  return { total: parts.reduce((t, p) => t + p.pts, 0), parts, cover };
+}
+
 /* ---------- daily history and sessions ---------- */
 // account/statsbydate responses -> [{date, s}] oldest first, one entry per day.
 function normDays(responses, id) {
@@ -508,6 +569,87 @@ function buildMatrix(table, kind) {
   return { cols, rows: per.map(r => ({ ship: r.ship, n: r.n, cells: cols.map(c => r.m.has(c) ? r.m.get(c) / r.n * 100 : null) })) };
 }
 
+/* ---------- heatmaps: where ships spend their time on each map ---------- */
+// The map is cut into HEAT_N by HEAT_N cells, cell = row * HEAT_N + column, row 0 at the top (north)
+// as the map is drawn. A track holds one position every two seconds, so a count of 1 is two seconds.
+const HEAT_N = 100;
+// One battle's record: the track samples of every human player from the start of the battle, counted
+// by cell and kept by ship type and side (0 the recorder's team, 1 the other team, 2 the recorder).
+// -> { map, name, mode, d, ps: [[type, side, [cell, count, cell, count, ...]], ...] }
+function heatRecord(a, size) {
+  const m = (a && a.meta) || {}, W = size > 0 ? size : m.size, by = new Map();
+  const rec = { map: m.map || '', name: m.mapName || '', mode: m.gameType || m.mode || '', d: m.date || '', ps: [] };
+  if (!(W > 0) || !rec.map) return rec;
+  for (const p of a.players || []) {
+    const tr = (a.tracks || {})[p.e];
+    if (p.bot || !p.cls || !tr) continue;
+    const side = p.e === m.me ? 2 : p.team === m.myTeam ? 0 : 1, key = p.cls + side;
+    let cells = by.get(key);
+    if (!cells) by.set(key, cells = new Map());
+    for (let i = 0; i + 2 < tr.length; i += 4) {
+      if (m.start != null && tr[i] < m.start) continue;                 // the countdown, everyone still at the spawn
+      const c = Math.floor((tr[i + 1] / W + 0.5) * HEAT_N), r = Math.floor((0.5 - tr[i + 2] / W) * HEAT_N);
+      if (c < 0 || r < 0 || c >= HEAT_N || r >= HEAT_N) continue;
+      cells.set(r * HEAT_N + c, (cells.get(r * HEAT_N + c) || 0) + 1);
+    }
+  }
+  for (const [key, cells] of by) if (cells.size) rec.ps.push([key.slice(0, -1), +key.slice(-1), [...cells].sort((x, y) => x[0] - y[0]).flat()]);
+  return rec;
+}
+// The maps that have records, most battles first. -> [{ map, name, n }]
+function heatMaps(records) {
+  const maps = new Map();
+  for (const rec of records || []) {
+    if (!rec || !rec.map || !rec.ps || !rec.ps.length) continue;
+    const x = maps.get(rec.map) || { map: rec.map, name: rec.name || rec.map, n: 0 };
+    x.n++; maps.set(rec.map, x);
+  }
+  return [...maps.values()].sort((a, b) => b.n - a.n || (a.name < b.name ? -1 : 1));
+}
+// Records added up into one grid per ship type. opt: map, mode (both exact, empty for any) and
+// who: 'all', 'ally' (the recorder's team, recorder included), 'enemy' or 'me'.
+// -> { n: battles, layers: { type: Float64Array(HEAT_N * HEAT_N) } }
+function heatSum(records, opt = {}) {
+  const layers = {}, who = opt.who || 'all';
+  let n = 0;
+  for (const rec of records || []) {
+    if (!rec || !rec.ps || !rec.ps.length || (opt.map && rec.map !== opt.map) || (opt.mode && rec.mode !== opt.mode)) continue;
+    n++;
+    for (const [cls, side, cells] of rec.ps) {
+      if (who === 'me' ? side !== 2 : who === 'ally' ? side === 1 : who === 'enemy' ? side !== 1 : false) continue;
+      const g = layers[cls] || (layers[cls] = new Float64Array(HEAT_N * HEAT_N));
+      for (let i = 0; i + 1 < cells.length; i += 2) if (cells[i] >= 0 && cells[i] < g.length) g[cells[i]] += cells[i + 1];
+    }
+  }
+  return { n, layers };
+}
+// A grid smoothed by a 1-2-1 kernel along rows and columns, `passes` times; the total is kept
+// apart from what spills over the edge.
+function heatBlur(g, n = HEAT_N, passes = 2) {
+  let src = Float64Array.from(g);
+  for (let k = 0; k < passes; k++) {
+    const mid = new Float64Array(src.length), out = new Float64Array(src.length);
+    for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) mid[r * n + c] = ((c ? src[r * n + c - 1] : 0) + 2 * src[r * n + c] + (c < n - 1 ? src[r * n + c + 1] : 0)) / 4;
+    for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) out[r * n + c] = ((r ? mid[(r - 1) * n + c] : 0) + 2 * mid[r * n + c] + (r < n - 1 ? mid[(r + 1) * n + c] : 0)) / 4;
+    src = out;
+  }
+  return src;
+}
+// The value a grid is drawn against: the q-th quantile of its cells above zero, so a few crowded
+// cells (a spawn, a favourite island) do not wash the rest out. 0 for an empty grid.
+function heatTop(g, q = 0.98) {
+  const v = Array.from(g).filter(x => x > 0).sort((a, b) => a - b);
+  return v.length ? v[Math.min(v.length - 1, Math.floor(q * v.length))] : 0;
+}
+// The share (0-1) of a grid's total in each lettered map square, ten by ten: [row * 10 + column].
+function heatSquares(g, n = HEAT_N) {
+  const out = new Float64Array(100), k = n / 10;
+  let all = 0;
+  for (let i = 0; i < g.length; i++) { all += g[i]; out[Math.floor(Math.floor(i / n) / k) * 10 + Math.floor((i % n) / k)] += g[i]; }
+  if (all) for (let i = 0; i < 100; i++) out[i] /= all;
+  return out;
+}
+
 /* ---------- the battle inspector: scoreboard figures in the manner of WoWs Toolkit ---------- */
 // The rules here (which result fields make up each figure, the damage mix, Personal Rating for one
 // battle, Match Contribution, the credits sums and the build links) follow landaire/wows-toolkit (MIT).
@@ -572,6 +714,18 @@ function divisionLetters(players) {
 // Commander skill points: 0-9 bad, 10-12 warning, 13-16 caution, 17 and up good.
 function skillTone(points, warning) { return warning || points <= 9 ? 'bad' : points <= 12 ? 'warn' : points <= 16 ? 'caution' : 'good'; }
 const ratedBattle = type => /^(random|ranked|oldranked|pvp)/i.test(String(type || '').replace(/battle$/i, ''));
+const randomBattle = type => /^(random|pvp)/i.test(String(type || '').replace(/battle$/i, ''));
+// Match Contribution over many battles, as the stats page shows it beside PR: the mean of the battles
+// that have one. battles: [{ ship, mc, div }]; mode 'all', 'solo' or 'div'; ships: a Set of ship ids, or
+// nothing for every ship. -> { mc, n }, mc null when no battle counts.
+function mcMean(battles, mode = 'all', ships = null) {
+  let s = 0, n = 0;
+  for (const b of battles || []) {
+    if (!b || typeof b.mc !== 'number' || (mode === 'solo' && b.div) || (mode === 'div' && !b.div) || (ships && !ships.has(b.ship))) continue;
+    s += b.mc; n++;
+  }
+  return { mc: n ? s / n : null, n };
+}
 // Personal Rating of one battle with its three parts. won: whether the recording player won.
 function prParts(expected, shipId, damage, kills, won) {
   const e = expected && expected.get(shipId);
@@ -1053,5 +1207,7 @@ function armorGrid(armor, sh, v, d, cols) {
 if (typeof module === 'object' && module.exports) {
   module.exports = { HOUR, DAY, PR_BANDS, WR_STEPS, CORE, Z, core, add, sub, derive, bandOf, wrBand, ymd, ymdDate, ymdLabel, parseExpected, prFrom, normDays, ymdNext, mergeHistory, defaultBase, RECENT_PERIODS, recentModel, replayModel, replayCard, periodChange, landBetween,
     TREND_PERIODS, median, trendStats, trendPeriods, trendByDay, trendDays, localDay, dayLabel, trendSeries, trendSpan, niceStep, trendDomain, scoreValue, tidyName, mapTitle, metCounts, battlePr, groupBattles, sessionStats, replayQuery, DETAIL, detailLines, detailSum, MIX, mixKind, damageMix, relevantHits, divisionLetters, skillTone, ratedBattle, prParts, mcContext, spotScore, matchContribution, economics, toTsv, toMarkdown, toCsv, seriesAt, battleState, teamAdvantage, TL_KINDS, matchTimeline, gameName, buildLabel, shipTable, buildMatrix,
-    BAL, shellFly, shellTable, shellAt, rawPen, rayPlates, zoneInside, shellThrough, shellOutcome, shellDir, hitPlates, shellBounce, hitRun, armorAimed, armorGrid };
+    BAL, shellFly, shellTable, shellAt, rawPen, rayPlates, zoneInside, shellThrough, shellOutcome, shellDir, hitPlates, shellBounce, hitRun, armorAimed, armorGrid,
+    HEAT_N, heatRecord, heatMaps, heatSum, heatBlur, heatTop, heatSquares, randomBattle, mcMean,
+    RATE, rate, rateBattles, sampleAdd, sampleExpected, DR_PARTS, drFrom };
 }

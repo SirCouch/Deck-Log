@@ -739,3 +739,100 @@ test('armorAimed turns main turrets about their pivot to the aim, within their a
   assert.equal(C.armorAimed(armor, null), armor);
   assert.equal(C.armorAimed({ keys: [], pos: [], parts: [] }, 30).aimed, undefined);
 });
+
+test('heatRecord counts track samples by cell, ship type and side', () => {
+  const a = { meta: { map: 'm1', mapName: 'One', mode: 'pvp', date: '2026-12-01', size: 1000, start: 10, me: 1, myTeam: 0 },
+    players: [{ e: 1, team: 0, cls: 'BB' }, { e: 2, team: 0, cls: 'DD' }, { e: 3, team: 1, cls: 'DD' }, { e: 4, team: 1, cls: 'DD', bot: true }, { e: 5, team: 1, cls: 'CA' }],
+    tracks: { 1: [0, 0, 0, 0, 10, -499, 499, 0, 12, -499, 499, 0, 14, 499, -499, 0], 2: [10, 0, 0, 0], 3: [10, 0, 0, 0, 12, 900, 0, 0], 4: [10, 0, 0, 0], 5: [] } };
+  const rec = C.heatRecord(a), N = C.HEAT_N, get = (cls, side) => (rec.ps.find(x => x[0] === cls && x[1] === side) || [])[2];
+  assert.equal(rec.map, 'm1'); assert.equal(rec.name, 'One'); assert.equal(rec.mode, 'pvp');
+  assert.deepEqual(get('BB', 2), [0, 2, N * N - 1, 1]);                 // the sample before the start is left out; north-west is cell 0
+  assert.deepEqual(get('DD', 0), [N / 2 * N + N / 2, 1]);
+  assert.deepEqual(get('DD', 1), [N / 2 * N + N / 2, 1]);               // off the map and bots are left out
+  assert.equal(rec.ps.length, 3);
+  assert.deepEqual(C.heatRecord(a, 2000).ps.find(x => x[0] === 'BB')[2].length, 4);
+  assert.deepEqual(C.heatRecord({ meta: { map: 'm1' }, players: [], tracks: {} }).ps, []);
+  assert.deepEqual(C.heatRecord(null).ps, []);
+});
+
+test('heatSum adds records up by ship type, map, mode and side', () => {
+  const recs = [{ map: 'a', name: 'A', mode: 'pvp', ps: [['DD', 0, [5, 2]], ['DD', 1, [5, 1, 6, 4]], ['BB', 2, [7, 3]]] },
+    { map: 'a', name: 'A', mode: 'ranked', ps: [['DD', 2, [5, 10]]] }, { map: 'b', name: 'B', mode: 'pvp', ps: [['CV', 1, [0, 1]]] }, { map: 'c', ps: [] }, null];
+  assert.deepEqual(C.heatMaps(recs), [{ map: 'a', name: 'A', n: 2 }, { map: 'b', name: 'B', n: 1 }]);
+  const all = C.heatSum(recs, { map: 'a' });
+  assert.equal(all.n, 2); assert.equal(all.layers.DD[5], 13); assert.equal(all.layers.DD[6], 4); assert.equal(all.layers.BB[7], 3); assert.equal(all.layers.CV, undefined);
+  assert.equal(C.heatSum(recs, { map: 'a', who: 'ally' }).layers.DD[5], 12);
+  assert.equal(C.heatSum(recs, { map: 'a', who: 'enemy' }).layers.DD[5], 1);
+  const me = C.heatSum(recs, { map: 'a', who: 'me' });
+  assert.equal(me.layers.DD[5], 10); assert.equal(me.layers.BB[7], 3);
+  const pvp = C.heatSum(recs, { map: 'a', mode: 'pvp' });
+  assert.equal(pvp.n, 1); assert.equal(pvp.layers.DD[5], 3);
+  assert.equal(C.heatSum(null).n, 0);
+});
+
+test('heatBlur spreads a cell, heatTop ignores the few busiest, heatSquares gives shares by map square', () => {
+  const N = C.HEAT_N, g = new Float64Array(N * N);
+  g[50 * N + 50] = 16;
+  const b = C.heatBlur(g, N, 1);
+  close(b[50 * N + 50], 4); close(b[50 * N + 51], 2); close(b[49 * N + 49], 1); close(b.reduce((t, x) => t + x, 0), 16);
+  assert.equal(g[50 * N + 50], 16);
+  const h = new Float64Array(200);
+  for (let i = 0; i < 100; i++) h[i] = i + 1;
+  assert.equal(C.heatTop(h), 99); assert.equal(C.heatTop(h, 0.5), 51); assert.equal(C.heatTop(new Float64Array(4)), 0);
+  const s = new Float64Array(N * N);
+  s[0] = 1; s[9 * N + 9] = 1; s[10 * N + 10] = 2;
+  const q = C.heatSquares(s);
+  close(q[0], 0.5); close(q[11], 0.5); close(q.reduce((t, x) => t + x, 0), 1);
+  assert.equal(C.heatSquares(new Float64Array(N * N))[0], 0);
+});
+
+test('mcMean is the mean Match Contribution of the battles that have one, by mode and ship', () => {
+  const B = [{ ship: 1, mc: 1000, div: false }, { ship: 1, mc: 2000, div: true }, { ship: 2, mc: 600, div: false }, { ship: 2, mc: null, div: false }, null];
+  assert.deepEqual(C.mcMean(B), { mc: 1200, n: 3 });
+  assert.deepEqual(C.mcMean(B, 'solo'), { mc: 800, n: 2 });
+  assert.deepEqual(C.mcMean(B, 'div'), { mc: 2000, n: 1 });
+  assert.deepEqual(C.mcMean(B, 'all', new Set([2])), { mc: 600, n: 1 });
+  assert.deepEqual(C.mcMean(B, 'div', new Set([2])), { mc: null, n: 0 });
+  assert.deepEqual(C.mcMean(null), { mc: null, n: 0 });
+  assert.deepEqual(['RandomBattle', 'pvp', 'RankedBattle', 'ranked', 'pve', ''].map(C.randomBattle), [true, true, false, false, false, false]);
+});
+
+test('rate and rateBattles read the extra per-ship totals and the battles they cover', () => {
+  assert.deepEqual(C.rate({ battles_since_512: 40, damage_scouting: 900, art_agro: 5000, torpedo_agro: 500, capture_points: 30, dropped_capture_points: 12 }), [40, 900, 5500, 42]);
+  assert.deepEqual(C.rate(null), [0, 0, 0, 0]);
+  assert.equal(C.rateBattles({ s: [50, 0, 0, 0, 0, 0], r: [40, 900, 0, 0] }), 40);
+  assert.equal(C.rateBattles({ s: [50, 0, 0, 0, 0, 0], r: [0, 900, 0, 0] }), 50);          // no counter: every battle
+  assert.equal(C.rateBattles({ s: [50, 0, 0, 0, 0, 0], r: [40, 0, 0, 0] }), 0);            // nothing recorded
+  assert.equal(C.rateBattles({ s: [50, 0, 0, 0, 0, 0] }), 0);
+});
+
+test('sampleAdd gathers accounts by ship and sampleExpected averages the ships seen often enough', () => {
+  const S = new Map(), acct = (b, spot) => [{ id: 7, s: [b, 0, 0, 0, 0, 0], r: [b, spot * b, 2 * spot * b, b] }, { id: 9, s: [5, 0, 0, 0, 0, 0], r: [5, 10, 10, 10] }, { id: 8, s: [5, 0, 0, 0, 0, 0] }];
+  for (let i = 0; i < 5; i++) C.sampleAdd(S, acct(30, 1000 + i * 100));
+  assert.deepEqual(S.get(7).slice(0, 2), [5, 150]); assert.equal(S.has(8), false);
+  const E = C.sampleExpected(S);
+  assert.deepEqual([...E.keys()], [7]);                        // ship 9 has five accounts but only 25 battles
+  close(E.get(7)[0], 1200); close(E.get(7)[1], 2400); close(E.get(7)[2], 1);
+  assert.equal(C.sampleExpected(S, 6).size, 0);
+});
+
+test('drFrom rates performance first with a small win part, and weighs the extras in by coverage', () => {
+  const exp = new Map([[7, [50000, 1, 0.5]], [9, [20000, 0.5, 0.5]]]), extra = new Map([[7, [1000, 5000, 2]]]);
+  const avg = { id: 7, s: [10, 5, 500000, 10, 0, 0], r: [10, 10000, 50000, 20] };
+  close(C.drFrom(exp, null, [avg]).total, 1150);
+  assert.deepEqual(C.drFrom(exp, null, [avg]).parts.map(p => p.label), ['Damage', 'Kills', 'Win rate']);
+  close(C.drFrom(exp, null, [avg]).parts[0].avg, 1150 * 550 / 840);
+  const full = C.drFrom(exp, extra, [avg]);
+  close(full.total, 1150); close(full.cover, 1); assert.equal(full.parts.length, 6); close(full.parts[3].pts, 110); close(full.parts[2].avg, 100);
+  // every battle won: twice the average win rate, but the win part stops at 1.8 times its 100 points
+  close(C.drFrom(exp, extra, [Object.assign({}, avg, { s: [10, 10, 500000, 10, 0, 0] })]).total, 1150 + 80);
+  close(C.drFrom(exp, extra, [Object.assign({}, avg, { s: [10, 3, 500000, 10, 0, 0] })]).total, 1150 - 100);                  // 70% of the average win rate scores nothing
+  close(C.drFrom(exp, extra, [Object.assign({}, avg, { r: [10, 20000, 50000, 20] })]).total, 1150 + 110);
+  close(C.drFrom(exp, extra, [Object.assign({}, avg, { r: [10, 990000, 50000, 20] })]).total, 1150 + 220);                    // an extra stops at three times the average
+  // half the battles are in a ship with no extra averages: the extras weigh half as much
+  const half = C.drFrom(exp, extra, [Object.assign({}, avg, { r: [10, 20000, 50000, 20] }), { id: 9, s: [10, 5, 200000, 5, 0, 0], r: [10, 1, 1, 1] }]);
+  close(half.cover, 0.5); close(half.total, 1150 * (840 + 155 + 55) / 995);
+  close(C.drFrom(exp, extra, [{ id: 7, s: [10, 3, 200000, 1, 0, 0] }]).total, 0);           // at the floors: 40% of the damage, 10% of the kills, 70% of the wins
+  assert.equal(C.drFrom(exp, extra, [{ id: 99, s: [10, 0, 1, 1, 0, 0] }]), null);
+  assert.equal(C.drFrom(null, extra, [avg]), null);
+});

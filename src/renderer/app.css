@@ -88,6 +88,10 @@ select.ctl{padding-right:6px}
 .pr-ticks{position:relative;height:16px;margin-top:4px;font-size:10.5px;color:var(--muted)}
 .pr-ticks span{position:absolute;transform:translateX(-50%)}
 .pr-none{margin-top:18px;color:var(--muted);font-size:13px}
+.pr-pair{display:grid;grid-template-columns:minmax(0,1fr);gap:0 36px;align-items:end}
+@media (min-width:1000px){.pr-pair{grid-template-columns:repeat(auto-fit,minmax(400px,1fr));align-items:start}}
+.dr-parts{display:flex;flex-wrap:wrap;gap:2px 14px;margin-top:6px;font-size:13px;color:var(--muted)}.dr-parts b{color:var(--text)}
+.dr-note{margin-top:4px;font-size:12.5px;color:var(--muted)}
 
 .stats{display:grid;grid-template-columns:repeat(3,1fr);gap:1px;margin-top:18px;background:var(--line-soft);border-block:1px solid var(--line-soft)}
 .stat{background:var(--bg);padding:10px 4px 10px 12px}
@@ -300,6 +304,15 @@ dialog h2{font:600 26px/1 var(--display);margin-bottom:14px}
 .bl .rib{font-size:12.5px}.rib.none{color:var(--muted);border-style:dashed}
 .sh-ctl{display:flex;flex-wrap:wrap;gap:8px 10px;align-items:center;margin:10px 0}
 .sh-ctl input{width:170px}
+.hm-layers{gap:8px 18px}.hm-layers input{width:auto}.hm-split{margin-left:auto}
+.hm-key{display:inline-block;width:12px;height:12px;border-radius:3px;vertical-align:-1px;margin-right:5px}
+.hm-two{display:grid;gap:18px;margin-top:10px;grid-template-columns:minmax(0,1fr)}
+.hm-two>div{min-width:0}
+.hm-stage{position:relative;max-width:calc(100vh - 150px);min-width:320px;background:var(--surface);border:1px solid var(--line);border-radius:6px;overflow:hidden}
+.hm-stage canvas{position:absolute;inset:0;width:100%;height:100%}
+.hm-stage .rp-map{position:relative;border:0;border-radius:0}
+.hm-top5{width:auto;margin-top:10px}.hm-top5 th,.hm-top5 td{text-align:left;padding-right:14px}.hm-top5 td b{margin-right:3px}
+@media (min-width:1100px){.hm-two{grid-template-columns:minmax(0,auto) minmax(300px,1fr)}.hm-two>div:first-child{width:min(58vw,calc(100vh - 150px))}}
 .pop{display:grid;grid-template-columns:minmax(0,1fr) 70px 5.2em;gap:8px;align-items:center;font-size:13px;padding:2px 0}
 .pop-l{white-space:normal;overflow-wrap:anywhere}
 .pop-b{height:7px;background:var(--line);border-radius:4px;overflow:hidden}

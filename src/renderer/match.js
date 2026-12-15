@@ -10,7 +10,7 @@ const MT = { arena: null, live: false, key: '', rows: new Map(), busy: false, er
   scope: LS.get('mtScope', 'ship') === 'acct' ? 'acct' : 'ship', notes: {}, met: null, metJob: null, edit: null };
 const mtId = name => state.region + ':' + String(name).toLowerCase();        // notes are kept per server and name
 const mtBot = name => /^:.*:$/.test(name);                                   // the game writes bots as :Name:
-const MT_CORE = CORE.map(f => 'pvp.' + f).join(',');
+const MT_CORE = CORE.concat(RATE).map(f => 'pvp.' + f).join(',');
 
 async function mtBoot() {
   MT.notes = (await DB.get('notes')) || {};
@@ -58,9 +58,10 @@ async function mtLoad() {
       try {
         const s = await wg('ships/stats', { account_id: r.id, fields: 'ship_id,' + MT_CORE }, region);
         if (seq !== MT.seq) return;
-        const items = ((s.data && s.data[r.id]) || []).filter(x => x.pvp && x.pvp.battles).map(x => ({ id: x.ship_id, s: core(x.pvp) }));
+        const items = ((s.data && s.data[r.id]) || []).filter(x => x.pvp && x.pvp.battles).map(x => ({ id: x.ship_id, s: core(x.pvp), r: rate(x.pvp) }));
+        drLearn(region, r.id, items);
         const mine = items.find(x => x.id === p.ship);
-        r.acctPr = prOf(items); r.ship = mine ? mine.s : Z(); r.shipPr = mine ? prOf([mine]) : null; r.done = true;
+        r.items = items; r.mine = mine || null; r.acctPr = prOf(items); r.ship = mine ? mine.s : Z(); r.shipPr = mine ? prOf([mine]) : null; r.done = true;
       } catch (e) { r.failed = true; }
       show();
     }));
@@ -106,13 +107,14 @@ function mtView() {
   const team = (label, list) => {
     const rows = list.map(p => {
       const r = MT.rows.get(p.name) || {}, s = shipInfo(p.ship), st = ship ? r.ship : r.acct, d = st ? derive(st) : null, pr = ship ? r.shipPr : r.acctPr;
-      return { p, r, s, d: d && d.b ? d : null, pr: pr == null ? null : pr };
+      const dr = !r.items ? null : ship ? (r.mine ? drOf([r.mine]) : null) : drOf(r.items);        // worked out now: its averages grow as the line-up loads
+      return { p, r, s, d: d && d.b ? d : null, pr: pr == null ? null : pr, dr };
     }).sort((x, y) => TYPE_ORDER.indexOf(x.s.y) - TYPE_ORDER.indexOf(y.s.y) || y.s.t - x.s.t || x.p.name.localeCompare(y.p.name));
-    const body = rows.map(({ p, r, s, d, pr }) => {
+    const body = rows.map(({ p, r, s, d, pr, dr }) => {
       const met = MT.met && MT.met.get(p.name.toLowerCase()), note = MT.notes[mtId(p.name)] || '', editing = MT.edit === p.name;
       const why = mtBot(p.name) ? 'bot' : r.hidden ? 'hidden profile' : r.failed ? 'not loaded' : r.id === 0 ? 'not found on this server' : st(r) ? '' : (state.appId && MT.busy ? 'loading' : '');
-      const cells = d ? `<td>${int(d.b)}</td><td>${wrCell(d.wr)}</td><td>${prChip(pr)}</td><td>${int(d.dmg)}</td><td class="wide">${dec(d.fr)}</td>`
-        : `<td colspan="5" class="mt-none">${ship && r.done ? 'no Random battles in this ship yet' : why || dash}</td>`;
+      const cells = d ? `<td>${int(d.b)}</td><td>${wrCell(d.wr)}</td><td>${prChip(pr)}</td><td>${prChip(dr)}</td><td>${int(d.dmg)}</td><td class="wide">${dec(d.fr)}</td>`
+        : `<td colspan="6" class="mt-none">${ship && r.done ? 'no Random battles in this ship yet' : why || dash}</td>`;
       return `<tr class="${r.id ? 'row' : ''}${p.rel === 0 ? ' isa' : ''}"${r.id ? ` data-act="mt-open" data-id="${r.id}" data-nick="${esc(p.name)}" tabindex="0"` : ''}>
         <td class="ship"><span class="shipline"><span class="cls">${s.y}</span><span class="nm">${esc(p.name)}</span></span>
           <small>${ROMAN[s.t] || ''} ${esc(s.n)}${met && p.rel !== 0 ? `, met ${plural(met.n, 'time')}, last ${esc(dayLabel(met.last.slice(0, 10), true))}` : ''}</small>
@@ -120,9 +122,9 @@ function mtView() {
         ${cells}<td><button class="btn quiet" data-act="mt-note" data-v="${esc(p.name)}">${editing ? 'Done' : note ? 'Edit note' : 'Note'}</button></td></tr>`;
     }).join('');
     const got = rows.filter(x => x.d), mean = f => got.length ? sum(got, f) / got.length : null, prs = rows.filter(x => x.pr != null);
-    const wr = mean(x => x.d.wr), dmg = mean(x => x.d.dmg), pr = prs.length ? sum(prs, x => x.pr) / prs.length : null;
-    return `<section class="panel"><h2>${label}</h2><table class="rp-sb sb mt"><thead><tr><th>Player</th><th>Battles</th><th>Win rate</th><th>PR</th><th>Avg damage</th><th class="wide">Avg kills</th><th></th></tr></thead>
-      <tbody>${body}</tbody><tfoot><tr><td>Average of ${plural(got.length, 'player')}</td><td></td><td>${wr != null ? wrCell(wr) : ''}</td><td>${pr != null ? prChip(pr) : ''}</td><td>${dmg != null ? int(dmg) : ''}</td><td class="wide"></td><td></td></tr></tfoot></table></section>`;
+    const wr = mean(x => x.d.wr), dmg = mean(x => x.d.dmg), pr = prs.length ? sum(prs, x => x.pr) / prs.length : null, drs = rows.filter(x => x.dr != null), dr = drs.length ? sum(drs, x => x.dr) / drs.length : null;
+    return `<section class="panel"><h2>${label}</h2><table class="rp-sb sb mt"><thead><tr><th>Player</th><th>Battles</th><th>Win rate</th><th>PR</th><th title="Deck Rating: the player’s own performance first, win rate under a tenth of it">DR</th><th>Avg damage</th><th class="wide">Avg kills</th><th></th></tr></thead>
+      <tbody>${body}</tbody><tfoot><tr><td>Average of ${plural(got.length, 'player')}</td><td></td><td>${wr != null ? wrCell(wr) : ''}</td><td>${pr != null ? prChip(pr) : ''}</td><td>${dr != null ? prChip(dr) : ''}</td><td>${dmg != null ? int(dmg) : ''}</td><td class="wide"></td><td></td></tr></tfoot></table></section>`;
   };
   const st = r => (ship ? r.ship : r.acct);
   return head + team('Your team', a.players.filter(p => p.rel !== 2)) + team('Enemy team', a.players.filter(p => p.rel === 2));

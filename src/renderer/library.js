@@ -2,7 +2,7 @@
 /* Deck Log: the list of analysed battles and the session stats, in the manner of the WoWs Toolkit
    replay listing (landaire/wows-toolkit, MIT): battles grouped by date or ship under headings with
    the win-loss record, a row per battle with PR, MC, division, damage, kills and time, a menu per
-   row and per group, and a session of battles added up overall and by ship. Loaded last; the sums
+   row and per group, and a session of battles added up overall and by ship. The sums
    are groupBattles and sessionStats in calc.js. */
 const LIB_V = 1;                          // raise when libExtra changes: stored list entries are rebuilt from their summaries
 // [key, label]: what a row shows, each switchable, as in the toolkit's listing options
@@ -36,7 +36,7 @@ function libBackfill() {
       catch (e) { Object.assign(r, { x: LIB_V, xe: true }); }
     }
     await DB.set('rp:index', RP.list);
-  })().finally(() => { LIB.job = null; if (state.view === 'replays' && !RP.cur && (RP.tab === 'list' || RP.tab === 'session')) render(); });
+  })().finally(() => { LIB.job = null; if ((state.view === 'replays' && !RP.cur && (RP.tab === 'list' || RP.tab === 'session')) || state.view === 'stats') render(); });
 }
 
 /* ---------- the list ---------- */
@@ -136,8 +136,8 @@ function libSessionView() {
 /* ---------- menus and controls ---------- */
 function libRemove(id) {
   const gone = RP.list.find(x => x.id === id);
-  RP.list = RP.list.filter(x => x.id !== id); DB.set('rp:index', RP.list); DB.del('rp:' + id); DB.del('rp:tr:' + id); DB.del('rp:ros:' + id); DB.del('rp:sh:' + id);
-  if (SH.recs) SH.recs.delete(id); if (typeof MT !== 'undefined') MT.met = null; if (RP.trends) RP.trends.delete(id);
+  RP.list = RP.list.filter(x => x.id !== id); DB.set('rp:index', RP.list); DB.del('rp:' + id); DB.del('rp:tr:' + id); DB.del('rp:ros:' + id); DB.del('rp:sh:' + id); DB.del('rp:hm:' + id);
+  if (SH.recs) SH.recs.delete(id); if (HM.recs) HM.recs.delete(id); if (typeof MT !== 'undefined') MT.met = null; if (RP.trends) RP.trends.delete(id);
   LIB.ses.ids = LIB.ses.ids.filter(x => x !== id); libSaveSes();
   if (gone) rpDismiss(gone.file, true);
 }
