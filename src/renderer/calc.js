@@ -251,6 +251,37 @@ function periodChange(s, before, min = 10) {
   return out;
 }
 
+/* ---------- the player tab's small figures ---------- */
+// Where a rating sits on the eight-band scale, 0 to 100: each band takes an eighth, whatever its width
+// in points, and the top band runs to 3000.
+function bandPos(v) {
+  if (!Number.isFinite(v)) return 0;
+  const i = bandOf(Math.max(0, v)), lo = PR_BANDS[i].min, hi = i < 7 ? PR_BANDS[i + 1].min : 3000;
+  return (i + Math.max(0, Math.min(1, (v - lo) / (hi - lo)))) / 8 * 100;
+}
+// A figure against the server's average for it, as two widths in %: the average always sits at 62, so
+// one well above it still fits; the player's is cut at 100. Null without an average to set it against.
+function vsBar(mine, avg) {
+  if (!(avg > 0) || !Number.isFinite(mine)) return null;
+  return { mine: Math.max(0, Math.min(100, 62 * mine / avg)), avg: 62 };
+}
+// How much of a session one ship took, in words. rows: [{ name, b }] for every ship of the session,
+// i: the one meant. "A third of the battles, tied with Gearing for the most played."
+const SHARE_WORDS = [[3, 4, 'Three quarters of the battles'], [2, 3, 'Two thirds of the battles'], [1, 2, 'Half the battles'], [1, 3, 'A third of the battles'], [1, 4, 'A quarter of the battles']];
+function sessionShare(rows, i) {
+  const me = rows[i], all = rows.reduce((t, r) => t + r.b, 0);
+  if (!me || !(me.b > 0)) return '';
+  if (me.b === all) return all === 1 ? 'The only battle so far.' : 'Every battle so far.';
+  const w = SHARE_WORDS.find(([n, d]) => me.b * d === all * n);
+  let s = w ? w[2] : `${me.b} of the ${all} battles`;
+  const top = Math.max(...rows.map(r => r.b));
+  if (me.b === top) {
+    const tied = rows.filter((r, j) => j !== i && r.b === top).map(r => r.name);
+    s += !tied.length ? ', the most played' : `, tied with ${tied.length === 1 ? tied[0] : tied.length === 2 ? tied.join(' and ') : `${tied.length} others`} for the most played`;
+  }
+  return s + '.';
+}
+
 /* ---------- battle map ---------- */
 // land: { w, h, mask } where mask[y * w + x] is 1 for land, from the map image covering the battle
 // area of `size` world units, centred on 0. True when the straight line from world point a to b
@@ -1300,7 +1331,7 @@ function tabsLoad(raw) {
 }
 
 if (typeof module === 'object' && module.exports) {
-  module.exports = { HOUR, DAY, PR_BANDS, WR_STEPS, CORE, Z, core, add, sub, derive, bandOf, wrBand, ymd, ymdDate, ymdLabel, parseExpected, prFrom, normDays, ymdNext, mergeHistory, defaultBase, RECENT_PERIODS, recentModel, replayModel, replayCard, periodChange, landBetween,
+  module.exports = { HOUR, DAY, PR_BANDS, WR_STEPS, CORE, Z, core, add, sub, derive, bandOf, wrBand, ymd, ymdDate, ymdLabel, parseExpected, prFrom, normDays, ymdNext, mergeHistory, defaultBase, RECENT_PERIODS, recentModel, replayModel, replayCard, periodChange, bandPos, vsBar, sessionShare, landBetween,
     TREND_PERIODS, median, trendStats, trendPeriods, trendByDay, trendDays, localDay, dayLabel, trendSeries, trendSpan, niceStep, trendDomain, scoreValue, tidyName, mapTitle, metCounts, battlePr, groupBattles, sessionStats, replayQuery, DETAIL, detailLines, detailSum, MIX, mixKind, damageMix, relevantHits, divisionLetters, skillTone, ratedBattle, prParts, mcContext, spotScore, matchContribution, economics, toTsv, toMarkdown, toCsv, seriesAt, battleState, teamAdvantage, TL_KINDS, matchTimeline, gameName, buildLabel, shipTable, buildMatrix,
     BAL, shellFly, shellTable, shellAt, rawPen, rayPlates, zoneInside, shellThrough, shellOutcome, shellDir, hitPlates, shellBounce, hitRun, armorAimed, armorGrid,
     HEAT_N, heatRecord, heatMaps, heatSum, heatBlur, heatTop, heatSquares, randomBattle, mcMean,

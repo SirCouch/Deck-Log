@@ -54,8 +54,11 @@ function api(world) {
 /* ---------- reading the page ---------- */
 const tabs = page => page.$$eval('#fr-open .fr-tab', els => els.map(e => (e.getAttribute('aria-selected') === 'true' ? '*' : '') + e.querySelector('.nm').textContent));
 const showing = page => page.$eval('.fr-strip .fr-tab[aria-selected="true"]', e => e.dataset.v);
-const title = page => page.$eval('#app h1', e => e.textContent).catch(() => '');
-const loaded = (page, nick) => page.waitForFunction(n => { const h = document.querySelector('#app h1'); return h && h.textContent.includes(n) && document.querySelector('[data-act="tab"]'); }, nick);
+// a player's name is in the rail; a battle's, and a player's still loading, in the middle pane
+const title = page => page.evaluate(() => { const h = document.querySelector('#fr-left:not([hidden]) h1') || document.querySelector('#app h1'); return h ? h.textContent : ''; });
+const loaded = (page, nick) => page.waitForFunction(n => { const h = document.querySelector('#fr-left:not([hidden]) h1'); return h && h.textContent.includes(n) && document.querySelector('[data-act="tab"]'); }, nick);
+const side = page => page.evaluate(() => { const s = document.querySelector('#fr-side'); return s.hidden ? '' : s.querySelector('h2').textContent; });
+const current = (page, act) => page.$eval(`#app tr[data-act="${act}"][aria-current="true"]`, e => e.textContent.replace(/\s+/g, ' ').trim()).catch(() => '');
 const tabOf = id => `#fr-open .fr-tab[data-v="${id}"]`;
 const pin = id => `#fr-pins .fr-tab[data-v="${id}"]`;
 const find = async (page, text) => { await page.keyboard.press('Control+k'); await page.keyboard.type(text); await page.keyboard.press('Enter'); };
@@ -83,9 +86,9 @@ const STEPS = [
     same(await title(page), '[WALK]Bravo', 'the tab showing when the slow answer came');
     await page.locator(tabOf('p:na:1001')).click();
     await loaded(page, 'Alpha');
-    same(await page.$eval('.stat b', e => e.textContent.trim()), '100', 'Alpha\'s battles in Alpha\'s tab');
+    same(await page.$eval('.rl-stats dd', e => e.textContent.trim()), '100', 'Alpha\'s battles in Alpha\'s tab');
     await page.locator(tabOf('p:na:1002')).click();
-    same(await page.$eval('.stat b', e => e.textContent.trim()), '110', 'Bravo\'s battles in Bravo\'s tab');
+    same(await page.$eval('.rl-stats dd', e => e.textContent.trim()), '110', 'Bravo\'s battles in Bravo\'s tab');
   }],
   ['a battle finishing while a player tab shows', async (page, world) => {
     await player(page, 'Alpha'); await player(page, 'Bravo');
@@ -198,6 +201,42 @@ const STEPS = [
     await page.locator(tabOf('p:na:1001')).click();                 // going to a real player's tab ends it too
     await loaded(page, 'Alpha');
     same([await tabs(page), await page.locator('#fr-status', { hasText: 'Sample data' }).count(), await page.locator('.chip:not(.none)').count() > 0], [['Two Brothers', '*Alpha'], 0, true], 'back on the real player, rated against the real averages');
+  }],
+  ['the inspector follows the pick', async page => {
+    await page.evaluate(() => window.loadDemo());
+    await page.locator('[data-act="tab"][data-v="ships"]').click();
+    const rows = await page.$$eval('#ships tr.row .nm', els => els.map(e => e.textContent));
+    same([(await side(page)).endsWith(rows[0]), (await current(page, 'ship')).includes(rows[0])], [true, true], 'the first ship is picked until another is');
+    await page.locator('#ships tr.row').first().focus();
+    await page.keyboard.press('ArrowDown'); await page.keyboard.press('ArrowDown');
+    same([(await side(page)).endsWith(rows[2]), (await current(page, 'ship')).includes(rows[2]), await page.evaluate(() => document.activeElement.dataset.v === document.querySelector('#ships tr[aria-current="true"]').dataset.v)], [true, true, true], 'two rows down: the third ship, with the focus');
+    await page.locator('#fr-side [data-act="sd-x"]').click();
+    same([await side(page), await page.evaluate(() => document.activeElement.getAttribute('aria-current'))], ['', 'true'], 'closed, and the keyboard back on the row');
+    await page.keyboard.press('ArrowUp');
+    same((await side(page)).endsWith(rows[1]), true, 'a pick opens it again');
+    await page.locator(pin('battles')).click();
+    await page.locator('#fr-open .fr-tab').first().click();
+    same([(await side(page)).endsWith(rows[1]), (await current(page, 'ship')).includes(rows[1])], [true, true], 'the tab comes back with its pick');
+    await page.locator('[data-act="tab"][data-v="overview"]').click();
+    await page.locator('#app [data-act="ov-pick"][data-v="r:8"]').click();
+    same(await side(page), 'Tier VIII', 'a tier picked in Overview');
+    await page.locator('#fr-side [data-act="ov-ships"]').click();
+    same([await page.$eval('[data-act="tab"][aria-current="page"]', e => e.dataset.v), await page.$eval('#f-tier', e => e.value), [...new Set(await page.$$eval('#ships tr.row .tier', els => els.map(e => e.textContent)))]], ['ships', '8', ['VIII']], 'Show these in Ships');
+    await page.locator('[data-act="tab"][data-v="session"]').click();
+    const second = await page.$$eval('#app tr[data-act="sess-pick"] .nm', els => els[1].textContent);
+    await page.locator('#app tr[data-act="sess-pick"]').nth(1).click();
+    same((await side(page)).endsWith(second), true, 'a ship picked in Session');
+    await page.locator('#fr-side [data-act="pl-ship"]').click();
+    same([await page.$eval('#f-tier', e => e.value), (await current(page, 'ship')).includes(second), (await side(page)).endsWith(second)], ['', true, true], 'Open in Ships: the filter that hid it is cleared');
+  }],
+  ['from a ship to its battles', async page => {
+    await battle(page);
+    await page.locator(pin('home')).click();
+    await page.locator('[data-act="open-rp"]').first().click();
+    await page.locator('[data-act="tab"][data-v="ships"]').click();
+    await page.locator('#fr-side [data-act="pl-battles"]').click();
+    await page.locator('.lib-row').first().waitFor();
+    same([await showing(page), await page.$eval('#rp-q', e => e.value), await page.locator('.lib-row').count()], ['battles', 'ship:hsiang ship:yang player:recorder', 1], 'the Battles list, searched for the ship and the player');
   }],
   ['the first start with tabs, and a start without an application ID', async page => {
     await player(page, 'Alpha');

@@ -6,7 +6,8 @@
    tab functions in calc.js (FR.strip); this file draws what they return
    and swaps the page's state when another tab comes forward: a player's
    context (app.js) or a battle's (replays.js). The views themselves are
-   drawn as before, by render() in app.js, into the tab's one pane.
+   drawn by render() in app.js into the centre pane, and into the left
+   pane and the inspector for the views laid out for them (frPanes).
    ===================================================================== */
 'use strict';
 const FR = {
@@ -15,7 +16,7 @@ const FR = {
   home: state.ctx,         // Home's context: the start screen, with no player in it
   ctx: new Map(),          // player tab id -> its context (ctxNew in app.js)
   bt: new Map(),           // battle tab id -> what replays.js keeps for that battle while another tab shows
-  scroll: new Map(),       // tab id -> how far down its pane was when it stopped showing
+  scroll: new Map(),       // tab id -> how far down each of its panes was when it stopped showing (PANES order)
   goto: null,              // where the pane is put after the next draw
   kept: '',                // the strip as last stored
   drawn: {},               // what was last written into each part of the frame, so nothing is rewritten for no change
@@ -23,6 +24,7 @@ const FR = {
   version: '',
 };
 const RP_VIEWS = ['score', 'replay', 'builds', 'armor', 'compare'];
+const PANES = ['fr-main', 'fr-left', 'fr-side'];
 
 /* ---------- which context is whose ---------- */
 const frHas = c => FR.ctx.get(c.id) === c;                       // its tab is still open
@@ -58,7 +60,7 @@ function frName(c) {
 // The tab showing is about to stop showing: what it needs to come back as it was is put away.
 function frLeave() {
   const id = FR.strip.on, t = tabFind(FR.strip, id);
-  FR.scroll.set(id, $('#fr-main').scrollTop);
+  FR.scroll.set(id, PANES.map(p => $('#' + p).scrollTop));
   frSync();
   if (t && t.kind === 'battle') rpTabLeave(id);
   RP.playing = false;
@@ -67,7 +69,7 @@ function frLeave() {
 // that has nothing yet, as one brought back from the last run has until it first shows.
 function frEnter(wake) {
   const id = FR.strip.on, t = tabFind(FR.strip, id);
-  FR.goto = FR.scroll.get(id) || 0;
+  FR.goto = FR.scroll.get(id) || [0, 0, 0];
   RP.playing = false;
   state.ctx = FR.home;
   if (t && t.kind === 'battle') { state.view = 'replays'; rpTabEnter(id, t, wake); return; }
@@ -136,8 +138,30 @@ function frReset() {
 }
 function frTop() { FR.goto = null; $('#fr-main').scrollTop = 0; }
 function frAfter() {
-  if (FR.goto != null) { $('#fr-main').scrollTop = FR.goto; FR.goto = null; }
+  if (FR.goto) { PANES.forEach((p, i) => { $('#' + p).scrollTop = FR.goto[i] || 0; }); FR.goto = null; }
   frKeep();
+}
+// The left pane and the inspector of the tab showing. o.left and o.side are their HTML, each with a
+// label for screen readers (o.leftLabel, o.sideLabel); a pane with none is left out and the centre
+// pane takes its room. o.fit says the centre pane holds a view laid out for the panes, in the frame's
+// type size.
+function frPanes(o) {
+  o = o || {};
+  frPane('fr-left', o.left, o.leftLabel);
+  frPane('fr-side', o.side, o.sideLabel);
+  $('.fr-page').classList.toggle('fit', !!o.fit);
+}
+// One side pane, 'fr-left' or 'fr-side', drawn on its own. It is rewritten only when its HTML changes,
+// so its scroll stays put; when it is, the control that had the focus in it has it again.
+function frPane(id, html, label) {
+  const el = $('#' + id);
+  el.hidden = !html;
+  if (!html) return;
+  el.setAttribute('aria-label', label || '');
+  const f = document.activeElement, had = f && el.contains(f) && f.dataset.act ? [f.dataset.act, f.dataset.v] : null;
+  if (!frPut(id, html) || !had) return;
+  const again = [...el.querySelectorAll('[data-act]')].find(x => x.dataset.act === had[0] && x.dataset.v === had[1]);
+  if (again) again.focus({ preventScroll: true });
 }
 
 /* ---------- kept between runs ---------- */

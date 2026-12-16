@@ -141,6 +141,40 @@ test('periodChange marks a period as better or worse than the battles before it'
   assert.equal(C.periodChange([20, 12, 1e6, 12, 2e4, 8], C.Z()).wr, null, 'nothing before the period');
 });
 
+test('bandPos puts a rating on the eight-band scale, an eighth to a band', () => {
+  close(C.bandPos(0), 0);
+  close(C.bandPos(375), 6.25);                                  // halfway through Bad (0 to 750)
+  close(C.bandPos(1350), 37.5);                                 // the start of Good, the fourth band
+  close(C.bandPos(1450), 43.75);                                // halfway through Good (1350 to 1550)
+  close(C.bandPos(2450), 87.5);
+  close(C.bandPos(5000), 100, 'past 3000 stays at the end');
+  close(C.bandPos(-200), 0, 'below zero stays at the start');
+  assert.equal(C.bandPos(null), 0);
+});
+
+test('vsBar keeps the server average at 62% of the bar', () => {
+  assert.deepEqual(C.vsBar(50, 50), { mine: 62, avg: 62 });
+  close(C.vsBar(75, 50).mine, 93);
+  assert.equal(C.vsBar(200, 50).mine, 100, 'four times the average is cut at the end');
+  assert.equal(C.vsBar(0, 50).mine, 0);
+  assert.equal(C.vsBar(50, 0), null, 'no average, no bar');
+  assert.equal(C.vsBar(NaN, 50), null);
+});
+
+test('sessionShare says how much of a session one ship took', () => {
+  const S = [{ name: 'Shimakaze', b: 3 }, { name: 'Gearing', b: 3 }, { name: 'Yamato', b: 2 }, { name: 'Zao', b: 1 }];
+  assert.equal(C.sessionShare(S, 0), 'A third of the battles, tied with Gearing for the most played.');
+  assert.equal(C.sessionShare(S, 2), '2 of the 9 battles.');
+  assert.equal(C.sessionShare(S, 3), '1 of the 9 battles.');
+  assert.equal(C.sessionShare([{ name: 'A', b: 2 }, { name: 'B', b: 1 }, { name: 'C', b: 1 }], 0), 'Half the battles, the most played.');
+  assert.equal(C.sessionShare([{ name: 'A', b: 3 }, { name: 'B', b: 1 }], 0), 'Three quarters of the battles, the most played.');
+  assert.equal(C.sessionShare([{ name: 'A', b: 1 }, { name: 'B', b: 1 }, { name: 'C', b: 1 }], 2), 'A third of the battles, tied with A and B for the most played.');
+  assert.equal(C.sessionShare([{ name: 'A', b: 1 }, { name: 'B', b: 1 }, { name: 'C', b: 1 }, { name: 'D', b: 1 }], 0), 'A quarter of the battles, tied with 3 others for the most played.');
+  assert.equal(C.sessionShare([{ name: 'A', b: 4 }], 0), 'Every battle so far.');
+  assert.equal(C.sessionShare([{ name: 'A', b: 1 }], 0), 'The only battle so far.');
+  assert.equal(C.sessionShare(S, 9), '', 'no such ship');
+});
+
 test('landBetween sees an island across the line, but not one a ship is touching', () => {
   // a 100 x 100 map image over a 1000-unit battle area: one pixel is 10 units
   const w = 100, h = 100, mask = new Uint8Array(w * h);

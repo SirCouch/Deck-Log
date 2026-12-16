@@ -12,12 +12,20 @@ analysed as soon as it ends.
   (or only Home, if you choose that in Settings).
 - A find box in the tab strip (Ctrl K): a player on the server, a player counted from your
   replays, or an analysed battle by map, ship or player name
-- Player search, overall stats and Personal Rating (PR)
-- Every ship: battles, win rate, damage, kills, PR, and how you compare with the server average
-- Breakdown by class and tier; All / Solo / Division
+- A player's tab in three panes: on the left the name, All / Solo / Division, Personal Rating
+  (PR), Deck Rating (DR) and Match Contribution (MC) each on its band scale, the career figures and
+  the views (Overview, Ships, Trends, Session); in the middle the view; on the right an inspector
+  for whatever row or day is picked there. ↑ and ↓ move the pick, ✕ closes the inspector until the
+  next pick. In a window under about 1180 pixels wide the left pane lies along the top instead.
+- Every ship: battles, win rate, damage, kills, PR and DR, filtered by name, class, tier and
+  battles; its inspector sets win rate, damage and kills against the server average for that ship
+  and lists the ship's records, and opens the analysed battles you had in it
+- Breakdown by class and tier, each with its share of your battles; the inspector shows a class
+  by tier (or a tier by class) and its ships, and opens them in Ships
 - Trends: win rate, damage, kills, survival or XP plotted over four weeks, 90 days, 180 days or
-  everything saved, each day and over the days up to it, against your career; battles per day;
-  and Recent, 7, 30, 90 and 180 day totals, each marked better or worse than the battles before
+  everything saved, each day and over the days up to it, against your career, with the other
+  figures as small lines to chart instead; battles per day, where a day picked shows in the
+  inspector beside its week and your career, with the days before and after; and Recent, 7, 30, 90 and 180 day totals, each marked better or worse than the battles before
   that period. Wargaming keeps only about four weeks of daily history, so Deck Log saves it on
   your computer each time a player is opened or refreshed, and the longer periods appear as that
   saved history grows. If a player is not opened for more than four weeks, the days in between
@@ -30,7 +38,9 @@ analysed as soon as it ends.
   replays, and opens the same card (overview, ships, PR, Solo / Division, Trends, Session) counted
   from those replays alone. Only Random battles with an analysed replay are in it, XP is left out,
   and ship names are the game's internal ones until an application ID is added.
-- Session tracking: what you played this session, per ship, with PR. **Start a new session**
+- Session tracking: what you played this session, per ship, with PR, marked better or worse than
+  your career, beside the last seven days; a ship picked shows its session beside its career and
+  its share of the session. **Start a new session**
   counts from zero; until you press it the first time, a session starts after your last break
   of four hours or more.
 - Saved stats show instantly on reopen, then refresh in the background

@@ -53,10 +53,14 @@ const FLOWS = [
   ] },
   { at: '/', shots: [
     ['player-overview', async page => { await sample(page); await on(page, act('tab', 'overview')).click(); }],
+    ['player-overview-tier', click(act('ov-pick', 'r:8'))],
     ['player-ships', async page => { await on(page, act('tab', 'ships')).click(); await on(page, act('ship')).waitFor(); }],
-    ['player-ship-open', click(act('ship'))],
+    ['player-ship-pick', click(`#ships tr.row:nth-child(3)`)],
+    ['player-ship-closed', click(act('sd-x'))],
     ['player-trends', click(act('tab', 'recent'))],
+    ['player-trends-day', click('.days .day:not([disabled])')],
     ['player-session', click(act('tab', 'session'))],
+    ['player-session-ship', click(`${act('sess-pick')}:nth-child(2)`)],
   ] },
   { at: '/', shots: [
     ['battles-empty', click(tab('battles'))],
