@@ -373,6 +373,8 @@ function openSettings() {
   Object.assign(SET, { region: state.region, theme: state.theme, start: FR.start });
   for (const id of Object.keys(SET_SEGS)) setSeg(id, SET[SET_SEGS[id]]);
   $('#s-auto').checked = !!RP.desk.auto;
+  const auto = hoAuto();
+  $('#s-home').value = LS.get('homeName', ''); $('#s-home').placeholder = auto ? `${auto}, from the newest replay` : 'As it shows in battle';
   setFolder(); setDefs(false);
   $('#s-clear').textContent = 'Clear saved stats';
   $('#s-about').textContent = `Deck Log${FR.version ? ' ' + FR.version : ''} · Ctrl , opens this`;
@@ -382,6 +384,7 @@ async function saveSettings() {
   const had = state.appId, auto = $('#s-auto').checked;
   state.appId = $('#s-app').value.trim(); state.theme = SET.theme; FR.start = SET.start === 'home' ? 'home' : 'same';
   LS.set('appId', state.appId); LS.set('theme', state.theme); LS.set('tabsStart', FR.start);
+  LS.set('homeName', $('#s-home').value.trim());          // Home follows it (hoName); empty: the newest replay's recorder
   applyTheme();
   if (auto !== !!RP.desk.auto) { RP.desk.auto = auto; DESK.setAuto(auto); }
   setClose();
@@ -389,9 +392,8 @@ async function saveSettings() {
   state.error = null;
   if (state.appId && state.appId !== had) {       // a new application ID: what could not be loaded without one is loaded now
     if (state.demo) await demoEnd();
-    const p = state.player, lastWg = LS.get('recent', []).find(r => !r.replay && REGIONS[r.region]);
+    const p = state.player;
     if (p && !p.replay && p.id) { openPlayer(p.region, p.id, p.nick); return; }
-    if (!p && FR.strip.on === 'home' && !FR.strip.list.length && lastWg) { openPlayer(lastWg.region, lastWg.id, lastWg.nick); return; }
   }
   render();
 }
@@ -407,17 +409,18 @@ $('#s-show').addEventListener('click', () => {
 $('#s-folder-btn').addEventListener('click', () => rpChooseFolder().then(setFolder, () => {}));
 $('#s-defs-btn').addEventListener('click', () => setDefs(true));
 $('#s-save').addEventListener('click', saveSettings);
-$('#s-app').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); saveSettings(); } });
+for (const id of ['#s-app', '#s-home']) $(id).addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); saveSettings(); } });
 $('#s-close').addEventListener('click', setClose);
 $('#s-x').addEventListener('click', setClose);
 $('#s-clear').addEventListener('click', async () => {
   await DB.clear();
   await DB.set('notes', MT.notes); MT.met = null;                   // notes are written by hand: they stay
-  const stay = ['decklog:appId', 'decklog:theme', 'decklog:tabsStart'];
+  const stay = ['decklog:appId', 'decklog:theme', 'decklog:tabsStart', 'decklog:homeName'];
   try { Object.keys(localStorage).filter(k => k.startsWith('decklog:') && !stay.includes(k)).forEach(k => localStorage.removeItem(k)); } catch (e) { /* ignore */ }
   $('#s-clear').textContent = 'Cleared';
   state.demo = false; state.ships = new Map(); state.shipsAt = 0; state.expected = null; state.expectedAt = null;
   RP.list = []; RP.cur = null; RP.desk.dismissed = new Set(); RP.trends = null;
+  hoForget();
   frReset();
   render();
   loadExpected().then(render);

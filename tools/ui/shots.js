@@ -24,6 +24,7 @@ const os = require('os');
 const path = require('path');
 const { assetPath, TYPES, contentPolicy } = require('../../src/main/files');
 const { framePage } = require('./sample');
+const { SHIPS, WG_HOST, world, api } = require('./wg');
 
 const ROOT = path.join(__dirname, '..', '..');
 const VERSION = require(path.join(ROOT, 'package.json')).version;
@@ -48,6 +49,23 @@ function sampleBuilds(dir) {
   const file = path.join(dir, 'sample.json');
   fs.writeFileSync(file, JSON.stringify(a));
   return file;
+}
+
+// A battle being played for Match: the sample battle's line-up under other names, except the recording
+// player and three others, who are then met before once the sample battle is in the list. Every player
+// has a Wargaming account here (wg.js) with figures of their own; one hides their profile.
+function sampleArena() {
+  const a = JSON.parse(fs.readFileSync(SAMPLE, 'utf8')), m = a.meta, keep = new Set(['Opponent 2', 'Opponent 5', 'Teammate 6']);
+  const TYPE = { DD: 'Destroyer', CA: 'Cruiser', BB: 'Battleship', CV: 'AirCarrier', SS: 'Submarine' };
+  const list = a.players.filter(p => !p.bot).map((p, i) => ({ p, i, name: p.e === m.me || keep.has(p.name) ? p.name : (p.team === m.myTeam ? 'Ally_' : 'Foe_') + String(i + 1).padStart(2, '0') }));
+  const accounts = new Map(list.map(({ p, i, name }) => [2001 + i, p.e === m.me              // the recording player: Home's account, with four weeks of history
+    ? { nick: name, battles: 2400, wr: 0.56, dmg: 64000, kills: 0.9, ship: p.ship, history: true }
+    : { nick: name, battles: 120 + (i * 53) % 400, wr: 0.44 + ((i * 7) % 17) / 100, dmg: 35000 + (i * 7919) % 60000, kills: 0.6 + ((i * 5) % 9) / 10, ship: p.ship, hidden: i === 7 }]));
+  const ships = new Map(a.players.map(p => [p.ship, { name: p.shipName, tier: p.tier, type: TYPE[p.cls] || 'Destroyer' }]));
+  const arena = { at: Date.parse(NOW), date: '06.06.2026 19:58:00', map: m.map, mode: 'pvp', me: list.find(x => x.p.e === m.me).name,
+    players: list.map(({ p, name }) => ({ name, ship: p.ship, rel: p.e === m.me ? 0 : p.team === m.myTeam ? 1 : 2 })) };
+  const avg = { average_damage_dealt: 55000, average_frags: 0.85, win_rate: 50 };      // the page takes averages for more than 50 ships only
+  return { arena, accounts, ships, expected: Object.fromEntries(SHIPS.concat([...ships.keys()]).map(id => [id, avg])) };
 }
 
 /* ---------- the screens ---------- */
@@ -112,11 +130,37 @@ const FLOWS = [
       await on(page, act('lib-sadd')).click();
       await on(page, act('rp-tab', 'session')).click();
     }],
+    // Home with no application ID: the recording player, counted from the replay
+    ['home-replays', async page => { await on(page, tab('home')).click(); await on(page, '.ho-career .rl-rate').waitFor(); }],
     // a second tab beside the battle's: the player who recorded it, counted from the replay alone
     ['tabs-replay-player', async page => { await on(page, tab('home')).click(); await on(page, act('open-rp')).click(); await on(page, act('tab', 'ships')).click(); await on(page, act('ship')).waitFor(); }],
     ['find-box', async page => { await page.keyboard.press('Control+k'); await page.keyboard.type('e'); await on(page, '#suggest button').waitFor(); }],
   ] },
-  { at: '/', shots: [['match', click(tab('match'))]] },
+  { at: '/', shots: [['match-none', click(tab('match'))]] },
+  // a battle being played, with Wargaming answered by wg.js; the sample battle in the list first, so some are met before
+  { at: '/', wg: true, shots: [
+    ['match', async page => {
+      await page.setInputFiles('#rp-file', SAMPLE);
+      await on(page, act('rp-btab', 'score')).waitFor();
+      await on(page, tab('match')).click();
+      await on(page, '#app tr[data-act="mt-pick"] .chip').waitFor();
+    }],
+    ['match-pick', async page => {
+      await on(page, '#app tr[data-act="mt-pick"][data-v="Opponent 2"]').click();
+      await on(page, '#mt-note').fill('Sits at the back of the map and trades at range.');
+      await on(page, '#app').click({ position: { x: 4, y: 4 } });          // the box loses the focus: the note is kept and marked in the table
+    }],
+    ['match-account', click(act('mt-scope', 'acct'))],
+    // Home: the recording player's account from Wargaming, the battle in the session, the line-up being played
+    ['home', async page => {
+      await on(page, tab('battles')).click();
+      await on(page, '#fr-left .bl-row').click({ button: 'right' });
+      await on(page, act('lib-sadd')).click();
+      await on(page, tab('home')).click();
+      await on(page, '.ho-trend svg.tc').waitFor();
+      await on(page, '.ho-career .rl-rate').waitFor();
+    }],
+  ] },
   // the panes the tabs will be given, on a still page (tools/ui/sample.js), until the app draws them itself
   { at: '/__ui/frame.html', shots: [['frame-three-panes', null]] },
   { at: '/__ui/frame.html?tabs=12&on=2', shots: [['frame-twelve-tabs', null]] },
@@ -147,7 +191,8 @@ function serve(userData) {
   return new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve(server)));
 }
 
-// window.decklogDesktop as preload.js gives it: a replay folder that is set and empty, no battle in progress.
+// window.decklogDesktop as preload.js gives it: a replay folder that is set and empty, and the battle being played
+// when info.arena has one.
 function bridge(info) {
   window.decklogDesktop = {
     state: async () => ({ folder: info.folder, auto: true, version: info.version, platform: 'win32', apiBase: '' }),
@@ -157,7 +202,7 @@ function bridge(info) {
     readReplay: async () => { throw new Error('That file is not in the replay folder.'); },
     refreshExpected: async () => ({ updated: false }),
     onNewReplay: () => {},
-    arena: async () => null,
+    arena: async () => info.arena || null,
     onArena: () => {},
   };
 }
@@ -212,8 +257,9 @@ async function main() {
   catch (e) { throw new Error('Playwright is not installed. Run: npm install --no-save playwright && npx playwright install chromium'); }
 
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'decklog-shots-'));
-  fs.writeFileSync(path.join(userData, 'expected.json'), JSON.stringify({ time: Math.round(Date.parse(NOW) / 1000), data: {} }));     // an install that has fetched its averages
   SAMPLE = sampleBuilds(userData);
+  const live = sampleArena();
+  fs.writeFileSync(path.join(userData, 'expected.json'), JSON.stringify({ time: Math.round(Date.parse(NOW) / 1000), data: live.expected }));     // an install that has fetched its averages
   const server = await serve(userData), base = `http://127.0.0.1:${server.address().port}`;
   const browser = await chromium.launch();
   const problems = [];
@@ -232,7 +278,11 @@ async function main() {
         page.on('response', r => { if (r.status() >= 400) heard.push(`${r.status()}: ${r.url().replace(base, '')}`); });
         page.setDefaultTimeout(15000);
         await page.clock.setFixedTime(new Date(NOW));
-        await page.addInitScript(bridge, { folder: FOLDER, version: VERSION });
+        if (flow.wg) {
+          await context.route(WG_HOST, api(world({ accounts: live.accounts, ships: live.ships, today: new Date(NOW).toISOString().slice(0, 10).replace(/-/g, '') })));
+          await page.addInitScript(() => { if (!localStorage.getItem('decklog:appId')) localStorage.setItem('decklog:appId', JSON.stringify('0'.repeat(32))); });
+        }
+        await page.addInitScript(bridge, { folder: FOLDER, version: VERSION, arena: flow.wg ? live.arena : null });
         await page.goto(base + flow.at);
         for (const [name, step] of flow.shots) {
           const where = `${size} ${theme} ${name}`;

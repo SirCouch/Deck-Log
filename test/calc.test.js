@@ -378,11 +378,34 @@ test('mapTitle names a map from its key, like the replay engine', () => {
   assert.equal(C.mapTitle(''), '');
 });
 
-test('metCounts adds up the battles each name was in, with the newest date', () => {
-  const m = C.metCounts([{ d: '2026-12-01T10:00:00', n: ['a', 'b', 'b'] }, { d: '2026-12-04T10:00:00', n: ['b'] }, null, { d: 'x' }]);
-  assert.deepEqual(m.get('a'), { n: 1, last: '2026-12-01T10:00:00' });
-  assert.deepEqual(m.get('b'), { n: 2, last: '2026-12-04T10:00:00' }, 'a name listed twice in one battle counts once');
+test('metLog adds up the battles each name was in, newest first, with the side they were on', () => {
+  const m = C.metLog([{ id: 'r1', d: '2026-12-01T10:00:00', n: ['a', 'b', 'b'], x: ['b'] }, { id: 'r2', d: '2026-12-04T10:00:00', n: ['b'] }, null, { d: 'x' }]);
+  assert.deepEqual(m.get('a'), { n: 1, last: '2026-12-01T10:00:00', games: [{ id: 'r1', d: '2026-12-01T10:00:00', foe: false }] });
+  const b = m.get('b');
+  assert.equal(b.n, 2, 'a name listed twice in one battle counts once');
+  assert.equal(b.last, '2026-12-04T10:00:00');
+  assert.deepEqual(b.games.map(g => [g.id, g.foe]), [['r2', null], ['r1', true]], 'newest first; a roster with no x cannot say');
   assert.equal(m.size, 2);
+});
+
+test('classMeans averages a figure by class on each team, in the order asked', () => {
+  const rows = [{ cls: 'DD', ours: true, v: 1000 }, { cls: 'DD', ours: true, v: 2000 }, { cls: 'DD', ours: false, v: 900 },
+    { cls: 'BB', ours: false, v: 1200 }, { cls: 'BB', ours: true, v: null }, { cls: 'XX', ours: true, v: 5 }, null];
+  const out = C.classMeans(rows, ['BB', 'CA', 'DD']);
+  assert.deepEqual(out.map(r => r.cls), ['BB', 'DD', 'XX'], 'classes nobody sails are left out; one not in the order comes last');
+  assert.deepEqual(out[0], { cls: 'BB', ours: { v: null, n: 0 }, theirs: { v: 1200, n: 1 } });
+  assert.deepEqual(out[1], { cls: 'DD', ours: { v: 1500, n: 2 }, theirs: { v: 900, n: 1 } });
+  assert.deepEqual(C.classMeans([], ['BB']), []);
+});
+
+test('teamBars sets two figures against each other, the larger as the full bar', () => {
+  assert.deepEqual(C.teamBars(52.7, 48.7).ours, 100);
+  close(C.teamBars(52.7, 48.7).theirs, 48.7 / 52.7 * 100);
+  close(C.teamBars(52.7, 48.7).diff, 4);
+  assert.deepEqual(C.teamBars(1000, 1500), { ours: 1000 / 1500 * 100, theirs: 100, diff: -500 });
+  assert.deepEqual(C.teamBars(0, 0), { ours: 0, theirs: 0, diff: 0 });
+  assert.equal(C.teamBars(null, 3), null);
+  assert.equal(C.teamBars(3, NaN), null);
 });
 
 test('battlePr rates one battle on damage and kills, with the win term at the average', () => {

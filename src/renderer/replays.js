@@ -241,7 +241,12 @@ async function rpStore(a) {
   await DB.set('rp:index', RP.list);
 }
 // Who was in a battle, for the Match view's count of battles together: lower-case names, bots left out.
-const rpRoster = a => ({ d: (a.meta && a.meta.date) || '', n: (a.players || []).filter(p => !p.bot && p.name).map(p => String(p.name).toLowerCase()) });
+// Who was in a battle, for Match's times met: every name, and (from v 2) those on the other team from the recording player.
+const ROS_V = 2;
+const rpRoster = a => {
+  const m = a.meta || {}, all = (a.players || []).filter(p => !p.bot && p.name), low = p => String(p.name).toLowerCase();
+  return { v: ROS_V, d: m.date || '', n: all.map(low), x: m.myTeam == null ? [] : all.filter(p => p.team !== m.myTeam).map(low) };
+};
 function rpHydrate(a) {
   const rows = (cols, data) => data.map(r => { const o = {}; for (let i = 0; i < cols.length; i++) o[cols[i]] = r[i]; return o; });
   const cur = { raw: a, S: rows(a.salvoCols, a.salvos), H: rows(a.hitCols, a.hits), P: new Map(a.players.map(p => [p.e, p])) };
@@ -547,6 +552,7 @@ function rpTrendsPrepare() {
     rpTrendJob = null; RP.trendPrep = '';
     if (rpHost() && RP.tab === 'trends') render();
     else if (state.view === 'stats' && state.tab === 'recent' && (state.trendSrc === 'rp' || (state.player && state.player.replay))) renderTab();        // the player card's Trends tab reads them too
+    else if (state.view === 'stats' && FR.strip.on === 'home') render();          // and Home's trend, for an account counted from its replays
   });
   return rpTrendJob;
 }

@@ -16,40 +16,13 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { serve, bridge } = require('./shots');
+const { SHIPS, WG_HOST, world: wgWorld, api } = require('./wg');
 
 const ROOT = path.join(__dirname, '..', '..');
 const SAMPLE = JSON.parse(fs.readFileSync(path.join(ROOT, 'replay', 'sample.json'), 'utf8'));
-const SHIPS = Array.from({ length: 60 }, (_, i) => 4000000000 + i * 1048576);
 const NAMES = ['Alpha', 'Bravo', 'Charlie'].concat(Array.from({ length: 13 }, (_, i) => 'Player_' + String(i + 1).padStart(2, '0')));
 const ACCOUNTS = new Map(NAMES.map((nick, i) => [1001 + i, { nick, battles: 100 + i * 10 }]));
 const idOf = nick => [...ACCOUNTS].find(([, a]) => a.nick.toLowerCase() === String(nick).toLowerCase());
-
-/* ---------- Wargaming, answered from here ---------- */
-// slow: account ids whose stats take a while. broken: ids Wargaming refuses. asked: every request, as 'path id'.
-function api(world) {
-  return async route => {
-    const url = new URL(route.request().url()), q = url.searchParams, what = url.pathname.replace(/^\/wows\/|\/$/g, ''), id = +q.get('account_id');
-    const send = body => route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(body) });
-    const ok = data => send({ status: 'ok', meta: { count: 1, page_total: 1 }, data });
-    world.asked.push(`${what} ${id || q.get('search') || ''}`.trim());
-    world.hosts.add(url.hostname);
-    if (what === 'encyclopedia/ships') return ok(Object.fromEntries(SHIPS.map((s, i) => [s, { name: 'Ship ' + (i + 1), tier: 5 + i % 6, type: ['Destroyer', 'Cruiser', 'Battleship'][i % 3], nation: 'usa' }])));
-    if (what === 'account/list') {
-      const text = String(q.get('search') || '').toLowerCase(), exact = q.get('type') === 'exact';
-      return ok([...ACCOUNTS].filter(([, a]) => exact ? text.split(',').includes(a.nick.toLowerCase()) : a.nick.toLowerCase().startsWith(text)).map(([k, a]) => ({ account_id: k, nickname: a.nick })));
-    }
-    const a = ACCOUNTS.get(id);
-    if (!a || world.broken.has(id)) return send({ status: 'error', error: { code: 407, message: 'ACCOUNT_NOT_AVAILABLE', field: 'account_id' } });
-    const n = a.battles, pvp = { battles: n, wins: Math.round(n * 0.55), damage_dealt: n * 60000, frags: n, xp: n * 1500, survived_battles: Math.round(n * 0.4), max_damage_dealt: 200000, max_frags_battle: 5, max_xp: 3000, planes_killed: 0 };
-    if (what === 'account/info') return ok({ [id]: { account_id: id, nickname: a.nick, created_at: 1500000000, last_battle_time: 1780000000, hidden_profile: false, statistics: { pvp } } });
-    if (what === 'ships/stats') {
-      if (world.slow.has(id)) await new Promise(r => setTimeout(r, 1200));
-      return ok({ [id]: [{ ship_id: SHIPS[id % 50], last_battle_time: 1780000000, pvp, pvp_solo: pvp, pvp_div2: {}, pvp_div3: {} }] });
-    }
-    if (what === 'clans/accountinfo') return ok({ [id]: { clan: { tag: 'WALK', name: 'Walk clan' } } });
-    return ok({ [id]: null });                       // account/statsbydate: no daily history
-  };
-}
 
 /* ---------- reading the page ---------- */
 const tabs = page => page.$$eval('#fr-open .fr-tab', els => els.map(e => (e.getAttribute('aria-selected') === 'true' ? '*' : '') + e.querySelector('.nm').textContent));
@@ -72,6 +45,11 @@ const finished = (page, recorder) => page.evaluate(([sample, name]) => {
   window.walkNew({ name: 'walk.wowsreplay', rel: 'walk.wowsreplay', mtime: Date.now(), size: 5000 });
 }, [JSON.stringify(SAMPLE), recorder]);
 const battle = async page => { await page.setInputFiles('#rp-file', path.join(ROOT, 'replay', 'sample.json')); await page.locator('[data-act="rp-btab"][data-v="score"]').first().waitFor(); };
+// A battle being played, as the game's tempArenaInfo.json gives it: Alpha with seven allies against eight. It
+// stays the battle being played after a reload, as the file stays in the game's folder.
+const LINEUP = { at: 0, date: '06.06.2026 19:58:00', map: '20_NE_two_brothers', mode: 'pvp', me: 'Alpha',
+  players: NAMES.map((name, i) => ({ name, ship: SHIPS[(1001 + i) % 50], rel: i === 0 ? 0 : i < 8 ? 1 : 2 })) };        // the ship each one's ship stats name (wg.js)
+const playing = (page, a) => page.evaluate(x => { sessionStorage.setItem('walkArena', JSON.stringify(x)); window.walkArena(x); }, a);
 const same = (got, want, what) => { if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error(`${what}: ${JSON.stringify(got)}, not ${JSON.stringify(want)}`); };
 
 /* ---------- the steps ---------- */
@@ -372,6 +350,61 @@ const STEPS = [
     same([...world.hosts], ['api.worldofwarships.eu'], 'the server asked');
     same(await showing(page), 'p:eu:1001', 'the player\'s tab');
   }],
+  ['Match picks a player for the inspector and keeps a note', async (page, world) => {
+    await playing(page, LINEUP);
+    await page.locator(pin('match') + ' .fr-live').waitFor();                     // the Match tab says a battle is on
+    await page.locator(pin('match')).click();
+    await page.locator('#app tr[data-act="mt-pick"] .chip').first().waitFor();
+    await page.locator('#app .pl-count .spin').waitFor({ state: 'detached' });     // everyone's figures in
+    same(await side(page), 'Alpha', 'the inspector before a pick: you');
+    same(world.asked.filter(x => x.startsWith('account/list')).length, 1, 'one look-up for the whole line-up');
+    const rows = await page.$$eval('#app tr[data-act="mt-pick"]', r => r.map(e => e.dataset.v)), [a, b] = rows.slice(9, 11);      // two enemies, one under the other
+    await page.locator(`#app tr[data-act="mt-pick"][data-v="${a}"]`).click();
+    same([await side(page), await page.$eval('#app tr[data-act="mt-pick"][aria-current="true"]', e => e.dataset.v)], [a, a], 'a pick');
+    await page.keyboard.press('ArrowDown');
+    same(await side(page), b, 'down a row: the next one in the table');
+    await page.locator('#mt-note').fill('Pushes the flank early.');
+    await page.keyboard.press('Control+w');                                       // typed in the box, the tab shortcuts are not
+    same(await page.$eval('#mt-note', e => e.value), 'Pushes the flank early.', 'the note while it is written');
+    await page.keyboard.press('Escape');
+    await page.locator(`#app tr[data-v="${b}"] .mt-tag`).waitFor();               // marked in the table once the box is left
+    await page.locator('#fr-side [data-act="mt-x"]').click();
+    same(await side(page), '', 'after ✕');
+    await page.locator('#app tr[data-act="mt-pick"][data-v="Bravo"]').click();
+    same(await side(page), 'Bravo', 'the next pick opens it again');
+    await page.waitForTimeout(400);                                               // the note is written a moment after the last key
+    await page.reload();
+    await page.locator(pin('match')).click();
+    await page.locator(`#app tr[data-act="mt-pick"][data-v="${b}"]`).click();
+    same(await page.$eval('#mt-note', e => e.value), 'Pushes the flank early.', 'the note after a restart');
+    await page.locator('#app tr[data-act="mt-pick"][data-v="Charlie"]').dblclick();
+    await loaded(page, 'Charlie');
+    same(await tabs(page), ['*Charlie'], 'a double click opens the player in a tab');
+  }],
+  ['Home is about the newest recorder, or the name in Settings', async (page, world) => {
+    same(await page.locator('#app .ho-welcome').count(), 1, 'Home with no battle analysed');
+    await finished(page, 'Bravo');
+    await page.locator('#app .ho-career .ho-sub', { hasText: 'Bravo' }).waitFor();
+    await page.locator('#app .ho-career .rl-rate').first().waitFor();
+    same(await page.$$eval('#app .ho-latest tr.row', r => r.length), 1, 'Bravo’s latest battles');
+    same(await page.locator('#app .ho-ses .ho-none').count(), 1, 'a session without the battle, which was played before the app opened');
+    same(world.asked.filter(x => x.startsWith('account/info')), ['account/info 1002'], 'Wargaming asked for Bravo');
+    await page.locator('#app .ho-latest tr.row').click();
+    await page.locator('#fr-head:not([hidden]) h1').waitFor();
+    same(await tabs(page), ['*Two Brothers'], 'a latest battle opens in its tab');
+    await page.locator(pin('home')).click();
+    await page.keyboard.press('Control+,');
+    same(await page.$eval('#s-home', e => [e.value, e.placeholder]), ['', 'Bravo, from the newest replay'], 'the Settings field at first');
+    await page.locator('#s-home').fill('charlie');
+    await page.keyboard.press('Enter');
+    await page.locator('#app .ho-career .ho-sub', { hasText: 'Charlie' }).waitFor();
+    same(await page.locator('#app .ho-latest').count(), 0, 'no battles recorded by Charlie');
+    await playing(page, LINEUP);
+    await page.locator('#app .ho-match .ho-team').first().waitFor();
+    await page.locator('#app .ho-match .ho-team .chip').first().waitFor();        // each team's average PR once the line-up is loaded
+    await page.reload();
+    await page.locator('#app .ho-career .ho-sub', { hasText: 'Charlie' }).waitFor();          // the name is kept
+  }],
   ['Clear saved stats', async page => {
     await player(page, 'Alpha'); await battle(page);
     await page.keyboard.press('Control+,');
@@ -404,15 +437,17 @@ async function main() {
   try {
     for (const [name, step] of steps) {
       const context = await browser.newContext({ viewport: { width: 1320, height: 900 }, locale: 'en-US' });
-      const page = await context.newPage(), world = { slow: new Set(), broken: new Set(), asked: [], hosts: new Set() }, heard = [];
+      const page = await context.newPage(), world = wgWorld({ accounts: ACCOUNTS }), heard = [];
       page.on('console', m => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) heard.push('console: ' + m.text()); });
       page.on('pageerror', e => heard.push('error: ' + e.message));
       page.setDefaultTimeout(10000);
-      await context.route(/^https:\/\/api\.worldofwarships\.(com|eu|asia)\//, api(world));
+      await context.route(WG_HOST, api(world));
       await page.addInitScript(bridge, { folder: 'C:\\Games\\World_of_Warships\\replays', version: 'walk' });
       await page.addInitScript(() => {
         const desk = window.decklogDesktop;
         desk.onNewReplay = fn => { window.walkNew = fn; };
+        desk.onArena = fn => { window.walkArena = fn; };
+        desk.arena = async () => JSON.parse(sessionStorage.getItem('walkArena') || 'null');
         desk.readReplay = async () => new Uint8Array(2048);
         if (!sessionStorage.getItem('walkNoId') && !localStorage.getItem('decklog:appId')) localStorage.setItem('decklog:appId', JSON.stringify('0'.repeat(32)));
       });

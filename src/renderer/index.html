@@ -17,6 +17,7 @@
 <script src="armor.js" defer></script>
 <script src="library.js" defer></script>
 <script src="heatmap.js" defer></script>
+<script src="home.js" defer></script>
 </head>
 <body>
 <div class="fr" id="fr">
@@ -61,6 +62,14 @@
           <div class="set-row"><input class="set-in" id="s-app" type="password" autofocus autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="32 letters and numbers"><button class="btn" type="button" id="s-show" aria-pressed="false">Show</button></div>
           <p class="set-help">Free from <a href="https://developers.wargaming.net/applications/" target="_blank" rel="noopener">developers.wargaming.net</a>: add an application, choose the Mobile type, copy its ID. It is saved on this computer only.</p></div>
         <div class="set-line"><span class="set-l" id="s-region-l">Server</span><div class="seg" role="group" aria-labelledby="s-region-l" id="s-region"><button type="button" data-v="na">NA</button><button type="button" data-v="eu">EU</button><button type="button" data-v="asia">Asia</button></div></div>
+      </div>
+    </section>
+    <section class="set-g">
+      <div><h3>Home</h3><p>Whose account it is about.</p></div>
+      <div>
+        <div><label class="set-l" for="s-home">Your name in the game</label>
+          <input class="set-in" id="s-home" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+          <p class="set-help" id="s-home-help">Left empty, Home is about the player who recorded the newest analysed replay.</p></div>
       </div>
     </section>
     <section class="set-g">

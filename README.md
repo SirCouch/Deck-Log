@@ -45,19 +45,28 @@ analysed as soon as it ends.
   count battles from **My replays** instead of Wargaming's history. That uses no Wargaming
   request: win rate, damage, kills and survival of the Random battles you recorded (XP is left
   out, and battles with no analysed replay are missing).
-- Your own stats with no application ID: Home lists the players who recorded your analysed
-  replays, and opens the same card (overview, ships, PR, Solo / Division, Trends, Session) counted
-  from those replays alone. Only Random battles with an analysed replay are in it, XP is left out,
-  and ship names are the game's internal ones until an application ID is added.
+- Home: your own account at a glance. This session's figures and its ships, the battle being
+  played with each team's average win rate and PR, your career PR, DR and MC on their band scales,
+  your last four weeks (win rate, damage or kills, each day and over seven days, with the battles
+  per day), your latest battles and the players you opened before. Home is about the name set in
+  Settings (**Your name in the game**), or when that is empty the player who recorded the newest
+  analysed replay. With an application ID the career and the four weeks come from Wargaming;
+  without one, from that player's analysed replays.
+- Your own stats with no application ID: a card for any player who recorded analysed replays
+  (from Home, or the find box), the same card (overview, ships, PR, Solo / Division, Trends,
+  Session) counted from those replays alone. Only Random battles with an analysed replay are in
+  it, XP is left out, and ship names are the game's internal ones until an application ID is added.
 - Session tracking: what you played this session, per ship, with PR, marked better or worse than
   your career, beside the last seven days; a ship picked shows its session beside its career and
   its share of the session. **Start a new session**
   counts from zero; until you press it the first time, a session starts after your last break
   of four hours or more.
 - Saved stats show instantly on reopen, then refresh in the background
-- Match: when a battle loads, everyone in it with their Random battle win rate, PR, average damage
-  and battles, in the ship they are in or for the whole account, with team averages, how often you
-  have met each player in your analysed replays, and your own notes on them
+- Match in three panes: when a battle loads, the battle on the left with the two teams' averages
+  set against each other (win rate, PR, DR, battles in the ship), average PR by class and the
+  players you have met before; everyone in the middle with their Random battle win rate, PR, DR,
+  average damage and battles, in the ship they are in or for the whole account; and the player
+  picked in the inspector, with the battles you met them in and your note on them
 - Replays: new battles are analysed when they finish. Each opens on a scoreboard of every
   player (damage dealt and taken by type, spotting and potential damage, ribbons, achievements,
   who damaged and sank whom, chat), and any two players can be compared on positioning, aim
@@ -114,9 +123,15 @@ saved stats** in Settings empties it and closes the player and battle tabs
 The game keeps a `tempArenaInfo.json` in the replay folder from the moment a battle loads until
 it ends, naming every player and ship. Deck Log reads it and asks Wargaming for each player's
 Random battle stats: 26 requests for a 12 v 12 battle (one for the accounts, one for their
-totals, one per player for their ships). Click a player to open their full stats page.
+totals, one per player for their ships). Click a player, or move with ↑ and ↓, to show them in
+the inspector: their figures in the ship and for the whole account, each battle of yours they were
+in (against you or on your team, won or lost, which opens that battle), and a box for your note.
+Double-click a player, or press **Open in a tab**, to open their full stats in a tab.
 
 - The stats need an application ID. Times met and notes work without one.
+- Met before lists the players in this battle who were in your analysed replays, most often met
+  first. Whether they were with you or against you is known for replays analysed from this
+  version on; older ones are read again in the background the first time Match needs them.
 - The file does not say which server the battle is on; players are looked up on the server
   chosen at the top of the window.
 - Times met counts the analysed replays a player appears in, so it grows as replays are analysed.

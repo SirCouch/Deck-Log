@@ -440,18 +440,45 @@ function mapTitle(key) {
   if (parts.length && /^[A-Z]{2}$/.test(parts[0])) parts = parts.slice(1);
   return parts.map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ') || String(key || '');
 }
-// rosters: [{ d: ISO date, n: [lower-case names in that battle] }] -> Map name -> { n: battles together, last: newest date }
-function metCounts(rosters) {
+// Who was in the analysed battles. rosters: [{ id, d: ISO date, n: [lower-case names in that battle],
+// x: [those of them on the other team from the recording player] }]; x is missing from rosters kept
+// before it was. -> Map name -> { n: battles together, last: newest date, games: [{ id, d, foe }] newest
+// first }, foe true or false, or null where the roster does not say.
+function metLog(rosters) {
   const out = new Map();
   for (const r of rosters) {
     if (!r || !Array.isArray(r.n)) continue;
+    const d = String(r.d || ''), foes = Array.isArray(r.x) ? new Set(r.x) : null;
     for (const name of new Set(r.n)) {
-      const m = out.get(name) || { n: 0, last: '' };
-      m.n++; if (String(r.d || '') > m.last) m.last = String(r.d || '');
+      const m = out.get(name) || { n: 0, last: '', games: [] };
+      m.n++; if (d > m.last) m.last = d;
+      m.games.push({ id: r.id == null ? null : r.id, d, foe: foes ? foes.has(name) : null });
       out.set(name, m);
     }
   }
+  for (const m of out.values()) m.games.sort((a, b) => (a.d < b.d ? 1 : a.d > b.d ? -1 : 0));
   return out;
+}
+// Each class's mean of one figure on the two teams of a battle. rows: [{ cls, ours: bool, v }], v null where
+// a player has none; order: the classes in the order wanted. -> [{ cls, ours: { v, n }, theirs: { v, n } }]
+// for each class in order that either team has, v null when no player of the class on that side has a figure.
+function classMeans(rows, order) {
+  const at = new Map();
+  for (const r of rows) {
+    if (!r || !r.cls) continue;
+    if (!at.has(r.cls)) at.set(r.cls, { ours: [], theirs: [] });
+    if (Number.isFinite(r.v)) at.get(r.cls)[r.ours ? 'ours' : 'theirs'].push(r.v);
+  }
+  const mean = l => ({ v: l.length ? l.reduce((t, x) => t + x, 0) / l.length : null, n: l.length });
+  const keys = order.filter(c => at.has(c)).concat([...at.keys()].filter(c => !order.includes(c)));
+  return keys.map(cls => ({ cls, ours: mean(at.get(cls).ours), theirs: mean(at.get(cls).theirs) }));
+}
+// Two teams' figures as two bars: the larger fills its bar, the other is its share of that, in %.
+// diff is ours less theirs. Null unless both are numbers; zero and zero is two empty bars.
+function teamBars(ours, theirs) {
+  if (!Number.isFinite(ours) || !Number.isFinite(theirs)) return null;
+  const top = Math.max(Math.abs(ours), Math.abs(theirs));
+  return { ours: top ? Math.abs(ours) / top * 100 : 0, theirs: top ? Math.abs(theirs) / top * 100 : 0, diff: ours - theirs };
 }
 
 /* ---------- one battle rated on the Personal Rating scale ---------- */
@@ -1349,7 +1376,7 @@ function tabsLoad(raw) {
 
 if (typeof module === 'object' && module.exports) {
   module.exports = { HOUR, DAY, PR_BANDS, WR_STEPS, CORE, Z, core, add, sub, derive, bandOf, wrBand, ymd, ymdDate, ymdLabel, parseExpected, prFrom, normDays, ymdNext, mergeHistory, defaultBase, RECENT_PERIODS, recentModel, replayModel, replayCard, periodChange, bandPos, vsBar, sessionShare, landBetween,
-    TREND_PERIODS, median, trendStats, trendPeriods, trendByDay, trendDays, localDay, dayLabel, trendSeries, trendSpan, niceStep, trendDomain, scoreValue, tidyName, mapTitle, metCounts, battlePr, groupBattles, sessionStats, replayQuery, DETAIL, detailLines, detailSum, MIX, mixKind, damageMix, relevantHits, divisionLetters, skillTone, ratedBattle, prParts, mcContext, spotScore, matchContribution, economics, toTsv, toMarkdown, toCsv, seriesAt, battleState, teamAdvantage, TL_KINDS, matchTimeline, gameName, buildLabel, buildCode, shipTable, buildMatrix,
+    TREND_PERIODS, median, trendStats, trendPeriods, trendByDay, trendDays, localDay, dayLabel, trendSeries, trendSpan, niceStep, trendDomain, scoreValue, tidyName, mapTitle, metLog, classMeans, teamBars, battlePr, groupBattles, sessionStats, replayQuery, DETAIL, detailLines, detailSum, MIX, mixKind, damageMix, relevantHits, divisionLetters, skillTone, ratedBattle, prParts, mcContext, spotScore, matchContribution, economics, toTsv, toMarkdown, toCsv, seriesAt, battleState, teamAdvantage, TL_KINDS, matchTimeline, gameName, buildLabel, buildCode, shipTable, buildMatrix,
     BAL, shellFly, shellTable, shellAt, rawPen, rayPlates, zoneInside, shellThrough, shellOutcome, shellDir, hitPlates, shellBounce, hitRun, armorAimed, armorGrid,
     HEAT_N, heatRecord, heatMaps, heatSum, heatBlur, heatTop, heatSquares, randomBattle, mcMean,
     RATE, rate, rateBattles, sampleAdd, sampleExpected, DR_PARTS, drFrom,

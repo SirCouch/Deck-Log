@@ -400,6 +400,18 @@ const replayNames = () => {          // who recorded the analysed replays, most 
   return [...m.values()].sort((a, b) => b.n - a.n);
 };
 const reopenPlayer = (p, quiet) => p.replay ? openReplayPlayer(p.nick, quiet) : openPlayer(p.region, p.id, p.nick, quiet);
+// The card itself, as Home uses it too: null when none of this player's Random battles is analysed.
+async function replayPlayer(region, nick) {
+  await rpBoot();
+  for (let i = 0; i < 3 && rpTrendsNeedWork(); i++) await rpTrendsPrepare();
+  const got = replayBattles(nick);
+  if (!got.recs.length) return null;
+  const newest = got.recs.reduce((a, b) => (a.date > b.date ? a : b));
+  return Object.assign(replayCard(got.recs), {
+    region, id: 'rp:' + String(nick).toLowerCase(), nick: newest.name || nick, replay: true, clan: newest.clan ? { tag: newest.clan, name: newest.clan } : null,
+    created: 0, hidden: false, days: [], left: { other: got.other, open: got.open }, at: Date.now(), ms: 0,
+  });
+}
 async function openReplayPlayer(nick, quiet) {
   if (state.demo) await demoEnd();
   const region = state.region, id = 'rp:' + String(nick).toLowerCase();
@@ -411,16 +423,9 @@ async function openReplayPlayer(nick, quiet) {
   if (!quiet || fresh) draw(); else if (frOn(c)) renderStatus();
   try {
     if (fresh) { c.sess = LS.get(`sess:${region}:${id}`, null); c.snaps = (await DB.get(`snaps:${region}:${id}`)) || []; }
-    await rpBoot();
-    for (let i = 0; i < 3 && rpTrendsNeedWork(); i++) await rpTrendsPrepare();
+    const p = await replayPlayer(region, nick);
     if (!live()) return;
-    const got = replayBattles(nick);
-    if (!got.recs.length) throw new AppError('NO_REPLAYS');
-    const newest = got.recs.reduce((a, b) => (a.date > b.date ? a : b));
-    const p = Object.assign(replayCard(got.recs), {
-      region, id, nick: newest.name || nick, replay: true, clan: newest.clan ? { tag: newest.clan, name: newest.clan } : null,
-      created: 0, hidden: false, days: [], left: { other: got.other, open: got.open }, at: Date.now(), ms: 0,
-    });
+    if (!p) throw new AppError('NO_REPLAYS');
     c.player = p; c.stale = false; c.ms = null;
     remember(p);
     await recordSnapshot(c, p);
@@ -518,13 +523,7 @@ const lossWord = n => `${int(n)} loss${n === 1 ? '' : 'es'}`;
 function render() { frDraw(); renderView(); frAfter(); }
 function renderView() {
   frPane('fr-head', '');                             // only a battle's tab has the bar across its panes
-  if (state.view === 'match') {
-    frPanes();
-    $('#banner').innerHTML = ''; renderFoot();
-    document.title = 'Match - Deck Log';
-    app.innerHTML = mtView();
-    return;
-  }
+  if (state.view === 'match') { $('#banner').innerHTML = ''; renderFoot(); mtDraw(); return; }     // the battle, both teams, the player picked (match.js)
   if (state.view === 'replays') {
     $('#banner').innerHTML = ''; renderFoot();
     RP.charts = {};
@@ -542,11 +541,12 @@ function renderView() {
     return;
   }
   renderBanner(); renderFoot();
+  if (FR.strip.on === 'home') { hoDraw(); return; }  // the account at a glance, or the welcome (home.js)
   const p = state.player;
   document.title = p && p.nick && !p.pending ? `${p.nick} - Deck Log` : 'Deck Log';
   if (!p || p.pending) {
     frPanes();
-    app.innerHTML = !p ? emptyView() : `<div class="who"><div><h1>${esc(p.nick || 'Loading')}</h1><p class="who-meta">${state.loading ? `<span><i class="spin"></i>${p.replay ? 'Reading your replays' : 'Loading from Wargaming'}</span>` : `<span>Not loaded</span><span>${p.replay ? 'From your replays' : REGIONS[p.region].label + ' server'}</span>`}</p></div>
+    app.innerHTML = !p ? '' : `<div class="who"><div><h1>${esc(p.nick || 'Loading')}</h1><p class="who-meta">${state.loading ? `<span><i class="spin"></i>${p.replay ? 'Reading your replays' : 'Loading from Wargaming'}</span>` : `<span>Not loaded</span><span>${p.replay ? 'From your replays' : REGIONS[p.region].label + ' server'}</span>`}</p></div>
       ${state.loading ? '' : '<button class="btn" data-act="refresh">Try again</button>'}</div>`;
     return;
   }
@@ -568,24 +568,6 @@ function renderBanner() {
   if (state.error) h += `<div class="banner err"><p>${esc(explain(state.error))}</p>${['NO_APP_ID', 'INVALID_APPLICATION_ID', 'INVALID_IP_ADDRESS', 'APPLICATION_IS_BLOCKED'].includes(state.error.code) ? '<button class="btn" data-act="settings">Open Settings</button>' : ''}</div>`;
   el.innerHTML = h;
 }
-function emptyView() {
-  if (state.loading) return '';
-  const recent = LS.get('recent', []), names = replayNames().slice(0, 6);
-  const mine = `<section class="empty"><h2>Stats from your replays</h2>${names.length
-    ? `<p>No application ID needed: these cards are counted from the replays Deck Log has analysed.</p><div class="recent">${names.map(x => `<button class="btn" data-act="open-rp" data-nick="${esc(x.nick)}">${esc(x.nick)} <small>${plural(x.n, 'replay')}</small></button>`).join('')}</div>`
-    : '<p>Once some of your battles are analysed in the Battles tab, your stats can be counted from them here with no application ID.</p>'}</section>`;
-  if (!state.appId) {
-    return mine + `<section class="empty"><h2>Three steps to your full stats</h2>
-      <p>Deck Log reads straight from Wargaming’s public API, so it needs a free application ID. It takes about two minutes.</p>
-      <ol><li>Sign in at <a href="https://developers.wargaming.net/applications/" target="_blank" rel="noopener">developers.wargaming.net</a> with your Wargaming account.</li>
-      <li>Add an application and choose the <b>Mobile</b> type. The Server type only works from fixed IP addresses.</li>
-      <li>Copy the application ID into Settings here. It is saved on this computer only.</li></ol>
-      <div class="acts"><button class="btn primary" data-act="settings">Open Settings</button><button class="btn" data-act="demo">Look around with sample data</button></div></section>`;
-  }
-  return `<section class="empty"><h2>Find a player</h2><p>Type at least three letters of a name in the box at the top right, or press Ctrl K first. Each player opens in a tab of its own, and the tabs are there again next time.</p>
-    ${recent.some(r => !r.replay) ? `<p style="margin-bottom:4px">Opened before</p><div class="recent">${recent.filter(r => !r.replay).map(r => `<button class="btn" data-act="open" data-region="${r.region}" data-id="${r.id}" data-nick="${esc(r.nick)}">${r.tag ? '[' + esc(r.tag) + '] ' : ''}${esc(r.nick)}</button>`).join('')}</div>` : ''}</section>` + (names.length ? mine : '');
-}
-
 /* ----- the rail: who the player is, the grouping, the three ratings, the career figures, the views ----- */
 const RATE_TITLE = {
   PR: 'Personal Rating',
@@ -836,7 +818,7 @@ const metricSpan = (m, ref) => typeof m.span === 'function' ? m.span(ref || 0) :
 //    when ((key, long) -> date text), today (today's key)
 function trendChart(id, o) {
   const { pts, dom } = o, N = pts.length, H = 240, L = 52, R = 58, T = 12, B = 26;
-  const W = Math.round(Math.max(480, Math.min(1000, app.clientWidth || 640)));      // drawn at the page's width, so the text is its real size
+  const W = Math.round(o.width || Math.max(480, Math.min(1000, app.clientWidth || 640)));      // drawn at the width it shows at, so the text is its real size
   const X = i => N > 1 ? L + i / (N - 1) * (W - L - R) : (L + W - R) / 2;
   const Y = v => T + (1 - (v - dom.lo) / (dom.hi - dom.lo)) * (H - T - B);
   const f1 = n => n.toFixed(1), short = o.short || o.fmt;
@@ -1221,7 +1203,7 @@ document.addEventListener('click', e => {
   else if (act === 'sess-auto') { state.sess = null; state.baseT = null; if (p && !state.demo) LS.set(`sess:${p.region}:${p.id}`, null); render(); }
 });
 // ↑ and ↓ move the pick along the rows of a view or of the inspector, across the tables of one view.
-const PICKS = ['ship', 'ov-pick', 'sess-pick', 'day', 'sh-pick', 'in-open', 'bd-pick'];
+const PICKS = ['ship', 'ov-pick', 'sess-pick', 'day', 'sh-pick', 'in-open', 'bd-pick', 'mt-pick'];
 document.addEventListener('keydown', e => {
   const el = e.target;
   if ((e.key === 'Enter' || e.key === ' ') && el.matches && el.matches('tr.row')) { e.preventDefault(); el.click(); }

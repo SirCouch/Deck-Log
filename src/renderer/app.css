@@ -298,12 +298,6 @@ p.set-help{margin-top:4px}
 .rp-feed p{margin:0 0 3px;overflow-wrap:anywhere}
 .rp-feed span{display:inline-block;width:3.4em;color:var(--muted)}
 .rp-feed b.ours{color:var(--sa)}.rp-feed b.theirs{color:var(--danger)}
-/* match */
-.mt td.mt-none{text-align:center;color:var(--muted);font-size:13px}
-.mt .mt-said{color:var(--text);font-style:italic}
-.mt .mt-note{display:block;width:100%;max-width:420px;margin-top:6px;height:32px}
-.mt td:last-child{width:1%}
-.mt td+td,.mt .btn{white-space:nowrap}
 .rp-pick{display:grid;gap:10px;margin-top:14px}
 .rp-pick label>span{display:block;font-weight:600;font-size:13px;margin-bottom:4px}
 .rp-pick select{width:100%;height:40px}
@@ -1191,3 +1185,113 @@ th.pl-sh,td.pl-sh{width:26%;text-align:left}
   .fr-side .cmp:not(.one) td:first-child{grid-column:1/-1;width:auto;padding-bottom:0;border-bottom:0}
   .fr-side .cmp:not(.one) td:not(:first-child),.fr-side .cmp:not(.one) th{text-align:left}
 }
+
+/* ---------- Match: the battle on the left (mt-l), both teams in the middle, the player picked in the inspector ---------- */
+.fr-panes:has(>.fr-left:not([hidden])>.mt-l){--fr-left:264px;--fr-side:320px}
+@container fr (max-width:1179px){
+  .fr-panes:has(>.fr-left:not([hidden])>.mt-l){grid-template:"left main side" minmax(0,1fr) / 210px minmax(0,1fr) 260px}
+  .fr-panes:has(>.fr-left:not([hidden])>.mt-l):not(:has(>.fr-side:not([hidden]))){grid-template:"left main" minmax(0,1fr) / 210px minmax(0,1fr)}
+}
+@container fr (max-width:899px){
+  .fr-panes:has(>.fr-left:not([hidden])>.mt-l){grid-template:"left main" minmax(0,1fr) "left side" auto / 200px minmax(0,1fr)}
+  .fr-panes:has(>.fr-left:not([hidden])>.mt-l) .fr-side{max-height:45%;border-left:0;border-top:1px solid var(--line-soft)}
+}
+.mt-l{display:flex;flex-direction:column;gap:18px}
+.mt-id h1{font:600 26px/1.05 var(--display)}
+.mt-id p{margin-top:3px;color:var(--muted);font-size:12px}
+.mt-id .mt-live{display:flex;align-items:center;gap:6px;margin:0 0 4px;font-weight:600}
+.mt-live i{width:7px;height:7px;border-radius:50%;background:var(--muted)}
+.mt-live.on{color:var(--ally)}.mt-live.on i{background:var(--ally)}
+.mt-scope{margin-left:4px;font-weight:400;letter-spacing:0;text-transform:none}
+.mt-vs+.mt-vs{margin-top:10px}
+.mt-vs-h{display:flex;justify-content:space-between;gap:8px;margin-bottom:3px;font-size:12px}
+.mt-vs-h span{color:var(--muted)}
+.mt-lead{font-weight:600;color:var(--muted)}.mt-lead.up{color:var(--ally)}.mt-lead.down{color:var(--enemy)}
+.mt-vs-r{display:flex;align-items:center;gap:8px;font-size:13px}
+.mt-vs-r+.mt-vs-r{margin-top:3px}
+.mt-vs-r>b{flex:0 0 52px;text-align:right;font-weight:600}
+.mt-k{flex:none;width:8px;height:8px;border-radius:2px}
+.mt-k.ours,.mt-bar i.ours{background:var(--ally)}.mt-k.theirs,.mt-bar i.theirs{background:var(--enemy)}
+.mt-bar{flex:1;height:6px;background:var(--line-soft);border-radius:3px;overflow:hidden}
+.mt-bar i{display:block;height:100%;border-radius:3px}
+.mt-cls{width:100%;font-size:12.5px}
+.fit .mt-cls th,.fit .mt-cls td,.mt-cls th,.mt-cls td{padding:3px 0;text-align:right;border-bottom:1px solid var(--line-soft)}
+.mt-cls th:first-child,.mt-cls td:first-child{text-align:left}
+.mt-cls thead th{background:none;color:var(--muted);font-size:11.5px;font-weight:600}
+.mt-cls .chip{min-width:3.2em}
+.mt-quiet{color:var(--muted);font-size:12px}
+.mt-met,.mt-games{display:flex;flex-direction:column}
+.mt-met button,.mt-games button{display:flex;align-items:baseline;justify-content:space-between;gap:10px;width:100%;padding:5px 0;background:none;border:0;border-bottom:1px solid var(--line-soft);font-size:12.5px;text-align:left}
+.mt-met button:hover b,.mt-games button:hover b{color:var(--accent)}
+.mt-met small,.mt-games small{flex:none;color:var(--muted);font-size:12px}
+.mt-met .al,.fr-side .mt-games .up,.mt-l .al{color:var(--ally)}.mt-met .en,.mt-l .en,.fr-side .mt-games .down{color:var(--enemy)}
+.mt-games b{font-weight:600;color:var(--accent)}
+.fr-side .sd-head .al{color:var(--ally)}.fr-side .sd-head .en{color:var(--enemy)}
+.mt-h{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 12px}
+.fit h2.mt-h.al{color:var(--ally)}.fit h2.mt-h.en{color:var(--enemy)}
+.mt-h span{font:400 12.5px/1.3 var(--body);color:var(--muted)}
+.mt-t td,.mt-t th{white-space:nowrap}
+.mt-t th:nth-child(-n+2),.mt-t td.mt-who,.mt-t td.mt-ship{text-align:left}
+.mt-t td.mt-who b{font-weight:600}
+.mt-t .cls{margin-right:7px}
+.mt-t .tier{display:inline-block;min-width:1.7em}
+.mt-t tr.me td{background:var(--surface)}
+.mt-t td.mt-none{text-align:center;color:var(--muted);font-size:12.5px}
+.mt-tag{margin-left:7px;padding:0 4px;border:1px solid var(--line);border-radius:3px;color:var(--muted);font-size:10.5px;font-weight:600}
+.mt-q{color:var(--muted)}
+.mt-rates{display:flex;flex-wrap:wrap;gap:12px 18px}.mt-rates .rl-rate{flex:1 1 130px;min-width:0}.mt-rates .rl-v{font-size:24px}
+.rl-sub:empty{display:none}
+.mt-nl{display:block;margin-bottom:6px;color:var(--muted);font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase}
+.mt-note{display:block;width:100%;height:auto;min-height:64px;padding:6px 8px;resize:vertical;font:inherit;font-size:13px}
+.mt-t td.mt-who small{display:none;color:var(--muted);font-size:11.5px}
+@container main (max-width:699px){
+  .mt-t th:nth-child(2),.mt-t td.mt-ship{display:none}
+  .mt-t td.mt-who small{display:block;margin-left:calc(2.6em + 7px)}
+  .fit .mt-t th,.fit .mt-t td{padding:6px 4px}
+  .mt-top .pl-count:not(:has(.spin)){display:none}
+}
+
+
+/* ---------- Home: one account at a glance (home.js), cards in two columns, one when the middle is narrow ---------- */
+.ho{display:grid;grid-template-columns:minmax(0,7fr) minmax(0,5fr);gap:16px;align-items:start;padding:16px 0 24px}
+.ho-col{display:flex;flex-direction:column;gap:16px;min-width:0}
+.ho-card{min-width:0;padding:13px 16px 14px;background:var(--surface);border:1px solid var(--line-soft);border-radius:8px;container:ho / inline-size}
+.ho-h{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:baseline;gap:3px 12px;margin-bottom:10px}
+.fit .ho-h h2{font-size:17px;white-space:nowrap}
+.ho-sub{min-width:0;color:var(--muted);font-size:12.5px}
+.ho-link{display:flex;align-items:center;gap:8px}
+.ho-figs{display:grid;grid-template-columns:repeat(auto-fill,minmax(78px,1fr));gap:12px 14px}
+.ho-figs b{display:flex;align-items:center;font:600 26px/1 var(--display);white-space:nowrap}
+.ho-figs .dot{margin:0 0 0 7px}
+.ho-figs span{display:block;margin-top:3px;color:var(--muted);font-size:12px}
+.ho-none{color:var(--muted);font-size:13px}
+.ho-none .spin{margin-right:6px}
+.ho-q{color:var(--muted);font-size:12px}
+.ho-team{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 12px;padding:7px 0;border-bottom:1px solid var(--line-soft)}
+.ho-team>b{font-weight:600}.ho-team>b.al{color:var(--ally)}.ho-team>b.en{color:var(--enemy)}
+.ho-team>span{display:flex;align-items:center;gap:8px}
+.ho-match .ho-none{margin-top:8px}
+.ho-live{color:var(--ally);font-weight:600}
+.fit .ho-t{margin-top:0}
+.ho-t thead{position:static}
+.ho-t thead th{background:none}
+.fit .ho-t th,.fit .ho-t td{padding:5px 6px}
+.fit .ho-t th:first-child,.fit .ho-t td:first-child{padding-left:0}
+.fit .ho-t th:last-child,.fit .ho-t td:last-child{padding-right:0}
+.ho-t tr:last-child td{border-bottom:0}
+.ho-ship .tier{display:inline-block;min-width:1.7em}
+.ho-ship .cls{margin-right:7px}
+.ho-latest th:nth-child(2),.ho-t td.ho-sh{text-align:left}
+.ho-t td.ho-sh{max-width:9em;overflow:hidden;text-overflow:ellipsis}
+.fit .ho-t td.ho-map{padding-left:10px}
+.ho-map.win{box-shadow:inset 3px 0 0 var(--ally)}.ho-map.loss{box-shadow:inset 3px 0 0 var(--enemy)}
+.ho-at{color:var(--muted);font-size:12px}
+.ho-dh{margin:12px 0 4px}
+.fit .ho-days{height:48px;margin-top:0}
+.ho-trend .trend-said{margin-top:0}
+.ho-rates{display:flex;flex-wrap:wrap;gap:12px 22px}.ho-rates .rl-rate{flex:1 1 130px;min-width:0}.ho-rates .rl-v{font-size:26px}
+.ho-career .ho-q{margin-top:10px}
+.ho-opened .recent{margin-top:0}
+.ho-welcome{max-width:72ch;padding-bottom:24px}
+@container main (max-width:899px){.ho{grid-template-columns:minmax(0,1fr)}}
+@container ho (max-width:459px){.ho-t .wd{display:none}}
