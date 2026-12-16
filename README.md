@@ -373,6 +373,7 @@ src/renderer/   the page: index.html, app.css, calc.js (pure maths), app.js (sta
                 skillgrid.js (captain skill costs)
 replay/         analysis worker, engine.zip, defs/ per game version, Pyodide runtime
 tools/replay/   engine source and the script that rebuilds replay/
+tools/ui/       screenshots of every screen, for checking layout work
 test/           tests
 ```
 
@@ -385,6 +386,13 @@ folder), `DECKLOG_REPLAY_DIR` (replay folder), `DECKLOG_HEADLESS` (no window),
 `DECKLOG_TEST_API` (point the page at a mock Wargaming API),
 `DECKLOG_GAME_DIR` (the World of Warships install to read maps from),
 `DECKLOG_EXPECTED_URL` and `DECKLOG_UPDATE_BASE` (data sources).
+
+`node tools/ui/shots.js` saves a picture of every screen to `tools/ui/out/`, at
+the default window size and the smallest one, in dark and light, using the
+built-in sample player and sample battle. It also reports console errors,
+failed requests and content that is wider than its room. It needs Playwright,
+which is not installed with the app:
+`npm install --no-save playwright && npx playwright install chromium`.
 
 Releases: run the **Build desktop app** workflow from the Actions tab, or push
 a tag like `v0.3.0`. It runs the tests, builds the installer and a portable

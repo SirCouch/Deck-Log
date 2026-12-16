@@ -16,6 +16,8 @@ python -m unittest discover -s test -p "test_*.py"   # replay engine tests
 python -m unittest test.test_decklog_replay.SafeUnpicklerTest   # one Python test class
 npm run dist                                         # Windows installer + zip into dist/
 python tools/replay/build_bundle.py <replays_unpack checkout> replay   # regenerate replay/
+node tools/ui/shots.js                               # pictures of every screen into tools/ui/out/ (needs Playwright)
+node tools/ui/shots.js --only battle --size 1000x640 --theme dark   # some screens, one size, one theme
 ```
 
 There is no linter, bundler or transpile step. The page files in `src/renderer/` are served exactly as written. CI (`.github/workflows/test.yml`) runs both test suites on Node 22 and Python 3.11.
@@ -45,7 +47,7 @@ Running the engine from a terminal needs a checkout of `Monstrofil/replays_unpac
 
 ### Content Security Policy constrains how the page is written
 
-The CSP (set in main.js on the HTML response) forbids inline scripts, `<style>` blocks and inline event handlers; only `style="..."` attributes are allowed. `connect-src` is limited to the three Wargaming API hosts. Consequences:
+The CSP (`contentPolicy` in files.js, set by main.js on the HTML response) forbids inline scripts, `<style>` blocks and inline event handlers; only `style="..."` attributes are allowed. `connect-src` is limited to the three Wargaming API hosts. Consequences:
 
 - UI events are wired through `data-act` attributes and delegated listeners, never `onclick=`.
 - HTML is built as template strings; run user/API text through `esc()`.
@@ -79,6 +81,14 @@ Each game patch changes the replay format. Installed apps fetch new `defs/<versi
 - Deck Rating (DR; `drFrom` in calc.js, `drView` and the DR columns in `app.js`, the DR column in `match.js`) is a WN8-style rating on the PR scale: damage, kills and a small capped win part against the WoWS Numbers averages, plus spotting damage, potential damage and capture/defence points (`RATE`, `rate`: extra `ships/stats` fields kept per ship under `r`) against averages Deck Log gathers itself. `drLearn` adds each account once, the first time its ships are fetched (player card or Match line-up), to `state.sample`, kept under `dr:sample`; `sampleExpected` turns that into `state.extra`. The weights are `DR_PARTS`.
 - Match Contribution on the Stats page (`mcView`, the MC columns) is not from the API: `mcBattles` in `app.js` takes the `mc` kept with each battle-list entry (`libExtra`) for the Random battles the open player recorded, and `mcMean` in calc.js averages them by mode and ship.
 - `DECKLOG_TEST_API` points the page at a mock API and is also added to the CSP `connect-src`.
+
+### The desktop frame (being built)
+
+The page is moving from one scrolling column to a desktop layout: a tab strip (Home, Battles and Match pinned, then one tab per open player or battle), up to three panes inside each tab, a status bar. Three pieces exist; nothing in the page uses the first two yet.
+
+- **Tab strip logic** is in calc.js (`tabsNew`, `tabOpen`, `tabShow`, `tabClose`, `tabMove`, `tabSet`, `tabStep`, `tabAt`, `tabsGone`, `tabsSave`, `tabsLoad`): a strip is plain data `{ list, on, n }` and every function returns a new one. The coming `frame.js` only draws what they return. `tabsLoad` must keep turning any damaged stored value into an empty strip; bump `TAB_V` when the stored shape changes.
+- **Frame styles** are the `.fr-*` rules at the end of app.css (the older `.tabs`/`.tab` are the player card's view tabs, a different thing). Pane widths come from `--fr-left` and `--fr-side` on `.fr-panes`. Width rules are container queries on `.fr-body`, not media queries, so half a window lays out like a small window; write new width rules the same way.
+- **`tools/ui/shots.js`** takes a picture of every screen at 1320x900 and 1000x640, dark and light, and exits with 1 on a console error, a failed request, a page that scrolls sideways, a tab strip on two lines or a pane with content wider than itself. It serves the page through `assetPath` and `contentPolicy` from files.js, so a blocked inline script or style shows up as an error, and stands in for the bridge and for a machine with no game install (so no islands, range circles or armour model in its pictures). A new screen needs a step in `FLOWS`; a new bridge method needs adding to `bridge()` there. `tools/ui/sample.js` is a still page wearing the frame styles, and `test/ui.test.js` keeps it and the `.fr-*` rules using the same class names; delete the sample once the app draws the frame itself. Playwright is not a dependency of the app: `npm install --no-save playwright && npx playwright install chromium`.
 
 ## Packaging
 

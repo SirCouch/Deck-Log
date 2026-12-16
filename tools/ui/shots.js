@@ -1,0 +1,215 @@
+#!/usr/bin/env node
+// Pictures of every screen, for checking layout work by eye, and a few checks a person can miss.
+//
+//   node tools/ui/shots.js                      every screen at 1320x900 and 1000x640, dark and light
+//   node tools/ui/shots.js --only battle        the screens with "battle" in their name
+//   node tools/ui/shots.js --size 1000x640 --theme dark --scale 2 --out some/folder
+//   node tools/ui/shots.js --list               the screen names
+//
+// The page is served from a local address the way the app serves it (the same routes, the same content
+// policy, no World of Warships install), the bridge to the main process is replaced by a stand-in, and
+// the page is driven with its own sample player and sample battle. The clock is held still, so two runs
+// of the same page give the same pictures. Images go to tools/ui/out/<size>-<theme>/<screen>.png.
+//
+// Needs Playwright and its Chromium, which the app itself does not depend on:
+//   npm install --no-save playwright && npx playwright install chromium
+//
+// Exits with 1 when a screen logs an error, fails a request, scrolls sideways, has a tab strip on more
+// than one line, or has a pane whose content is wider than the pane.
+'use strict';
+
+const http = require('http');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { assetPath, TYPES, contentPolicy } = require('../../src/main/files');
+const { framePage } = require('./sample');
+
+const ROOT = path.join(__dirname, '..', '..');
+const VERSION = require(path.join(ROOT, 'package.json')).version;
+const SIZES = ['1320x900', '1000x640'];            // the window as it first opens, and the smallest it goes (main.js)
+const THEMES = ['dark', 'light'];
+const NOW = '2026-06-06T20:00:00';                 // the page's clock, in the page's time zone
+const FOLDER = 'C:\\Games\\World_of_Warships\\replays';
+
+/* ---------- the screens ---------- */
+// Each flow starts from a freshly opened page with nothing stored; its steps run in order and each one
+// ends in a picture. A step is what a person would do to get there.
+const act = (name, v) => `[data-act="${name}"]${v == null ? '' : `[data-v="${v}"]`}`;
+const on = (page, sel) => page.locator(sel).first();
+const click = sel => page => on(page, sel).click();
+const sample = async page => { await on(page, act('demo')).click(); await on(page, act('tab', 'ships')).waitFor(); };
+// The sample battle goes in through "Add replay files", as a summary file, so that it is kept in the list
+// the way an analysed replay is; "Open the sample battle" shows it without keeping it.
+const battle = async page => {
+  await page.setInputFiles('#rp-file', path.join(ROOT, 'replay', 'sample.json'));
+  await on(page, act('rp-btab', 'score')).click();          // one file added: the app opens that battle
+};
+const FLOWS = [
+  { at: '/', shots: [
+    ['start', page => on(page, act('demo')).waitFor()],
+    ['settings', async page => { await on(page, act('settings')).click(); await on(page, 'dialog#settings[open]').waitFor(); }],
+  ] },
+  { at: '/', shots: [
+    ['player-overview', async page => { await sample(page); await on(page, act('tab', 'overview')).click(); }],
+    ['player-ships', async page => { await on(page, act('tab', 'ships')).click(); await on(page, act('ship')).waitFor(); }],
+    ['player-ship-open', click(act('ship'))],
+    ['player-trends', click(act('tab', 'recent'))],
+    ['player-session', click(act('tab', 'session'))],
+  ] },
+  { at: '/', shots: [
+    ['battles-empty', click(act('view', 'replays'))],
+    ['battle-scoreboard', battle],
+    ['battle-replay', async page => {
+      await on(page, act('rp-btab', 'replay')).click();
+      await on(page, '#rp-scrub').evaluate(el => { el.value = String(Math.round(+el.min + (+el.max - +el.min) * 0.42)); el.dispatchEvent(new Event('input', { bubbles: true })); });
+    }],
+    ['battle-builds', click(act('rp-btab', 'builds'))],
+    ['battle-armour', click(act('rp-btab', 'armor'))],
+    ['battle-compare', click(act('rp-btab', 'compare'))],
+    ['battles-list', async page => { await on(page, act('rp-back')).click(); await on(page, act('rp-tab', 'list')).click(); }],
+    ['battles-ships', click(act('rp-tab', 'ships'))],
+    ['battles-maps', click(act('rp-tab', 'maps'))],
+    ['battles-trends', click(act('rp-tab', 'trends'))],
+    ['battles-session', click(act('rp-tab', 'session'))],
+  ] },
+  { at: '/', shots: [['match', click(act('view', 'match'))]] },
+  // the frame's styles on a still page (tools/ui/sample.js), until the app draws the frame itself
+  { at: '/__ui/frame.html', shots: [['frame-three-panes', null]] },
+  { at: '/__ui/frame.html?tabs=12&on=2', shots: [['frame-twelve-tabs', null]] },
+  { at: '/__ui/frame.html?tabs=1&on=battles&left=0', shots: [['frame-no-left-pane', null]] },
+  { at: '/__ui/frame.html?tabs=0&on=home&left=0&side=0', shots: [['frame-one-pane', null]] },
+];
+const NAMES = FLOWS.flatMap(f => f.shots.map(s => s[0]));
+
+/* ---------- the stand-in for decklog://app ---------- */
+function serve(userData) {
+  const dirs = { page: path.join(ROOT, 'src', 'renderer'), replay: path.join(ROOT, 'replay'), userData }, policy = contentPolicy('');
+  const server = http.createServer((req, res) => {
+    const send = (status, type, body, more) => { res.writeHead(status, Object.assign({ 'content-type': type, 'cache-control': 'no-cache' }, more)); res.end(body); };
+    const json = v => send(200, TYPES['.json'], JSON.stringify(v));
+    try {
+      const url = new URL(req.url, 'http://local'), p = url.pathname;
+      if (p === '/__ui/frame.html') return send(200, TYPES['.html'], framePage(url.searchParams), { 'content-security-policy': policy });
+      // what main.js answers when there is no World of Warships install
+      if (p === '/game/names.json') return json({ found: false, names: {} });
+      if (p === '/game/params.json' || /^\/game\/armor\/\d+\.json$/.test(p)) return json({ found: false });
+      if (/^\/maps\/[\w-]+\.json$/.test(p)) return json({ found: false, size: null });
+      const file = assetPath(p, dirs);
+      if (!file || !fs.statSync(file).isFile()) throw new Error('missing');
+      const ext = path.extname(file).toLowerCase();
+      send(200, TYPES[ext] || 'application/octet-stream', fs.readFileSync(file), ext === '.html' ? { 'content-security-policy': policy } : {});
+    } catch (e) { send(404, 'text/plain', 'Not found'); }
+  });
+  return new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve(server)));
+}
+
+// window.decklogDesktop as preload.js gives it: a replay folder that is set and empty, no battle in progress.
+function bridge(info) {
+  window.decklogDesktop = {
+    state: async () => ({ folder: info.folder, auto: true, version: info.version, platform: 'win32', apiBase: '' }),
+    chooseFolder: async () => ({ folder: info.folder, changed: false }),
+    setAuto: async on => !!on,
+    listReplays: async () => [],
+    readReplay: async () => { throw new Error('That file is not in the replay folder.'); },
+    refreshExpected: async () => ({ updated: false }),
+    onNewReplay: () => {},
+    arena: async () => null,
+    onArena: () => {},
+  };
+}
+
+/* ---------- what a person can miss ---------- */
+function measure() {
+  const found = [], doc = document.documentElement;
+  const over = (el, what) => { if (el.scrollWidth > el.clientWidth + 1) found.push(`${what} is ${el.scrollWidth - el.clientWidth}px wider than its room`); };
+  if (doc.scrollWidth > window.innerWidth + 1) found.push(`the page scrolls sideways by ${doc.scrollWidth - window.innerWidth}px`);
+  for (const strip of document.querySelectorAll('.fr-strip')) {
+    const tops = new Set([...strip.querySelectorAll('.fr-tab')].map(t => Math.round(t.getBoundingClientRect().top)));
+    if (tops.size > 1 || strip.scrollHeight > strip.clientHeight + 1) found.push('the tab strip is on more than one line');
+    over(strip, 'the tab strip');
+  }
+  for (const [sel, what] of [['.fr-left', 'the left pane'], ['.fr-main', 'the middle pane'], ['.fr-side', 'the inspector'], ['.fr-status', 'the status bar']])
+    for (const el of document.querySelectorAll(sel)) over(el, what);
+  return found;
+}
+
+/* ---------- the run ---------- */
+function options(argv) {
+  const o = { only: '', sizes: [], themes: [], scale: 1, out: path.join(__dirname, 'out'), list: false };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i], next = () => { if (i + 1 >= argv.length) throw new Error(`${a} needs a value`); return argv[++i]; };
+    if (a === '--list') o.list = true;
+    else if (a === '--only') o.only = next();
+    else if (a === '--size') { const v = next(); if (!/^\d{3,4}x\d{3,4}$/.test(v)) throw new Error(`--size wants a width and a height, like ${SIZES[0]}`); o.sizes.push(v); }
+    else if (a === '--theme') { const v = next(); if (!THEMES.includes(v)) throw new Error('--theme is dark or light'); o.themes.push(v); }
+    else if (a === '--scale') { o.scale = +next(); if (!(o.scale >= 1 && o.scale <= 3)) throw new Error('--scale is 1, 2 or 3'); }
+    else if (a === '--out') o.out = path.resolve(next());
+    else throw new Error(`unknown option ${a}`);
+  }
+  if (!o.sizes.length) o.sizes = SIZES;
+  if (!o.themes.length) o.themes = THEMES;
+  return o;
+}
+
+async function main() {
+  const o = options(process.argv.slice(2));
+  if (o.list) { console.log(NAMES.join('\n')); return 0; }
+  const flows = FLOWS.filter(f => f.shots.some(s => s[0].includes(o.only)));
+  if (!flows.length) throw new Error(`no screen has "${o.only}" in its name; --list shows them`);
+  let chromium;
+  try { ({ chromium } = require('playwright')); }
+  catch (e) { throw new Error('Playwright is not installed. Run: npm install --no-save playwright && npx playwright install chromium'); }
+
+  const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'decklog-shots-'));
+  fs.writeFileSync(path.join(userData, 'expected.json'), JSON.stringify({ time: Math.round(Date.parse(NOW) / 1000), data: {} }));     // an install that has fetched its averages
+  const server = await serve(userData), base = `http://127.0.0.1:${server.address().port}`;
+  const browser = await chromium.launch();
+  const problems = [];
+  let taken = 0;
+  try {
+    for (const size of o.sizes) for (const theme of o.themes) {
+      const [width, height] = size.split('x').map(Number), dir = path.join(o.out, `${size}-${theme}`);
+      fs.mkdirSync(dir, { recursive: true });
+      for (const flow of flows) {
+        const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: o.scale, colorScheme: theme, locale: 'en-US', timezoneId: 'America/New_York' });
+        const page = await context.newPage();
+        let heard = [];
+        page.on('console', m => { if (m.type() === 'error') heard.push('console: ' + m.text()); });
+        page.on('pageerror', e => heard.push('error: ' + e.message));
+        page.on('requestfailed', r => heard.push(`request failed: ${r.url().replace(base, '')}`));
+        page.on('response', r => { if (r.status() >= 400) heard.push(`${r.status()}: ${r.url().replace(base, '')}`); });
+        page.setDefaultTimeout(15000);
+        await page.clock.setFixedTime(new Date(NOW));
+        await page.addInitScript(bridge, { folder: FOLDER, version: VERSION });
+        await page.goto(base + flow.at);
+        for (const [name, step] of flow.shots) {
+          const where = `${size} ${theme} ${name}`;
+          try {
+            if (step) await step(page);
+            await page.evaluate(() => document.fonts.ready.then(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))));
+            await page.waitForLoadState('networkidle');
+            await page.waitForTimeout(250);
+          } catch (e) { problems.push(`${where}: could not get there (${String(e.message).split('\n')[0]})`); break; }
+          const lines = [...new Set(heard)].concat(await page.evaluate(measure));
+          heard = [];
+          if (!name.includes(o.only)) continue;          // a step on the way to a screen that was asked for
+          for (const line of lines) problems.push(`${where}: ${line}`);
+          await page.screenshot({ path: path.join(dir, name + '.png') });
+          taken++;
+        }
+        await context.close();
+      }
+    }
+  } finally {
+    await browser.close();
+    server.close();
+    fs.rmSync(userData, { recursive: true, force: true });
+  }
+  console.log(`${taken} pictures in ${path.relative(process.cwd(), o.out) || '.'}`);
+  if (problems.length) console.log(`\n${problems.length} to look at:\n` + problems.map(p => '  ' + p).join('\n'));
+  return problems.length ? 1 : 0;
+}
+
+if (require.main === module) main().then(code => { process.exitCode = code; }, e => { console.error(e.message); process.exitCode = 2; });
+module.exports = { SIZES, THEMES, NAMES, serve, bridge, measure, options };
