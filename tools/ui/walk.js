@@ -194,6 +194,28 @@ const STEPS = [
     await player(page, 'Alpha');
     same([await tabs(page), await page.locator('#fr-status', { hasText: 'Sample data' }).count()], [['Two Brothers', '*Alpha'], 0], 'a real player closes the sample');
     same(await page.$eval(tabOf('p:na:1001') + ' .fr-sq', e => !!e.getAttribute('style')), true, 'the real averages are back: the tab has its rating colour');
+    await page.evaluate(() => window.loadDemo());
+    await page.locator(tabOf('p:na:1001')).click();                 // going to a real player's tab ends it too
+    await loaded(page, 'Alpha');
+    same([await tabs(page), await page.locator('#fr-status', { hasText: 'Sample data' }).count(), await page.locator('.chip:not(.none)').count() > 0], [['Two Brothers', '*Alpha'], 0, true], 'back on the real player, rated against the real averages');
+  }],
+  ['the first start with tabs, and a start without an application ID', async page => {
+    await player(page, 'Alpha');
+    await page.keyboard.press('Control+w');
+    await page.evaluate(() => localStorage.removeItem('decklog:tabs'));       // as an install from before the tabs: a last player, no stored strip
+    await page.reload();
+    await loaded(page, 'Alpha');
+    same(await tabs(page), ['*Alpha'], 'the player that used to load by itself has a tab');
+    await page.evaluate(() => { sessionStorage.setItem('walkNoId', '1'); localStorage.removeItem('decklog:appId'); });
+    await page.reload();
+    await page.locator('.banner.err', { hasText: 'application ID' }).waitFor();
+    same([await tabs(page), await title(page), await page.locator('[data-act="tab"]').count() > 0], [['*Alpha'], '[WALK]Alpha', true], 'the saved stats show under the reason');
+    await page.keyboard.press('Control+,');
+    await page.locator('#s-app').fill('1'.repeat(32));
+    await page.keyboard.press('Enter');                             // Enter in the field saves
+    await page.locator('.banner.err').waitFor({ state: 'detached' });
+    await page.locator('#status', { hasText: 'Updated just now' }).waitFor();
+    same(await tabs(page), ['*Alpha'], 'the same tab, loaded with the new ID');
   }],
   ['the find box', async (page, world) => {
     await battle(page);
@@ -272,7 +294,7 @@ async function main() {
         const desk = window.decklogDesktop;
         desk.onNewReplay = fn => { window.walkNew = fn; };
         desk.readReplay = async () => new Uint8Array(2048);
-        if (!localStorage.getItem('decklog:appId')) localStorage.setItem('decklog:appId', JSON.stringify('0'.repeat(32)));
+        if (!sessionStorage.getItem('walkNoId') && !localStorage.getItem('decklog:appId')) localStorage.setItem('decklog:appId', JSON.stringify('0'.repeat(32)));
       });
       let why = '';
       try {
