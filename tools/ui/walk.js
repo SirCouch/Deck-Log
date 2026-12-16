@@ -220,6 +220,8 @@ const STEPS = [
     await page.evaluate(() => window.loadDemo());
     await page.locator(tabOf('p:na:1001')).click();                 // going to a real player's tab ends it too
     await loaded(page, 'Alpha');
+    // The tab is drawn at once and the sample ends after it (demoEnd reads the real averages back), so the ratings come a moment later.
+    await page.waitForFunction(() => document.querySelector('.chip:not(.none)'), null, { timeout: 5000 }).catch(() => {});
     same([await tabs(page), await page.locator('#fr-status', { hasText: 'Sample data' }).count(), await page.locator('.chip:not(.none)').count() > 0], [['Two Brothers', '*Alpha'], 0, true], 'back on the real player, rated against the real averages');
   }],
   ['the inspector follows the pick', async page => {
