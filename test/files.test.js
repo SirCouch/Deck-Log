@@ -115,3 +115,18 @@ test('readArena reads tempArenaInfo.json from the replay folder, null when no ba
   assert.deepEqual(a.players, [{ name: 'A', ship: 7, rel: 1 }]);
   assert.ok(a.at > 0);
 });
+
+test('contentPolicy lets the page load its own files and reach Wargaming, and nothing else', () => {
+  const policy = F.contentPolicy(''), part = name => policy.split('; ').find(p => p.startsWith(name + ' '));
+  assert.equal(part('default-src'), "default-src 'self'");
+  assert.equal(part('script-src'), "script-src 'self' 'wasm-unsafe-eval'", 'no inline script, no eval beyond WebAssembly for Pyodide');
+  assert.equal(part('style-src'), "style-src 'self'", 'no <style> blocks');
+  assert.equal(part('style-src-attr'), "style-src-attr 'unsafe-inline'", 'style attributes colour the rating chips and bars');
+  assert.equal(part('connect-src'), "connect-src 'self' https://api.worldofwarships.com https://api.worldofwarships.eu https://api.worldofwarships.asia");
+  assert.doesNotMatch(policy, /\*|data:|blob:|http:/);
+  // the tests' mock API is added to what the page may reach, and to nothing else
+  const mock = F.contentPolicy('http://127.0.0.1:4321');
+  assert.equal(mock.replace(' http://127.0.0.1:4321', ''), policy);
+  assert.ok(mock.endsWith('https://api.worldofwarships.asia http://127.0.0.1:4321'));
+  assert.equal(F.TYPES['.html'], 'text/html; charset=utf-8');
+});

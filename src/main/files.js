@@ -5,6 +5,19 @@ const fsp = fs.promises;
 
 const VERSION_ZIP = /^\d+(_\d+)+\.zip$/;
 
+// The page may load only its own files and talk only to Wargaming's API. Style attributes are
+// allowed (rating chips and bars are coloured with them); inline scripts and <style> blocks are not.
+// testApi is the mock Wargaming API the tests point the page at, or ''.
+const contentPolicy = testApi => [
+  "default-src 'self'", "script-src 'self' 'wasm-unsafe-eval'", "style-src 'self'", "style-src-attr 'unsafe-inline'",
+  "img-src 'self'", "font-src 'self'", "worker-src 'self'", "object-src 'none'", "base-uri 'none'", "form-action 'none'",
+  "connect-src 'self' https://api.worldofwarships.com https://api.worldofwarships.eu https://api.worldofwarships.asia" + (testApi ? ' ' + testApi : ''),
+].join('; ');
+const TYPES = {
+  '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript',
+  '.wasm': 'application/wasm', '.json': 'application/json', '.zip': 'application/zip', '.png': 'image/png', '.woff2': 'font/woff2',
+};
+
 // `rel` resolved inside `root`, or null when it would land on or outside the root.
 // Uses path.relative rather than a prefix check so a drive root such as D:\ works.
 function within(root, rel) {
@@ -108,4 +121,4 @@ function guessReplayFolder(env = process.env, platform = process.platform) {
   return '';
 }
 
-module.exports = { within, replayPath, assetPath, readJson, writeAtomic, versionsIn, listReplays, guessReplayFolder, ARENA_FILE, arenaFrom, readArena };
+module.exports = { within, replayPath, assetPath, readJson, writeAtomic, versionsIn, listReplays, guessReplayFolder, ARENA_FILE, arenaFrom, readArena, TYPES, contentPolicy };
