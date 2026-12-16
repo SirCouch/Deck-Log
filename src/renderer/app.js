@@ -720,7 +720,7 @@ function overviewView(p) {
   const items = modeShips(p), note = p.replay ? replayNote(p) : '';
   if (!items.length) return note + `<div class="empty"><p>No ${state.mode === 'all' ? '' : MODES[state.mode].toLowerCase() + ' '}Random battles on record.</p></div>`;
   const O = ovGroups(p), B = mcBattles(p);
-  let h = note + ovTable('By ship class', `Random battles, ${int(O.total)} in all · ↑ ↓ to move`, O.typeRows, O, B) + ovTable('By tier', '', O.tierRows, O, B);
+  let h = note + `<div class="wd-pair">${ovTable('By ship class', `Random battles, ${int(O.total)} in all · ↑ ↓ to move`, O.typeRows, O, B) + ovTable('By tier', '', O.tierRows, O, B)}</div>`;
   const records = p.records.length || p.created ? `<section class="pl-box"><h3>Records</h3><dl class="records">${p.records.map(r => `<div><dt>${r[0]}</dt><dd>${int(r[1])}${r[2] ? ` <small>in ${esc(shipInfo(r[2]).n)}</small>` : ''}</dd></div>`).join('')}
       ${p.created ? `<div><dt>Account created</dt><dd>${new Date(p.created * 1000).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })}</dd></div>` : ''}</dl></section>` : '';
   const week = weekBlock(p);
@@ -832,10 +832,10 @@ const metricSpan = (m, ref) => typeof m.span === 'function' ? m.span(ref || 0) :
 // o: pts (trendSeries), dom (trendDomain), label, fmt (value -> text), short (for the line's end, defaults to fmt),
 //    unit (after axis numbers), signs ([above, below] zero, or none), span (days in the line), ref ({ v, name } or none),
 //    when ((key, long) -> date text), today (today's key)
-function trendChart(id, o) {
-  id += spTag();                                   // side by side: the right side's chart has ids of its own
+function trendChart(id, o) { return trendDraw(id + spTag(), o); }      // side by side: the right side's chart has ids of its own
+function trendDraw(id, o) {
   const { pts, dom } = o, N = pts.length, H = 240, L = 52, R = 58, T = 12, B = 26;
-  const W = Math.round(o.width || Math.max(480, Math.min(1000, app.clientWidth || 640)));      // drawn at the width it shows at, so the text is its real size
+  const W = Math.round(o.width || Math.max(480, Math.min(1300, app.clientWidth || 640)));      // a first guess at the width it shows at; trendFit draws it again at the real one
   const X = i => N > 1 ? L + i / (N - 1) * (W - L - R) : (L + W - R) / 2;
   const Y = v => T + (1 - (v - dom.lo) / (dom.hi - dom.lo)) * (H - T - B);
   const f1 = n => n.toFixed(1), short = o.short || o.fmt;
@@ -907,6 +907,26 @@ function trendPointer(e) {
 }
 document.addEventListener('pointermove', trendPointer);
 document.addEventListener('pointerdown', trendPointer);
+// A chart is drawn at the width it shows at, so its text keeps its size (svg.tc stops at 1300 px). The view
+// is drawn before its inspector opens beside it, a split shares the page, and a window or a pane changes
+// width, so each chart is watched and drawn again, from what TRENDS kept, once its width is not its own.
+const trendSize = new ResizeObserver(es => requestAnimationFrame(() => es.forEach(e => trendFit(e.target))));
+function trendFit(svg) {
+  const id = svg.dataset.trend, c = TRENDS[id], w = Math.round(svg.getBoundingClientRect().width);
+  if (!svg.isConnected) { trendSize.unobserve(svg); return; }
+  if (!c || !w || Math.abs(Math.max(360, w) - c.W) <= 2) return;     // a chart narrower than 360 px is drawn at 360 and scaled, once
+  const t = document.createElement('template'), had = document.activeElement === svg, i = c.i;
+  const shown = svg.querySelector('.cross') && svg.querySelector('.cross').getAttribute('x1') !== '-10';
+  t.innerHTML = trendDraw(id, Object.assign({}, c, { width: Math.max(360, w) }));   // svg.tc stops at 1300 px, so w does too
+  const next = t.content.querySelector('svg.tc');
+  trendSize.unobserve(svg);
+  svg.replaceWith(next);                           // the readout and the legend stay; a mark showing goes back on the day picked
+  if (shown) trendPoint(next, i); else TRENDS[id].i = i;
+  if (had) next.focus({ preventScroll: true });
+}
+new MutationObserver(ms => {
+  for (const m of ms) for (const n of m.addedNodes) if (n.nodeType === 1) (n.matches('svg.tc') ? [n] : n.querySelectorAll('svg.tc')).forEach(s => trendSize.observe(s));
+}).observe(document.documentElement, { childList: true, subtree: true });
 
 /* ----- recent days (Wargaming keeps daily account totals for about four weeks) ----- */
 const PT_METRICS = {      // key in derive(): label, value text, line-end text, axis unit, smallest range shown, limits

@@ -12,7 +12,7 @@ const css = fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer', 'app.c
 
 test('options reads the command line and turns down what it does not know', () => {
   const all = S.options([]);
-  assert.deepEqual([all.sizes, all.themes, all.scale, all.only, all.list], [['1320x900', '1000x640'], ['dark', 'light'], 1, '', false]);
+  assert.deepEqual([all.sizes, all.themes, all.scale, all.only, all.list], [['1320x900', '1000x640', '2560x1440'], ['dark', 'light'], 1, '', false]);
   const one = S.options(['--only', 'battle', '--size', '1000x640', '--theme', 'light', '--scale', '2', '--out', 'x']);
   assert.deepEqual([one.sizes, one.themes, one.scale, one.only, one.out], [['1000x640'], ['light'], 2, 'battle', path.resolve('x')]);
   assert.equal(S.options(['--list']).list, true);

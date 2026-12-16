@@ -27,7 +27,7 @@ const { SHIPS, WG_HOST, world, api } = require('./wg');
 
 const ROOT = path.join(__dirname, '..', '..');
 const VERSION = require(path.join(ROOT, 'package.json')).version;
-const SIZES = ['1320x900', '1000x640'];            // the window as it first opens, and the smallest it goes (main.js)
+const SIZES = ['1320x900', '1000x640', '2560x1440'];   // the window as it first opens, the smallest it goes (main.js), and a large screen
 const THEMES = ['dark', 'light'];
 const NOW = '2026-06-06T20:00:00';                 // the page's clock, in the page's time zone
 const FOLDER = 'C:\\Games\\World_of_Warships\\replays';
