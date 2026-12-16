@@ -525,12 +525,13 @@ function renderView() {
     return;
   }
   if (state.view === 'replays') {
-    frPanes();
     $('#banner').innerHTML = ''; renderFoot();
-    const wait = RP.cur ? '' : frWaiting();          // a battle tab whose battle is still being read
-    document.title = RP.cur ? `${RP.cur.raw.meta.mapName} replay - Deck Log` : wait ? `${wait} - Deck Log` : 'Battles - Deck Log';
     RP.charts = {};
-    app.innerHTML = wait ? `<div class="who"><div><h1>${esc(wait)}</h1><p class="who-meta"><span><i class="spin"></i>Opening the battle</span></p></div></div>` : rpView();
+    if (rpHost()) { libDraw(); rpStatus(); return; }     // the Battles tab: its list, its views and the battle picked (library.js)
+    frPanes();
+    const wait = RP.cur ? '' : frWaiting();          // a battle tab whose battle is still being read
+    document.title = RP.cur ? `${RP.cur.raw.meta.mapName} replay - Deck Log` : `${wait} - Deck Log`;
+    app.innerHTML = wait ? rpOpening(wait) : rpView();
     rpStatus();
     return;
   }
@@ -648,7 +649,7 @@ function plSideDraw() {
 function plMark(act, v) {
   document.querySelectorAll(`#app [data-act="${act}"]`).forEach(el => el.setAttribute(el.tagName === 'TR' ? 'aria-current' : 'aria-pressed', String(el.dataset.v === v)));
 }
-const sdHead = (title, sub, extra) => `<div class="sd-head"><div class="sd-title"><h2>${title}</h2>${sub ? `<p>${sub}</p>` : ''}</div>${extra || ''}<button class="sd-x" data-act="sd-x" aria-label="Close the inspector" title="Close">✕</button></div>`;
+const sdHead = (title, sub, extra, x = 'sd-x') => `<div class="sd-head"><div class="sd-title"><h2>${title}</h2>${sub ? `<p>${sub}</p>` : ''}</div>${extra || ''}<button class="sd-x" data-act="${x}" aria-label="Close the inspector" title="Close">✕</button></div>`;
 const sdSec = (title, body) => body ? `<section class="sd-sec"><h3>${title}</h3>${body}</section>` : '';
 const sdKv = rows => { rows = rows.filter(Boolean); return rows.length ? `<dl class="sd-kv">${rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl>` : ''; };
 const sdChip = (label, v, chip) => { const b = v != null ? PR_BANDS[bandOf(Math.max(0, v))] : null; return `<div class="sd-chip"><span class="sd-lbl">${label}</span>${(chip || prChip)(v)}${b ? `<small>${b.name}</small>` : ''}</div>`; };
@@ -1214,7 +1215,7 @@ document.addEventListener('click', e => {
   else if (act === 'sess-auto') { state.sess = null; state.baseT = null; if (p && !state.demo) LS.set(`sess:${p.region}:${p.id}`, null); render(); }
 });
 // ↑ and ↓ move the pick along the rows of a view or of the inspector, across the tables of one view.
-const PICKS = ['ship', 'ov-pick', 'sess-pick', 'day'];
+const PICKS = ['ship', 'ov-pick', 'sess-pick', 'day', 'sh-pick'];
 document.addEventListener('keydown', e => {
   const el = e.target;
   if ((e.key === 'Enter' || e.key === ' ') && el.matches && el.matches('tr.row')) { e.preventDefault(); el.click(); }

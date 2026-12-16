@@ -73,10 +73,18 @@ const FLOWS = [
     ['battle-armour', click(act('rp-btab', 'armor'))],
     ['battle-compare', click(act('rp-btab', 'compare'))],
     ['battles-list', async page => { await on(page, tab('battles')).click(); await on(page, act('rp-tab', 'list')).click(); }],
-    ['battles-ships', click(act('rp-tab', 'ships'))],
-    ['battles-maps', click(act('rp-tab', 'maps'))],
+    ['battles-picked', async page => { await on(page, '#fr-left .bl-row').click(); await on(page, act('rp-tabopen')).waitFor(); }],
+    ['battles-ships', async page => { await on(page, act('rp-tab', 'ships')).click(); await on(page, act('sh-pick')).waitFor(); }],
+    ['battles-ships-matrix', async page => { await on(page, act('sh-view', 'matrix')).click(); await on(page, act('sh-cls', 'DD')).click(); }],
+    ['battles-maps', async page => { await on(page, act('rp-tab', 'maps')).click(); await on(page, '#hm-stage').waitFor(); }],
     ['battles-trends', click(act('rp-tab', 'trends'))],
-    ['battles-session', click(act('rp-tab', 'session'))],
+    // the battle put in the session from its menu in the list
+    ['battles-session', async page => {
+      await on(page, act('rp-tab', 'list')).click();
+      await on(page, '#fr-left .bl-row').click({ button: 'right' });
+      await on(page, act('lib-sadd')).click();
+      await on(page, act('rp-tab', 'session')).click();
+    }],
     // a second tab beside the battle's: the player who recorded it, counted from the replay alone
     ['tabs-replay-player', async page => { await on(page, tab('home')).click(); await on(page, act('open-rp')).click(); await on(page, act('tab', 'ships')).click(); await on(page, act('ship')).waitFor(); }],
     ['find-box', async page => { await page.keyboard.press('Control+k'); await page.keyboard.type('e'); await on(page, '#suggest button').waitFor(); }],
@@ -130,7 +138,13 @@ function bridge(info) {
 /* ---------- what a person can miss ---------- */
 function measure() {
   const found = [], doc = document.documentElement;
-  const over = (el, what) => { if (el.scrollWidth > el.clientWidth + 1) found.push(`${what} is ${el.scrollWidth - el.clientWidth}px wider than its room`); };
+  const scrolls = (c, top) => { for (let a = c.parentElement; a && a !== top; a = a.parentElement) if (getComputedStyle(a).overflowX !== 'visible') return true; return false; };
+  const culprit = el => {       // the outermost element that sticks out past the right edge, outside any box that scrolls on its own
+    const edge = el.getBoundingClientRect().right + 1;
+    for (const c of el.querySelectorAll('*')) { const r = c.getBoundingClientRect(); if (r.width && r.right > edge && !scrolls(c, el)) return ` (${c.tagName.toLowerCase()}${c.id ? '#' + c.id : ''}${[...c.classList].map(k => '.' + k).join('')})`; }
+    return '';
+  };
+  const over = (el, what) => { if (el.scrollWidth > el.clientWidth + 1) found.push(`${what} is ${el.scrollWidth - el.clientWidth}px wider than its room${culprit(el)}`); };
   if (doc.scrollWidth > window.innerWidth + 1) found.push(`the page scrolls sideways by ${doc.scrollWidth - window.innerWidth}px`);
   for (const strip of document.querySelectorAll('.fr-strip')) {
     const tops = new Set([...strip.querySelectorAll('.fr-tab')].map(t => Math.round(t.getBoundingClientRect().top))), box = strip.getBoundingClientRect();

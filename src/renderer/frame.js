@@ -15,7 +15,7 @@ const FR = {
   ready: false,            // the stored strip has been read: until then nothing is written over it
   home: state.ctx,         // Home's context: the start screen, with no player in it
   ctx: new Map(),          // player tab id -> its context (ctxNew in app.js)
-  bt: new Map(),           // battle tab id -> what replays.js keeps for that battle while another tab shows
+  bt: new Map(),           // battle tab id, or 'battles' for the battle picked there -> what replays.js keeps for that battle while another tab shows
   scroll: new Map(),       // tab id -> how far down each of its panes was when it stopped showing (PANES order)
   goto: null,              // where the pane is put after the next draw
   kept: '',                // the strip as last stored
@@ -62,7 +62,7 @@ function frLeave() {
   const id = FR.strip.on, t = tabFind(FR.strip, id);
   FR.scroll.set(id, PANES.map(p => $('#' + p).scrollTop));
   frSync();
-  if (t && t.kind === 'battle') rpTabLeave(id);
+  if ((t && t.kind === 'battle') || id === 'battles') rpTabLeave(id);
   RP.playing = false;
 }
 // The strip says which tab shows: the page's state becomes that tab's. wake starts the load of a tab
@@ -75,6 +75,7 @@ function frEnter(wake) {
   if (t && t.kind === 'battle') { state.view = 'replays'; rpTabEnter(id, t, wake); return; }
   RP.cur = null;
   state.view = id === 'match' ? 'match' : id === 'battles' ? 'replays' : 'stats';
+  if (id === 'battles' && RP.tab === 'list') rpTabEnter(id);         // the battle picked in its list
   if (!t) return;
   let c = FR.ctx.get(id);
   const fresh = !c;
@@ -132,7 +133,7 @@ function frForget(ids) {
 }
 // Clear saved stats: every player and battle tab closes; Home, Battles and Match stay.
 function frReset() {
-  FR.strip = tabsNew(); FR.ctx.clear(); FR.bt.clear(); FR.scroll.clear(); FR.kept = '';
+  FR.strip = tabsNew(); FR.ctx.clear(); FR.bt.clear(); FR.scroll.clear(); FR.kept = ''; RP.pick = null;
   FR.home = ctxNew();
   frEnter(false);
 }

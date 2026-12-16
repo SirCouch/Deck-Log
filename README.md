@@ -17,6 +17,11 @@ analysed as soon as it ends.
   the views (Overview, Ships, Trends, Session); in the middle the view; on the right an inspector
   for whatever row or day is picked there. ↑ and ↓ move the pick, ✕ closes the inspector until the
   next pick. In a window under about 1180 pixels wide the left pane lies along the top instead.
+- The Battles tab in three panes as well: on the left its views (Battles, Ships, Maps, Trends,
+  Session) with that view's search, filters and list; in the middle the battle, ship table, map
+  or chart picked there; on the right an inspector where the view has one. A battle picked in the
+  list shows in the middle without a tab of its own; double-click it, or press **Open in a tab**,
+  to give it one.
 - Every ship: battles, win rate, damage, kills, PR and DR, filtered by name, class, tier and
   battles; its inspector sets win rate, damage and kills against the server average for that ship
   and lists the ship's records, and opens the analysed battles you had in it
@@ -240,11 +245,12 @@ position between position reports is estimated; the replay does not name the shi
 the target's roll and pitch are ignored; and a replay holds only what the recording player's
 client was sent. It needs the World of Warships install beside the replay folder.
 
-Under Replays, **Ships** adds every analysed battle up by ship, all players together or only
+In the Battles tab, **Ships** adds every analysed battle up by ship, all players together or only
 the recording player: battles, win rate, damage, kills, main-battery hit rate, lead and miss
-(from the salvos the recorder's client saw), and how often the ship was hit broadside. Click a
-ship for the share of its recorded builds carrying each upgrade per slot, each captain skill and
-each consumable. **Popularity matrix** puts the ships of one type against the skills or upgrades,
+(from the salvos the recorder's client saw), and how often the ship was hit broadside. The ship
+types are on the left; a ship picked shows in the inspector who sailed it in which battle (click
+one to see that battle), then the share of its recorded builds carrying each upgrade per slot,
+each captain skill and each consumable. **Popularity matrix** puts the ships of one type against the skills or upgrades,
 each cell the percentage of that ship's builds with it. Battles analysed before builds were read
 are analysed again by themselves when their replay file is still in the folder.
 
@@ -252,14 +258,16 @@ are analysed again by themselves when their replay file is still in the folder.
 Rating formula applied to the battle's damage, kills and result against the ship's server
 averages, with the recording player's result used for every player in the battle.
 
-**Battles** lists every analysed battle the way the toolkit's replay listing does: grouped by
-date or by ship (or not at all) under headings with the number of battles and the win-loss
-record, which counts Random and Ranked battles unless you choose all modes. A row shows the
-ship and map, result, PR, MC, damage, kills, the battle's length and whether the ship survived,
-and division mates; **Listing options** switches each of these on or off, along with Deck Log's
-own aim and angling columns. Right-click a battle (or use its ... button) to open it on a chosen
-tab, set or add it to the session, copy its name, or remove it; right-click a heading to put
-the whole group in the session.
+**Battles** lists every analysed battle in the left pane: grouped by date or by ship (or not at
+all) under headings with the number of battles and the win-loss record, which counts Random and
+Ranked battles unless you choose all modes from a heading's menu. A row shows the map, the
+damage, the ship, the time, the kills and a dot in the battle's PR colour, with a bar for the
+result; point at it for the mode, PR and MC, division mates, the battle's length and whether the
+ship survived. Click a battle to see it in the middle, or
+move along the list with ↑ and ↓; with none picked the middle has the replay folder, the totals
+and the search help. Right-click a battle to open it in a tab on a chosen view, set or add it to
+the session, copy its name, or remove it; right-click a heading to put the whole group in the
+session.
 
 **Session** adds a set of battles up: battles, wins and losses, average damage and frags, PR
 and MC, the best game by kills and by damage, free XP, credits earned and net credits, then a
@@ -305,19 +313,22 @@ client could see:
 - **Angling.** For each shell that struck a ship, the direction it came from
   relative to the bow, and for armour-piercing shells whether it penetrated,
   bounced or overpenned.
-- **Trends.** The Trends tab adds up the battles you recorded over the last 24
+- **Trends.** The Trends view adds up the battles you recorded over the last 24
   hours, 7, 14 and 30 days and all time, like the player card's Trends tab:
   results, aim (hit rate, lead, miss distance, hit rate by range), turning
   targets from the salvo review, angling and positioning. Filter by class or
-  ship, plot any measure over 30 days, 90 days or everything (each day, a line
+  ship, pick a measure in the left pane to plot it over 30 days, 90 days or everything (each day, a line
   over the 7, 14 or 30 days up to each day, and all analysed battles for
   comparison), and read a day-by-day table. Typical values are medians over
   every salvo in the period, not averages of battles.
-- **Maps.** The Maps tab adds up where ships spent their time on each map over
+- **Maps.** The Maps view adds up where ships spent their time on each map over
   every analysed battle, as a heatmap over the map with a layer for each ship
-  type: one colour per type, or the shown types together. Filter by everyone,
-  the recorder's team, the enemy team or the recorder alone, and by game mode;
-  point at a square for each type's share of time there. Enemy ships count
+  type: one colour per type, or the shown types together. The maps are listed
+  on the left, by name or most played; the inspector turns layers on and off and
+  gives each type's five busiest squares, which the map outlines. Filter by
+  everyone, the recorder's team, the enemy team or the recorder alone, and by
+  game mode; point at a square for each type's share of time there, and open
+  the battles played on the map from the inspector. Enemy ships count
   only while they were spotted, bots and the pre-battle countdown are left out.
   Use **Analyse all** in the replay folder bar to bring in your older replays.
 
@@ -392,8 +403,8 @@ src/main/       Electron main process: decklog:// file server, replay folder wat
 src/preload/    the nine-method bridge the page may call
 src/renderer/   the page: index.html, app.css, calc.js (pure maths), app.js (stats), frame.js (tab strip,
                 status bar, find box, Settings), replays.js, match.js,
-                inspect.js (the scoreboard), render.js (the Replay tab), library.js (battle list, session),
-                heatmap.js (the Maps tab),
+                inspect.js (the scoreboard), render.js (the Replay tab), library.js (the Battles tab:
+                battle list, session), heatmap.js (its Maps view),
                 skillgrid.js (captain skill costs)
 replay/         analysis worker, engine.zip, defs/ per game version, Pyodide runtime
 tools/replay/   engine source and the script that rebuilds replay/

@@ -179,9 +179,10 @@ const STEPS = [
     const picked = await page.$eval('#rp-b', el => { el.selectedIndex = (el.selectedIndex + 3) % el.options.length; el.dispatchEvent(new Event('change', { bubbles: true })); return el.value; });
     await page.$eval('#fr-main', el => { el.scrollTop = 400; });
     await page.locator(pin('battles')).click();
-    await page.locator('.lib-row').first().waitFor();
-    same(await page.$eval('#fr-main', el => el.scrollTop), 0, 'the list starts at its top');
-    await page.locator('.lib-row').first().click();
+    await page.locator('#fr-left .bl-row').first().waitFor();
+    same(await page.$eval('#fr-main', el => el.scrollTop), 0, 'the Battles tab starts at its top');
+    await page.locator('#fr-left .bl-row').first().dblclick();         // a double click opens the battle's own tab
+    await page.waitForFunction(() => document.querySelector('#fr-open .fr-tab[aria-selected="true"]'));
     await page.locator('#rp-b').waitFor();
     same([await page.$eval('#rp-b', el => el.value), await page.$eval('#fr-main', el => el.scrollTop)], [picked, 400], 'the player picked and the place in the pane');
     same(await tabs(page), ['*Two Brothers'], 'the battle has one tab however often it is opened');
@@ -235,8 +236,44 @@ const STEPS = [
     await page.locator('[data-act="open-rp"]').first().click();
     await page.locator('[data-act="tab"][data-v="ships"]').click();
     await page.locator('#fr-side [data-act="pl-battles"]').click();
-    await page.locator('.lib-row').first().waitFor();
-    same([await showing(page), await page.$eval('#rp-q', e => e.value), await page.locator('.lib-row').count()], ['battles', 'ship:hsiang ship:yang player:recorder', 1], 'the Battles list, searched for the ship and the player');
+    await page.locator('#fr-left .bl-row').first().waitFor();
+    same([await showing(page), await page.$eval('#rp-q', e => e.value), await page.locator('#fr-left .bl-row').count()], ['battles', 'ship:hsiang ship:yang player:recorder', 1], 'the Battles list, searched for the ship and the player');
+  }],
+  ['a battle picked in the list', async page => {
+    await battle(page);
+    await page.locator('#fr-open .fr-tab .fr-x').first().click();
+    await page.locator(pin('battles')).click();
+    const row = page.locator('#fr-left .bl-row').first(), opener = '#app [data-act="rp-tabopen"]';
+    const picked = async () => [await showing(page), await tabs(page), await row.getAttribute('aria-current'), await page.locator(opener).count()];
+    await row.waitFor();
+    same(await picked(), ['battles', [], 'false', 0], 'nothing picked: the overview in the middle');
+    await row.click();
+    await page.locator(opener).waitFor();
+    same([await picked(), (await title(page)).includes('Two Brothers')], [['battles', [], 'true', 1], true], 'picked: the battle in the middle, with no tab of its own');
+    await page.locator('[data-act="rp-tab"][data-v="ships"]').click();
+    await page.locator('#app [data-act="sh-pick"]').first().waitFor();
+    await page.locator('[data-act="rp-tab"][data-v="list"]').click();
+    await page.locator(opener).waitFor();
+    await page.locator(pin('home')).click();
+    await page.locator(pin('battles')).click();
+    await page.locator(opener).waitFor();
+    same(await picked(), ['battles', [], 'true', 1], 'still picked after Ships, and after Home');
+    await page.locator(opener).click();
+    await page.locator('#rp-b, #app [data-act="rp-btab"]').first().waitFor();
+    same([(await showing(page)) === 'battles', await tabs(page)], [false, ['*Two Brothers']], 'Open in a tab');
+    await page.locator(pin('battles')).click();
+    await page.locator(opener).waitFor();
+    await page.locator('#app [data-act="rp-unpick"]').click();
+    same(await picked(), ['battles', ['Two Brothers'], 'false', 0], '✕ goes back to the overview');
+    await page.locator('[data-act="rp-tab"][data-v="ships"]').click();
+    await page.locator('#app [data-act="sh-pick"]').first().click();
+    await page.locator('#fr-side [data-act="sh-battle"]').first().click();
+    await page.locator(opener).waitFor();
+    same([await picked(), await page.$eval('[data-act="rp-tab"][aria-current="page"]', e => e.dataset.v)], [['battles', ['Two Brothers'], 'true', 1], 'list'], 'a battle under Who sailed it picks it in the list');
+    await row.click({ button: 'right' });
+    await page.locator('[data-act="lib-del"]').click();
+    await page.waitForFunction(() => !document.querySelector('#fr-left .bl-row'));
+    same([await showing(page), await tabs(page), await page.locator(opener).count()], ['battles', [], 0], 'Remove from Library: no pick and no tab left');
   }],
   ['the first start with tabs, and a start without an application ID', async page => {
     await player(page, 'Alpha');

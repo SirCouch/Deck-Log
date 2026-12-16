@@ -205,8 +205,8 @@ p.set-help{margin-top:4px}
 .drop span{color:var(--muted);font-size:13px;flex:1 1 160px}
 #rp-status p{margin-top:10px}
 .rp-err{color:var(--danger)}
-.rp-lib td,.rp-sb td,.cmp td,.cmp th{white-space:normal}
-.rp-lib small,.rp-sb small,.cmp small{color:var(--muted);font-weight:400}
+.rp-sb td,.cmp td,.cmp th{white-space:normal}
+.rp-sb small,.cmp small{color:var(--muted);font-weight:400}
 .rp-sb small{display:block;margin-top:2px}
 .rp-sb tr.isa td:first-child{box-shadow:inset 3px 0 0 var(--sa);padding-left:8px}
 .rp-sb tr.isb td:first-child{box-shadow:inset 3px 0 0 var(--sb);padding-left:8px}
@@ -443,8 +443,8 @@ svg.lc{display:block;width:100%;height:auto;touch-action:pan-y}
 .records{grid-template-columns:1fr 1fr;column-gap:32px}
 th,td{padding:9px 10px}
 @media (prefers-reduced-motion:reduce){.spin{animation-duration:2s}}
-.rp-two{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:28px}
-.rp-two .rp-map{max-width:calc(100vh - 200px);min-width:420px}
+.rp-two .rp-map{max-width:calc(100vh - 200px)}
+@container main (min-width:900px){.rp-two{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:28px}.rp-two .rp-map{min-width:420px}}
 
 /* ---------- battle inspector scoreboard (inspect.js) ---------- */
 :root{--ally:#16703A;--enemy:#B42318;--mate:#775800;--warn:#8A4B00;--caution:#775800;--abuser:#A33270}
@@ -543,6 +543,11 @@ th,td{padding:9px 10px}
 
 /* ---------- the Replay tab: the battle on the map (render.js) ---------- */
 .rpl-grid.solo{grid-template-columns:minmax(0,calc(100vh - 250px));justify-content:center}
+/* a middle pane too narrow for the three columns (a battle picked in the Battles tab): the map first, the teams side by side under it */
+@container main (max-width:799px){
+  .rpl-grid:not(.solo){grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+  .rpl-grid:not(.solo) .rpl-mid{grid-column:1/-1;grid-row:1;justify-self:center;width:100%;max-width:calc(100vh - 150px);min-width:0}
+}
 .rv-stage{position:relative;overflow:hidden;border-radius:6px}
 .rv-stage.tool .rv-map{cursor:crosshair}
 .rv-map{touch-action:none;user-select:none}
@@ -619,19 +624,6 @@ th,td{padding:9px 10px}
 .lg.rvs{width:12px;height:12px;border-radius:50%;background:var(--muted);opacity:.4}
 
 /* ---------- the battle list and session stats (library.js) ---------- */
-.lib-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px}
-.lib-bar #rp-q{flex:1 1 320px}
-.lib-lab{font-size:13px;color:var(--muted)}
-.lib-opts{display:flex;flex-wrap:wrap;gap:6px 18px;align-items:center;margin:10px 0;padding:10px 12px;background:var(--surface);border:1px solid var(--line);border-radius:8px;font-size:13px}
-.rp-lib .lib-g th{text-align:left;padding:14px 6px 6px;font:600 15px var(--display);cursor:pointer;border-bottom:1px solid var(--line);white-space:nowrap}
-.rp-lib .lib-g .tw{display:inline-block;width:1em;color:var(--muted)}
-.lib-rec{margin-left:12px;font:600 13px var(--body)}
-.lib-rec.up{color:var(--ally)}.lib-rec.down{color:var(--enemy)}
-.lib-row.win>td:first-child{box-shadow:inset 3px 0 var(--ally)}.lib-row.loss>td:first-child{box-shadow:inset 3px 0 var(--enemy)}
-.lib-row>td:first-child{padding-left:10px}
-.lib-res{font-weight:600}.lib-res.win{color:var(--ally)}.lib-res.loss{color:var(--enemy)}.lib-res.none,.lib-res.draw{color:var(--muted)}
-.lib-div,.lib-ses{display:inline-block;padding:0 6px;border-radius:4px;font-size:11.5px;font-weight:700;border:1px solid currentColor}
-.lib-div{color:var(--mate)}.lib-ses{color:var(--accent)}
 .lib-facts{display:flex;flex-wrap:wrap;gap:6px 22px;margin:12px 0 0;font-size:13.5px}
 .lib-chart{display:grid;gap:6px;margin-top:12px}
 .lib-barrow{display:grid;grid-template-columns:minmax(120px,220px) 1fr 5.5em;gap:10px;align-items:center;font-size:13.5px}
@@ -931,3 +923,120 @@ th.pl-sh,td.pl-sh{width:26%;text-align:left}
 .sd-share{height:8px;background:var(--line-soft);border-radius:4px;overflow:hidden}
 .sd-share i{display:block;height:100%;background:var(--bar)}
 .sd-acts{display:flex;flex-wrap:wrap;gap:8px}
+
+/* ---------- the Battles tab: the views and their lists in the left pane (bl-), the inspector ----------
+   The left pane scrolls as a whole, so the frame keeps its place per tab; its top (the views, the
+   search and the grouping) stays put over the list. */
+.fr-panes:has(>.fr-left>.bl-pane){--fr-left:300px;--fr-side:320px}
+.fr-left:has(>.bl-pane){display:block;padding:0}
+.bl-pane{display:flex;flex-direction:column;min-height:100%}
+.bl-top{position:sticky;top:0;z-index:3;background:var(--bg);border-bottom:1px solid var(--line-soft)}
+.bl-nav{display:flex;gap:4px 14px;padding:0 12px;border-bottom:1px solid var(--line-soft);font-size:12.5px}
+.bl-nav button{flex:none;padding:9px 1px;background:none;border:0;color:var(--muted);white-space:nowrap}
+.bl-nav button:hover{color:var(--text)}
+.bl-nav button[aria-current="page"]{color:var(--text);font-weight:600;box-shadow:inset 0 -2px 0 var(--accent)}
+.bl-head{display:flex;flex-direction:column;gap:8px;padding:12px}
+.bl-head .ctl{width:100%;min-width:0}
+.bl-line{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.bl-count{min-width:0;color:var(--muted);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bl-wide{display:flex}.bl-wide button{flex:1}
+.bl-acts{display:flex;flex-wrap:wrap;gap:6px}
+.bl-desk{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;background:var(--surface);border:1px solid var(--line-soft);border-radius:6px;font-size:12px;color:var(--muted)}
+.bl-desk .btn{flex:none;height:24px;padding:0 8px;font-size:12px}
+#rp-status:empty{display:none}
+#rp-status{font-size:12px}
+#rp-status p+p{margin-top:4px}
+.bl-list{display:flex;flex-direction:column}
+.bl-none,.bl-foot{padding:12px 14px;color:var(--muted);font-size:12px}
+.bl-foot{margin-top:auto}
+/* a day or a ship: what it holds and its record */
+.bl-g{display:flex;align-items:baseline;justify-content:space-between;gap:8px;width:100%;padding:12px 12px 5px 14px;background:none;border:0;border-bottom:1px solid var(--line-soft);font-size:11px;text-align:left}
+.bl-gn{min-width:0;color:var(--muted);font-weight:700;letter-spacing:.06em;text-transform:uppercase;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bl-gn .tw{display:inline-block;width:1.1em;letter-spacing:0}
+.bl-gr{flex:none;color:var(--muted);font-size:12px}
+.bl-gr b{color:var(--muted)}.bl-gr b.up{color:var(--ally)}
+/* a battle: map and damage, then ship and when, kills and the PR dot; the bar on the left is the result */
+.bl-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:1px 10px;align-items:baseline;width:100%;padding:7px 12px 7px 14px;background:none;border:0;border-bottom:1px solid var(--line-soft);text-align:left;color:var(--text)}
+.bl-row.win{box-shadow:inset 3px 0 0 var(--ally)}.bl-row.loss{box-shadow:inset 3px 0 0 var(--enemy)}
+.bl-row:hover{background:var(--surface)}
+.bl-row[aria-current="true"]{background:var(--raise)}
+.bl-row:focus-visible,.bl-item:focus-visible,.bl-g:focus-visible{outline-offset:-2px}
+.bl-map{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+.bl-dmg{font:600 16px/1.2 var(--display);text-align:right}
+.bl-sub{min-width:0;color:var(--muted);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bl-k{display:flex;align-items:center;justify-content:flex-end;gap:6px;color:var(--muted);font-size:12px;white-space:nowrap}
+.bl-k .dot{margin:0}
+.bl-card{margin-top:6px;background:var(--bg);border:0;border-radius:4px}
+.bl-card:hover{background:var(--raise)}
+/* a ship type, a map or a measure: its name, a bar and a count */
+.bl-item{display:grid;grid-template-columns:minmax(0,1fr) 60px 26px;align-items:center;gap:10px;width:100%;padding:6px 12px 6px 14px;background:none;border:0;border-bottom:1px solid var(--line-soft);text-align:left;color:var(--text)}
+.bl-item b{min-width:0;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bl-item.none{color:var(--muted)}.bl-item.none b{font-weight:400}
+.bl-item:hover{background:var(--surface)}
+.bl-item[aria-current="true"]{background:var(--raise);box-shadow:inset 3px 0 0 var(--accent)}
+.bl-bar{height:4px;background:var(--line-soft);border-radius:2px;overflow:hidden}
+.bl-bar i{display:block;height:100%;background:var(--bar);border-radius:2px}
+.bl-n{color:var(--muted);font-size:12px;text-align:right}
+.bl-m{grid-template-columns:minmax(0,1fr) auto}
+.bl-m b{white-space:normal}
+.bl-m .bl-n{white-space:nowrap}
+/* the view in the middle: a heading with its figures in a line, and what changes it on the right */
+.bl-mh{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px;padding:12px 0 8px}
+.bl-mh h1{margin-right:2px;font:600 26px/1.1 var(--display);overflow-wrap:anywhere}
+.bl-mh>span{color:var(--muted);font-size:12.5px}
+.bl-mh .end{display:flex;flex-wrap:wrap;gap:8px;margin-left:auto;font-size:12px}
+.fit .deskbar,.fit .drop{margin-top:12px}
+.fit .drop span{font-size:12.5px}
+/* a battle picked: open it in a tab, or close it */
+.who:has(>.who-acts){flex-wrap:wrap;column-gap:16px}
+.who:has(>.who-acts)>div:first-child{flex:1 1 320px;min-width:0}
+.who-acts{display:flex;align-items:center;gap:6px;margin-top:6px}
+.who-acts .btn{height:30px;padding:0 10px;font-size:13px;white-space:nowrap}
+/* Ships */
+.fit .sh-t th,.fit .sh-t td{padding:5px 5px;font-size:12.5px}
+.fit .sh-t thead th,.fit .tr-t thead th{white-space:normal;line-height:1.2}
+.sh-t td.ship{max-width:0}
+.sh-t .tier{flex:none;min-width:1.8em;color:var(--muted)}
+@container main (max-width:599px){.fit .wn{display:none}}
+.sd-game{display:flex;justify-content:space-between;gap:10px;width:100%;padding:4px 0;background:none;border:0;border-bottom:1px solid var(--line-soft);font-size:12.5px;text-align:left;color:var(--text)}
+.sd-game:hover{background:var(--raise)}
+.sd-game small{color:var(--muted);font-size:12px}
+.sd-game b.al{color:var(--ally)}.sd-game b.en{color:var(--enemy)}
+.sd-pop{display:grid;grid-template-columns:14px minmax(0,1fr) auto;align-items:center;gap:5px;padding:2px 0}
+.sd-pop b{font:600 14px var(--display);color:var(--muted);text-align:center}
+.sd-pop span{padding:1px 6px;border-radius:3px;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  background:linear-gradient(to right,color-mix(in srgb,var(--bar) 30%,transparent) var(--w),color-mix(in srgb,var(--text) 5%,transparent) var(--w))}
+.sd-pop em{font-style:normal;color:var(--muted);font-size:12px}
+.sd-first{margin:0 0 4px}
+/* Maps */
+.fit .hm-stage{max-width:min(100%,calc(100vh - 185px));min-width:0;margin:0 auto}
+.hm-box rect{fill:none;stroke-width:4}
+.hm-box{color:var(--text)}
+.hm-box text{fill:var(--text);font-size:19px;font-weight:700;paint-order:stroke;stroke:var(--bg);stroke-width:4px;stroke-linejoin:round;pointer-events:none}
+.hm-legend{display:flex;flex-wrap:wrap;justify-content:center;gap:4px 14px;margin-top:6px;color:var(--muted);font-size:12px}
+.hm-legend span{display:inline-flex;align-items:center;gap:6px}
+.hm-legend .hm-key{margin:0}
+.hm-layers{display:flex;flex-direction:column;gap:12px}
+.hm-on{display:flex;align-items:center;gap:8px}
+.hm-on input{margin:0;accent-color:var(--accent)}
+.hm-on .hm-key{margin:0}
+.hm-on>span{margin-left:auto;color:var(--muted)}
+.hm-on.none{color:var(--muted)}
+.hm-on.none .hm-key{border:1px solid var(--line)}
+.hm-top{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;margin:6px 0 0;padding:0;list-style:none;font-size:11.5px;text-align:center}
+.hm-top li{display:flex;flex-direction:column;padding:2px 4px;background:var(--bg);border-radius:4px}
+.hm-top span{color:var(--muted)}
+.hm-opts{display:flex;flex-direction:column;gap:8px;padding-top:12px;border-top:1px solid var(--line-soft)}
+.hm-read{padding:8px 10px;background:var(--bg);border-radius:6px;font-size:12.5px;color:var(--muted)}
+.fr-side .btn{margin-top:8px}
+/* too narrow for the three at their full width: narrower side panes, and under 900 px the inspector under the middle */
+@container fr (max-width:1179px){
+  .fr-panes:has(>.fr-left>.bl-pane){grid-template:"left main side" minmax(0,1fr) / 240px minmax(0,1fr) 280px}
+  .fr-panes:has(>.fr-left>.bl-pane):not(:has(>.fr-side:not([hidden]))){grid-template:"left main" minmax(0,1fr) / 240px minmax(0,1fr)}
+  .fr-left:has(>.bl-pane){flex-direction:column;flex-wrap:nowrap;border-right:1px solid var(--line-soft);border-bottom:0;overflow:auto}
+  .bl-nav{justify-content:space-between;gap:4px;padding:0 10px}
+}
+@container fr (max-width:899px){
+  .fr-panes:has(>.fr-left>.bl-pane){grid-template:"left main" minmax(0,1fr) "left side" auto / 220px minmax(0,1fr)}
+  .fr-panes:has(>.fr-left>.bl-pane) .fr-side{max-height:45%;border-left:0;border-top:1px solid var(--line-soft)}
+}

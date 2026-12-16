@@ -553,8 +553,10 @@ function buildLabel(names, kind, id) {
 // Adds up per-battle ship records ({ ps: [player rows] }, written by shRecord in replays.js) by ship.
 // A row: si/id/sn/c/t identify the ship, me marks the recording player, w is 1 won / 0 lost / null,
 // dmg, k, sh and h (main-battery shells fired and hit), ld/ln and ms/mn (median lead and miss in metres
-// with the salvos behind them), tk (hits taken bow-on, angled, broadside), b the build (up, sk, co).
-// -> one entry per ship, most battles first; ups is per slot [[name, count]], sks and cos [[name, count]].
+// with the salvos behind them), tk (hits taken bow-on, angled, broadside), b the build (up, sk, co),
+// nm the player's name and tm 1 on the recorder's team. A record's id and d are the battle's.
+// -> one entry per ship, most battles first; ups is per slot [[name, count]], sks and cos [[name, count]],
+// games each time it was sailed { id, d, nm, me, tm, w, dmg, k }, newest first.
 function shipTable(records, opt = {}) {
   const ships = new Map(), bump = (m, k) => m.set(k, (m.get(k) || 0) + 1), ranked = m => [...m].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
   for (const rec of records || []) for (const r of (rec && rec.ps) || []) {
@@ -562,8 +564,9 @@ function shipTable(records, opt = {}) {
     const key = r.si || 'id' + r.id;
     let s = ships.get(key);
     if (!s) ships.set(key, s = { key, si: r.si || '', id: r.id || 0, sn: r.sn || '', cls: r.c || '', tier: r.t || 0, n: 0, wins: 0, decided: 0, dmg: 0, dmgN: 0, kills: 0, shots: 0, hits: 0,
-      lead: 0, leadN: 0, miss: 0, missN: 0, taken: [0, 0, 0], builds: 0, upN: 0, skN: 0, up: [], sk: new Map(), co: new Map() });
+      lead: 0, leadN: 0, miss: 0, missN: 0, taken: [0, 0, 0], builds: 0, upN: 0, skN: 0, up: [], sk: new Map(), co: new Map(), games: [] });
     s.n++;
+    s.games.push({ id: rec.id || '', d: rec.d || '', nm: r.nm || '', me: !!r.me, tm: r.tm ? 1 : 0, w: r.w === 1 || r.w === 0 ? r.w : null, dmg: typeof r.dmg === 'number' ? r.dmg : null, k: r.k || 0 });
     if (r.w === 1 || r.w === 0) { s.decided++; s.wins += r.w; }
     if (typeof r.dmg === 'number') { s.dmg += r.dmg; s.dmgN++; s.kills += r.k || 0; }
     if (r.sh > 0) { s.shots += r.sh; s.hits += r.h || 0; }
@@ -582,7 +585,8 @@ function shipTable(records, opt = {}) {
     return { key: s.key, si: s.si, id: s.id, sn: s.sn, cls: s.cls, tier: s.tier, n: s.n, builds: s.builds, upN: s.upN, skN: s.skN,
       win: s.decided ? s.wins / s.decided * 100 : null, dmg: s.dmgN ? s.dmg / s.dmgN : null, kills: s.dmgN ? s.kills / s.dmgN : null,
       hit: s.shots ? s.hits / s.shots * 100 : null, shots: s.shots, lead: s.leadN >= 5 ? s.lead / s.leadN : null, leadN: s.leadN, miss: s.missN >= 5 ? s.miss / s.missN : null, missN: s.missN,
-      broad: tk >= 5 ? s.taken[2] / tk * 100 : null, takenN: tk, ups: Array.from(s.up, m => ranked(m || new Map())), sks: ranked(s.sk), cos: ranked(s.co) };
+      broad: tk >= 5 ? s.taken[2] / tk * 100 : null, takenN: tk, ups: Array.from(s.up, m => ranked(m || new Map())), sks: ranked(s.sk), cos: ranked(s.co),
+      games: s.games.sort((a, b) => (a.d < b.d ? 1 : a.d > b.d ? -1 : 0)) };
   }).sort((a, b) => b.n - a.n || (a.key < b.key ? -1 : 1));
 }
 // Ships against items for one kind ('sk' or 'up'): the share of each ship's builds that carry each item.

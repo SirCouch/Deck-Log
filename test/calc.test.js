@@ -455,6 +455,18 @@ test('shipTable adds battles up by ship and counts what was fitted', () => {
   assert.deepEqual([few.lead, few.miss, few.broad], [null, null, null], 'too few salvos or hits to say');
 });
 
+test('shipTable keeps who sailed each ship, newest battle first', () => {
+  const recs = [
+    { id: 'a', d: '2026-05-20T10:00:00', ps: [{ si: 'X', nm: 'Recorder', me: 1, tm: 1, w: 1, dmg: 90000, k: 2 }, { si: 'X', nm: 'Rival', tm: 0, w: 0, dmg: null }] },
+    { id: 'b', d: '2026-05-23T00:32:00', ps: [{ si: 'X', nm: 'Mate', tm: 1, w: null, dmg: 40000, k: 1 }] }];
+  assert.deepEqual(C.shipTable(recs)[0].games, [
+    { id: 'b', d: '2026-05-23T00:32:00', nm: 'Mate', me: false, tm: 1, w: null, dmg: 40000, k: 1 },
+    { id: 'a', d: '2026-05-20T10:00:00', nm: 'Recorder', me: true, tm: 1, w: 1, dmg: 90000, k: 2 },
+    { id: 'a', d: '2026-05-20T10:00:00', nm: 'Rival', me: false, tm: 0, w: 0, dmg: null, k: 0 }]);
+  assert.deepEqual(C.shipTable(recs, { me: true })[0].games.map(g => g.nm), ['Recorder']);
+  assert.deepEqual(C.shipTable([{ ps: [{ si: 'Y' }] }])[0].games, [{ id: '', d: '', nm: '', me: false, tm: 0, w: null, dmg: null, k: 0 }], 'a record from before names were kept');
+});
+
 test('buildMatrix gives each ship its share of builds carrying each item', () => {
   const t = C.shipTable([{ ps: [
     { si: 'A', c: 'BB', b: { up: ['U1', 'U2'], sk: ['S1', 'S2'] } }, { si: 'A', c: 'BB', b: { up: ['U1', ''], sk: ['S1'] } },
