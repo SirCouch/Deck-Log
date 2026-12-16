@@ -5,6 +5,13 @@ It reads straight from Wargaming's public API, so there is no server in the
 middle to wait on, and it watches the game's replay folder so every battle is
 analysed as soon as it ends.
 
+- A desktop window with tabs: Home, Battles and Match are always there, and every player and
+  every battle you open gets a tab of its own, so two players or two battles stay open side by
+  side in the strip and each comes back as you left it. Up to twelve at once; past that the tab
+  you looked at longest ago makes room. The tabs are there again the next time Deck Log opens
+  (or only Home, if you choose that in Settings).
+- A find box in the tab strip (Ctrl K): a player on the server, a player counted from your
+  replays, or an analysed battle by map, ship or player name
 - Player search, overall stats and Personal Rating (PR)
 - Every ship: battles, win rate, damage, kills, PR, and how you compare with the server average
 - Breakdown by class and tier; All / Solo / Division
@@ -19,7 +26,7 @@ analysed as soon as it ends.
   count battles from **My replays** instead of Wargaming's history. That uses no Wargaming
   request: win rate, damage, kills and survival of the Random battles you recorded (XP is left
   out, and battles with no analysed replay are missing).
-- Your own stats with no application ID: the Stats page lists the players who recorded your analysed
+- Your own stats with no application ID: Home lists the players who recorded your analysed
   replays, and opens the same card (overview, ships, PR, Solo / Division, Trends, Session) counted
   from those replays alone. Only Random battles with an analysed replay are in it, XP is left out,
   and ship names are the game's internal ones until an application ID is added.
@@ -47,10 +54,15 @@ Then:
    not for stats counted from your own replays). Sign in at
    <https://developers.wargaming.net/applications/>, add an application and
    choose the **Mobile** type. The Server type only answers fixed IP addresses.
-2. **Open Deck Log**, go to Settings and paste the application ID. It is stored
-   on your computer only.
+2. **Open Deck Log**, go to Settings (top right, or Ctrl comma), paste the
+   application ID and choose your server. It is stored on your computer only.
 3. **Replays:** Deck Log looks for the `replays` folder in the usual install
-   places. If it does not find it, choose it once in the Replays view.
+   places. If it does not find it, choose it once in Settings.
+
+Keyboard: Ctrl K puts the cursor in the find box, Ctrl comma opens Settings,
+Ctrl W closes the tab showing, Ctrl Tab and Ctrl Shift Tab go to the next and the
+previous tab, Ctrl 1 to 8 go to a tab by its place (Ctrl 9 to the last one). The
+middle mouse button closes a tab too.
 
 ## What the app does in the background
 
@@ -73,7 +85,8 @@ its own files and Wargaming's API.
 
 Settings, window position and downloaded data live in `%APPDATA%\Deck Log`.
 Stats, sessions and analysed replays live in the app's own storage; **Clear
-saved stats** in Settings empties it.
+saved stats** in Settings empties it and closes the player and battle tabs
+(your notes on players, the application ID and the other settings stay).
 
 ## Match
 
@@ -367,13 +380,14 @@ Layout:
 src/main/       Electron main process: decklog:// file server, replay folder watcher, downloads,
                 gamefiles.js (reads map images out of the game's archives)
 src/preload/    the nine-method bridge the page may call
-src/renderer/   the page: index.html, app.css, calc.js (pure maths), app.js (stats), replays.js, match.js,
+src/renderer/   the page: index.html, app.css, calc.js (pure maths), app.js (stats), frame.js (tab strip,
+                status bar, find box, Settings), replays.js, match.js,
                 inspect.js (the scoreboard), render.js (the Replay tab), library.js (battle list, session),
                 heatmap.js (the Maps tab),
                 skillgrid.js (captain skill costs)
 replay/         analysis worker, engine.zip, defs/ per game version, Pyodide runtime
 tools/replay/   engine source and the script that rebuilds replay/
-tools/ui/       screenshots of every screen, for checking layout work
+tools/ui/       screenshots of every screen and a scripted walk through the tabs, for checking layout work
 test/           tests
 ```
 
@@ -390,9 +404,12 @@ folder), `DECKLOG_REPLAY_DIR` (replay folder), `DECKLOG_HEADLESS` (no window),
 `node tools/ui/shots.js` saves a picture of every screen to `tools/ui/out/`, at
 the default window size and the smallest one, in dark and light, using the
 built-in sample player and sample battle. It also reports console errors,
-failed requests and content that is wider than its room. It needs Playwright,
-which is not installed with the app:
-`npm install --no-save playwright && npx playwright install chromium`.
+failed requests and content that is wider than its room.
+`node tools/ui/walk.js` opens players and battles in tabs the way a person
+would, with Wargaming's API answered by the script: two players loading at
+once, a battle finishing while another tab shows, closing tabs, a restart,
+Settings, Clear saved stats. Both need Playwright, which is not installed with
+the app: `npm install --no-save playwright && npx playwright install chromium`.
 
 Releases: run the **Build desktop app** workflow from the Actions tab, or push
 a tag like `v0.3.0`. It runs the tests, builds the installer and a portable
