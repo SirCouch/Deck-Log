@@ -18,6 +18,7 @@
 <script src="library.js" defer></script>
 <script src="heatmap.js" defer></script>
 <script src="home.js" defer></script>
+<script src="split.js" defer></script>
 </head>
 <body>
 <div class="fr" id="fr">
@@ -26,6 +27,7 @@
     <div class="fr-pins" id="fr-pins" role="tablist" aria-label="Pinned tabs"></div>
     <div class="fr-open" id="fr-open" role="tablist" aria-label="Open tabs"></div>
     <button class="fr-tool add" type="button" data-act="fr-find" aria-label="Open a player or a battle in a new tab" title="Open a player or a battle  Ctrl K">+</button>
+    <button class="fr-tool" id="fr-two" type="button" data-act="fr-two" aria-pressed="false" aria-label="Show two tabs side by side" title="Side by side  Ctrl \"><span class="fr-two"><i></i><i></i></span></button>
     <div class="fr-find" id="search" role="search">
       <input id="q" type="search" autocomplete="off" placeholder="Open a player or battle" aria-label="Open a player or a battle" aria-controls="suggest" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="search"><kbd>Ctrl K</kbd>
       <ul class="suggest" id="suggest" hidden></ul>

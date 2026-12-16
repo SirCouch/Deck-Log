@@ -23,7 +23,6 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { assetPath, TYPES, contentPolicy } = require('../../src/main/files');
-const { framePage } = require('./sample');
 const { SHIPS, WG_HOST, world, api } = require('./wg');
 
 const ROOT = path.join(__dirname, '..', '..');
@@ -58,9 +57,10 @@ function sampleArena() {
   const a = JSON.parse(fs.readFileSync(SAMPLE, 'utf8')), m = a.meta, keep = new Set(['Opponent 2', 'Opponent 5', 'Teammate 6']);
   const TYPE = { DD: 'Destroyer', CA: 'Cruiser', BB: 'Battleship', CV: 'AirCarrier', SS: 'Submarine' };
   const list = a.players.filter(p => !p.bot).map((p, i) => ({ p, i, name: p.e === m.me || keep.has(p.name) ? p.name : (p.team === m.myTeam ? 'Ally_' : 'Foe_') + String(i + 1).padStart(2, '0') }));
+  const fleet = [...new Set(a.players.map(p => p.ship))].slice(0, 10);          // ships everyone has played a little, so two players have some in common
   const accounts = new Map(list.map(({ p, i, name }) => [2001 + i, p.e === m.me              // the recording player: Home's account, with four weeks of history
-    ? { nick: name, battles: 2400, wr: 0.56, dmg: 64000, kills: 0.9, ship: p.ship, history: true }
-    : { nick: name, battles: 120 + (i * 53) % 400, wr: 0.44 + ((i * 7) % 17) / 100, dmg: 35000 + (i * 7919) % 60000, kills: 0.6 + ((i * 5) % 9) / 10, ship: p.ship, hidden: i === 7 }]));
+    ? { nick: name, battles: 2400, wr: 0.56, dmg: 64000, kills: 0.9, ship: p.ship, fleet, history: true }
+    : { nick: name, battles: 120 + (i * 53) % 400, wr: 0.44 + ((i * 7) % 17) / 100, dmg: 35000 + (i * 7919) % 60000, kills: 0.6 + ((i * 5) % 9) / 10, ship: p.ship, fleet: fleet.filter((x, k) => (k + i) % 3), hidden: i === 7 }]));
   const ships = new Map(a.players.map(p => [p.ship, { name: p.shipName, tier: p.tier, type: TYPE[p.cls] || 'Destroyer' }]));
   const arena = { at: Date.parse(NOW), date: '06.06.2026 19:58:00', map: m.map, mode: 'pvp', me: list.find(x => x.p.e === m.me).name,
     players: list.map(({ p, name }) => ({ name, ship: p.ship, rel: p.e === m.me ? 0 : p.team === m.myTeam ? 1 : 2 })) };
@@ -161,11 +161,28 @@ const FLOWS = [
       await on(page, '.ho-career .rl-rate').waitFor();
     }],
   ] },
-  // the panes the tabs will be given, on a still page (tools/ui/sample.js), until the app draws them itself
-  { at: '/__ui/frame.html', shots: [['frame-three-panes', null]] },
-  { at: '/__ui/frame.html?tabs=12&on=2', shots: [['frame-twelve-tabs', null]] },
-  { at: '/__ui/frame.html?tabs=1&on=battles&left=0', shots: [['frame-no-left-pane', null]] },
-  { at: '/__ui/frame.html?tabs=0&on=home&left=0&side=0', shots: [['frame-one-pane', null]] },
+  // side by side: two views of one battle; the pick on the left marked on the right
+  { at: '/', shots: [
+    ['split-battle', async page => { await battle(page); await page.keyboard.press('Control+\\'); await on(page, '.sp-side[data-side="b"] #rv-map').waitFor(); }],
+    ['split-battle-pick', async page => { await on(page, '.sp-side[data-side="a"] tr.in-row.enemy td:first-child').click(); await on(page, '.sp-side[data-side="b"] .rv-ring').waitFor(); }],
+    ['split-battle-builds', async page => { await on(page, `.sp-side[data-side="b"] ${act('rp-btab', 'builds')}`).click(); await on(page, '.sp-side[data-side="b"] tr.bd-row').waitFor(); }],
+  ] },
+  // two players from the battle being played, Wargaming answered by wg.js, joined with the strip's button
+  { at: '/', wg: true, shots: [
+    ['split-players', async page => {
+      for (const name of ['Opponent 2', 'Teammate 6']) {
+        await on(page, tab('match')).click();
+        await on(page, `#app tr[data-act="mt-pick"][data-v="${name}"] .chip`).waitFor();
+        await on(page, `#app tr[data-act="mt-pick"][data-v="${name}"]`).dblclick();
+        await on(page, '.rl-rate').waitFor();
+      }
+      await on(page, '#fr-two').click();
+      await on(page, '.sp-side[data-side="b"] .rl-rate').waitFor();
+      for (const k of ['a', 'b']) await on(page, `.sp-side[data-side="${k}"] ${act('tab', 'ships')}`).click();
+      await on(page, '.sp-pick:not([hidden])').waitFor();
+    }],
+    ['split-players-pick', async page => { await on(page, '.sp-side[data-side="b"] #ships tr.row:nth-child(2)').click(); }],
+  ] },
 ];
 const NAMES = FLOWS.flatMap(f => f.shots.map(s => s[0]));
 
@@ -177,7 +194,6 @@ function serve(userData) {
     const json = v => send(200, TYPES['.json'], JSON.stringify(v));
     try {
       const url = new URL(req.url, 'http://local'), p = url.pathname;
-      if (p === '/__ui/frame.html') return send(200, TYPES['.html'], framePage(url.searchParams), { 'content-security-policy': policy });
       // what main.js answers when there is no World of Warships install
       if (p === '/game/names.json') return json({ found: false, names: {} });
       if (p === '/game/params.json' || /^\/game\/armor\/\d+\.json$/.test(p)) return json({ found: false });

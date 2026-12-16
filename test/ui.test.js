@@ -1,17 +1,14 @@
-// The screenshot tool (tools/ui): the stand-in for decklog://app answers as the app does, the still page
-// that wears the frame's styles keeps to the content policy, and the frame in the app, the sample and
-// app.css agree on class names and element ids.
+// The screenshot tool (tools/ui): the stand-in for decklog://app answers as the app does, and the frame in
+// the app and app.css agree on class names and element ids.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const S = require('../tools/ui/shots.js');
-const { framePage } = require('../tools/ui/sample.js');
 const F = require('../src/main/files');
 
 const css = fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer', 'app.css'), 'utf8');
-const page = q => framePage(new URLSearchParams(q));
 
 test('options reads the command line and turns down what it does not know', () => {
   const all = S.options([]);
@@ -48,39 +45,20 @@ test('the stand-in server answers as the app does with no game install', async (
     assert.ok(Array.isArray((await (await fetch(base + '/replay/defs/index.json')).json()).versions));
     assert.equal((await fetch(base + '/data/expected.json')).status, 404, 'no averages fetched yet');
     for (const out of ['/..%2F..%2Fpackage.json', '/replay/..%2F..%2Fpackage.json', '/%E0%A4%A']) assert.equal((await fetch(base + out)).status, 404, out);
-    const sample = await fetch(base + '/__ui/frame.html?tabs=2');
-    assert.equal(sample.headers.get('content-security-policy'), F.contentPolicy(''));
-    assert.equal(await sample.text(), page('tabs=2'));
   } finally { server.close(); fs.rmSync(userData, { recursive: true, force: true }); }
 });
 
-test('the frame sample keeps to the content policy: no script, no style block, no inline handler', () => {
-  for (const q of ['', 'tabs=12&on=2', 'tabs=0&on=home&left=0&side=0']) {
-    const html = page(q);
-    assert.doesNotMatch(html, /<script\b|<style\b|javascript:/i, q);
-    assert.doesNotMatch(html, /<[a-z][^>]*\son[a-z]+\s*=/i, q);
-    assert.equal((html.match(/aria-selected="true"/g) || []).length, 1, 'one tab shows: ' + q);
-  }
-  assert.equal((page('tabs=12').match(/class="fr-x"/g) || []).length, 12);
-  assert.equal((page('tabs=99').match(/class="fr-x"/g) || []).length, 12);
-  assert.doesNotMatch(page('left=0'), /class="fr-left"/);
-  assert.doesNotMatch(page('side=0'), /class="fr-side"/);
-  assert.match(page(''), /class="fr-left"[\s\S]*class="fr-main"[\s\S]*class="fr-side"/);
-  assert.match(page('wleft=300&wside=320'), /--fr-left:300px;--fr-side:320px/);
-  assert.match(page('wleft=1;color:red'), /--fr-left:264px/, 'a width that is not a number is not written into the page');
-});
-
-// The app's own frame (index.html, frame.js) and the sample together use every frame class app.css
-// defines, and no frame class that it does not define.
-test('the frame, its sample and the frame rules in app.css use the same class names', () => {
+// The app's frame (index.html and the page's scripts) uses every frame class app.css defines, and no
+// frame class that it does not define.
+test('the frame and the frame rules in app.css use the same class names', () => {
   const dir = path.join(__dirname, '..', 'src', 'renderer');
   const classes = text => new Set([...text.matchAll(/class="([^"]*)"/g)].flatMap(m => m[1].match(/(?<![\w-])fr(?:-[a-z0-9]+)*(?![\w-])/g) || []));
-  const app = classes(fs.readFileSync(path.join(dir, 'index.html'), 'utf8') + fs.readFileSync(path.join(dir, 'frame.js'), 'utf8')), sample = classes(page('tabs=3'));
+  const app = classes(fs.readdirSync(dir).filter(f => /\.(html|js)$/.test(f)).map(f => fs.readFileSync(path.join(dir, f), 'utf8')).join('\n'));
   const defined = new Set([...css.matchAll(/\.(fr(?:-[a-z0-9]+)*)(?![\w-])/g)].map(m => m[1]));
   assert.ok(defined.size >= 15);
-  for (const c of ['fr', 'fr-strip', 'fr-pins', 'fr-open', 'fr-tab', 'fr-find', 'fr-set', 'fr-body', 'fr-panes', 'fr-main', 'fr-status']) assert.ok(app.has(c) && sample.has(c), `.${c} is in the app's frame and in the sample`);
-  for (const c of new Set([...app, ...sample])) assert.ok(defined.has(c), `.${c} is used, and app.css does not define it`);
-  for (const c of defined) assert.ok(app.has(c) || sample.has(c), `app.css defines .${c}, which neither the app nor the sample shows`);
+  for (const c of ['fr', 'fr-strip', 'fr-pins', 'fr-open', 'fr-tab', 'fr-find', 'fr-set', 'fr-body', 'fr-panes', 'fr-main', 'fr-status', 'fr-two']) assert.ok(app.has(c), `.${c} is in the app's frame`);
+  for (const c of app) assert.ok(defined.has(c), `.${c} is used, and app.css does not define it`);
+  for (const c of defined) assert.ok(app.has(c), `app.css defines .${c}, which the app does not use`);
 });
 
 test('frame.js only reaches for elements index.html has', () => {

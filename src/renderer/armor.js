@@ -9,7 +9,7 @@ const AR_RES = ['pen', 'ricochet', 'citadel', 'shatter', 'overpen'];      // the
 const AR_NAME = { pen: 'Penetration', ricochet: 'Ricochet', citadel: 'Citadel', shatter: 'No penetration', overpen: 'Overpenetration', miss: 'Off the model' };
 const AR_ZONE = { Citadel: 'Citadel', Casemate: 'Casemate', Superstructure: 'Superstructure', Bow: 'Bow', Stern: 'Stern', Turret: 'Turret', SteeringGear: 'Steering gear', TorpedoProtection: 'Torpedo bulge', Hull: 'Hull plating' };
 const AR_KIND = { AP: 'AP', HE: 'HE', CS: 'SAP' };
-const arOn = () => state.view === 'replays' && RP.cur && RP.btab === 'armor';
+const arOn = () => state.view === 'replays' && RP.cur && spShows('armor');      // the view showing, or one of the two side by side
 function arRefresh() { if (arOn()) render(); }
 function arArmor(ship) {
   if (!AR.armor.has(ship)) {

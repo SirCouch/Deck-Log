@@ -665,13 +665,17 @@ function rpBattle() {
   const meP = cur.P.get(m.me), badge = m.result ? `<span class="in-badge ${m.result}">${m.result === 'win' ? 'Victory' : m.result === 'loss' ? 'Defeat' : 'Draw'}</span>` : '';
   const kind = /^random|^pvp$/i.test(m.gameType || m.mode) ? 'Random battle' : tidyName(String(m.gameType || m.mode || 'Battle').replace(/([a-z])([A-Z])/g, '$1 $2'));
   const meta = [meP ? `${pname(meP)}, ${pship(meP)}` : '', kind, m.common && m.common.scenario_name ? tidyName(m.common.scenario_name) : '', host ? 'Game ' + m.ver : '', rpDate(m.date)].filter(Boolean).map(esc).join(' · ');
-  const tabs = `<nav class="bt-tabs" aria-label="Battle view">${RP_VIEW_NAMES.map(x => `<button type="button" data-act="rp-btab" data-v="${x[0]}" aria-current="${RP.btab === x[0] ? 'page' : 'false'}">${x[1]}</button>`).join('')}</nav>`;
-  let v = RP.btab === 'replay' ? rvTab(cur) : RP.btab === 'builds' ? rpBuildsTab(cur) : RP.btab === 'armor' ? arTab(cur) : RP.btab === 'compare' ? rpCompareView(cur) : inView(cur);
-  if (typeof v === 'string') v = { main: v };
+  const tabs = rpViewTabs(), v = rpViewParts(cur);
   if (!host) return Object.assign({ head: `<div class="bt-id">${badge}<h1>${esc(m.mapName)}</h1><p class="bt-meta" title="Game ${esc(m.ver)}">${meta}</p></div>${tabs}` }, v);
   const top = `<div class="bt-top"><div class="bt-id">${badge}<h1>${esc(m.mapName)}</h1></div><p class="bt-meta">${meta}</p>
     <div class="bt-row">${tabs}<span class="bt-acts"><button type="button" class="bt-link" data-act="rp-tabopen" title="Open this battle in a tab of its own">Open in a tab</button><button type="button" class="sd-x" data-act="rp-unpick" aria-label="Close the battle" title="Close">✕</button></span></div></div>`;
   return Object.assign({}, v, { left: '', main: top + (v.left ? `<div class="bt-in v-${RP.btab}"><aside class="bt-l" aria-label="${esc(v.leftLabel || '')}">${v.left}</aside><div class="bt-m">${v.main}</div></div>` : v.main) });
+}
+const rpViewTabs = () => `<nav class="bt-tabs" aria-label="Battle view">${RP_VIEW_NAMES.map(x => `<button type="button" data-act="rp-btab" data-v="${x[0]}" aria-current="${RP.btab === x[0] ? 'page' : 'false'}">${x[1]}</button>`).join('')}</nav>`;
+// The view showing, as its parts: { left?, leftLabel?, main, side?, sideKey?, sideLabel? }.
+function rpViewParts(cur) {
+  const v = RP.btab === 'replay' ? rvTab(cur) : RP.btab === 'builds' ? rpBuildsTab(cur) : RP.btab === 'armor' ? arTab(cur) : RP.btab === 'compare' ? rpCompareView(cur) : inView(cur);
+  return typeof v === 'string' ? { main: v } : v;
 }
 // A battle view's inspector drawn on its own, after a pick, in the battle's tab or in the Battles tab.
 // s is the view's { side, sideKey, sideLabel }; another key starts the pane at the top.

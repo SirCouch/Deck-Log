@@ -87,10 +87,11 @@ function rvNow(cur, t) {
     if (d) h += `<path class="rv-trail ${rvKind(cur, p)}${RV.trails.has(p.e) ? ' pick' : o.heat ? ' heat' : ''}" d="${d}" stroke-width="${f1((RV.trails.has(p.e) ? 2.5 : o.heat ? 5 : 2) * k)}"/>`;
   }
   const myPos = o.sight && me && !(me.died != null && t > me.died) ? rpPosLerp(a.tracks[me.e] || [], t, 6) : null, mp = rpMapOf(cur);
+  const ring = spRing();                                     // side by side, linked: the player picked on the other side
   const ships = [];
   for (const p of a.players) {
     const tr = a.tracks[p.e] || [], dead = p.died != null && t > p.died, kind = rvKind(cur, p);
-    if (dead) { const q = rvLast(tr, p.died + 1); if (q && o.dead) h += `<path class="rv-wreck ${kind}" d="M-8 -8L8 8M8 -8L-8 8" transform="translate(${f1(X(q[0]))} ${f1(Y(q[1]))}) scale(${f1(k)})"><title>${esc(p.name)} was destroyed here</title></path>`; continue; }
+    if (dead) { const q = rvLast(tr, p.died + 1); if (q && p.e === ring) h += `<circle class="rv-ring" cx="${f1(X(q[0]))}" cy="${f1(Y(q[1]))}" r="${f1(27 * k)}" stroke-width="${f1(2.5 * k)}"><title>Picked on the other side</title></circle>`; if (q && o.dead) h += `<path class="rv-wreck ${kind}" d="M-8 -8L8 8M8 -8L-8 8" transform="translate(${f1(X(q[0]))} ${f1(Y(q[1]))}) scale(${f1(k)})"><title>${esc(p.name)} was destroyed here</title></path>`; continue; }
     let q = rpPosLerp(tr, t, 6), seen = true;
     if (!q) { q = rvLast(tr, t); seen = false; if (!q) continue; }
     ships.push({ p, q, seen, kind, x: X(q[0]), y: Y(q[1]) });
@@ -122,6 +123,7 @@ function rvNow(cur, t) {
   }
   for (const s of ships) {
     const p = s.p, x = f1(s.x), y = f1(s.y), vis = s.seen && s.kind === 'enemy' ? seriesAt(a.vis && a.vis[p.e], t, 0) : 0, fire = s.seen ? seriesAt(a.burn && a.burn[p.e], t, 0) : 0;
+    if (p.e === ring) h += `<circle class="rv-ring" cx="${x}" cy="${y}" r="${f1(27 * k)}" stroke-width="${f1(2.5 * k)}"><title>Picked on the other side</title></circle>`;
     h += `<path class="rv-hull ${s.kind}${s.seen ? '' : ' lost'}${vis ? ' spotted' : ''}" data-ship="${p.e}" d="M0 -15L9 11L0 6L-9 11Z" transform="translate(${x} ${y}) rotate(${f1(s.q[2])}) scale(${f1(k)})"><title>${esc(p.name)}, ${esc(pship(p))}${s.seen ? '' : ', last seen ' + Math.round(s.q[3]) + ' s ago'}</title></path>`;
     if (!s.seen) continue;
     let ty = s.y - 20 * k;

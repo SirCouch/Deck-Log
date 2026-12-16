@@ -414,7 +414,7 @@ function inTipEl() {
 function inTipMove(e) {
   const cell = e.target.closest && e.target.closest('[data-tip]'), el = inTipEl(), cur = RP.cur;
     const menu = $('#in-menu');
-  if (!cell || !cur || RP.btab !== 'score' || !cell.dataset.tip || (menu && !menu.hidden)) { if (!el.hidden) { el.hidden = true; IN.tipKey = ''; } return; }
+  if (!cell || !cur || !spShows('score') || !cell.dataset.tip || (menu && !menu.hidden)) { if (!el.hidden) { el.hidden = true; IN.tipKey = ''; } return; }
   const tr = cell.closest('[data-e]'), D = inData(cur), k = cell.dataset.tip, key = k + ':' + (tr ? tr.dataset.e : '');
   if (key !== IN.tipKey) {
     const row = tr ? D.by.get(+tr.dataset.e) : D.by.get(cur.raw.meta.me);
@@ -434,7 +434,7 @@ document.addEventListener('pointermove', inTipMove);
 document.addEventListener('scroll', () => { const el = $('#in-tip'); if (el) { el.hidden = true; IN.tipKey = ''; } }, true);
 document.addEventListener('contextmenu', e => {
   const cur = RP.cur;
-  if (!cur || RP.btab !== 'score' || !e.target.closest) return;
+  if (!cur || !spShows('score') || !e.target.closest) return;
   const head = e.target.closest('.in-sb thead'), tr = e.target.closest('.in-sb tr[data-e]');
   if (!head && !tr) return;
   e.preventDefault(); inTipEl().hidden = true;

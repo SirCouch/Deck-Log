@@ -1,8 +1,9 @@
 // Wargaming's public API, answered from here, for shots.js and walk.js: no application ID and no network.
 //
 // A world is what this Wargaming knows and what it was asked:
-//   accounts  Map account id -> { nick, battles, wr?, dmg?, hidden?, ship?, history? }: wr a share (0.55), dmg per
-//             battle, ship the one ships/stats names (otherwise one of SHIPS), history true for daily totals
+//   accounts  Map account id -> { nick, battles, wr?, dmg?, hidden?, ship?, fleet?, history? }: wr a share (0.55), dmg
+//             per battle, ship the one ships/stats names first (otherwise one of SHIPS), fleet more ship ids played
+//             a little each, history true for daily totals
 //   today     the page's day as YYYYMMDD (UTC), which account/statsbydate needs to answer with a history
 //   ships     Map ship id -> { name, tier, type } for encyclopedia/ships (otherwise SHIPS, named Ship 1, Ship 2, ...)
 //   slow      account ids whose ship stats take a while
@@ -65,8 +66,9 @@ function api(w) {
     if (what === 'ships/stats') {
       if (w.slow.has(id)) await new Promise(r => setTimeout(r, 1200));
       if (a.hidden) return ok({ [id]: null });
-      const inShip = a.ship ? pvpOf(a, 0.3) : pvp;
-      return ok({ [id]: [{ ship_id: a.ship || SHIPS[id % 50], last_battle_time: 1780000000, pvp: inShip, pvp_solo: inShip, pvp_div2: {}, pvp_div3: {} }] });
+      const inShip = a.ship ? pvpOf(a, 0.3) : pvp, row = (ship_id, st, k) => ({ ship_id, last_battle_time: 1780000000 - k * 86400, pvp: st, pvp_solo: st, pvp_div2: {}, pvp_div3: {} });
+      const more = (a.fleet || []).filter(x => x !== a.ship).map((x, k) => row(x, pvpOf(Object.assign({}, a, { wr: (a.wr == null ? 0.55 : a.wr) + ((id * 3 + k * 7) % 9 - 4) / 100, dmg: (a.dmg == null ? 60000 : a.dmg) * (0.8 + ((id + k * 3) % 5) / 10) }), 0.04 + ((id + k) % 5) / 50), k + 1));
+      return ok({ [id]: [row(a.ship || SHIPS[id % 50], inShip, 0)].concat(more) });
     }
     if (what === 'clans/accountinfo') return ok({ [id]: { clan: { tag: 'WALK', name: 'Walk clan' } } });
     if (what === 'account/statsbydate' && a.history && w.today && !a.hidden) return ok({ [id]: { pvp: historyOf(a, String(q.get('dates') || '').split(',').filter(Boolean), w.today) } });

@@ -21,7 +21,7 @@ const { SHIPS, WG_HOST, world: wgWorld, api } = require('./wg');
 const ROOT = path.join(__dirname, '..', '..');
 const SAMPLE = JSON.parse(fs.readFileSync(path.join(ROOT, 'replay', 'sample.json'), 'utf8'));
 const NAMES = ['Alpha', 'Bravo', 'Charlie'].concat(Array.from({ length: 13 }, (_, i) => 'Player_' + String(i + 1).padStart(2, '0')));
-const ACCOUNTS = new Map(NAMES.map((nick, i) => [1001 + i, { nick, battles: 100 + i * 10 }]));
+const ACCOUNTS = new Map(NAMES.map((nick, i) => [1001 + i, Object.assign({ nick, battles: 100 + i * 10 }, i === 3 || i === 4 ? { fleet: SHIPS.slice(10, 14) } : {})]));      // Player_01 and Player_02 have four ships in common
 const idOf = nick => [...ACCOUNTS].find(([, a]) => a.nick.toLowerCase() === String(nick).toLowerCase());
 
 /* ---------- reading the page ---------- */
@@ -50,6 +50,8 @@ const battle = async page => { await page.setInputFiles('#rp-file', path.join(RO
 const LINEUP = { at: 0, date: '06.06.2026 19:58:00', map: '20_NE_two_brothers', mode: 'pvp', me: 'Alpha',
   players: NAMES.map((name, i) => ({ name, ship: SHIPS[(1001 + i) % 50], rel: i === 0 ? 0 : i < 8 ? 1 : 2 })) };        // the ship each one's ship stats name (wg.js)
 const playing = (page, a) => page.evaluate(x => { sessionStorage.setItem('walkArena', JSON.stringify(x)); window.walkArena(x); }, a);
+const sideIn = (k, sel) => `.sp-side[data-side="${k}"] ${sel}`;
+const sideNames = page => page.$$eval('.sp-nm h2', h => h.map(e => e.textContent));
 const same = (got, want, what) => { if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error(`${what}: ${JSON.stringify(got)}, not ${JSON.stringify(want)}`); };
 
 /* ---------- the steps ---------- */
@@ -404,6 +406,70 @@ const STEPS = [
     await page.locator('#app .ho-match .ho-team .chip').first().waitFor();        // each team's average PR once the line-up is loaded
     await page.reload();
     await page.locator('#app .ho-career .ho-sub', { hasText: 'Charlie' }).waitFor();          // the name is kept
+  }],
+  ['two players side by side', async page => {
+    await player(page, 'Player_01');
+    await page.keyboard.press('Control+Backslash');
+    await page.locator('li.hint', { hasText: 'Open a second player' }).waitFor();
+    same(await tabs(page), ['*Player_01'], 'one player: nobody to set beside them');
+    await page.keyboard.press('Escape');
+    await player(page, 'Player_02');
+    await page.locator('#fr-two').click();
+    await page.locator(sideIn('b', '.rl-rate')).first().waitFor();
+    same([await tabs(page), await sideNames(page), await page.$eval('#fr-two', b => b.getAttribute('aria-pressed'))], [['*Player_02 | Player_01'], ['[WALK]Player_02', '[WALK]Player_01'], 'true'], 'the second player with the first beside them, in one tab');
+    for (const k of ['a', 'b']) await page.locator(sideIn(k, '[data-act="tab"][data-v="ships"]')).click();
+    const picked = k => page.$eval(sideIn(k, '#ships tr.row[aria-current="true"]'), e => e.dataset.v).catch(() => ''), [s1, s2] = [String(SHIPS[11]), String(SHIPS[12])];
+    await page.locator(sideIn('a', `#ships tr.row[data-v="${s1}"]`)).click();
+    same([await picked('a'), await picked('b'), await page.locator('.sp-pick', { hasText: 'Picked in both lists' }).count()], [s1, s1, 1], 'linked: the ship picked on both sides, compared under them');
+    await page.locator('[data-act="sp-link"]').click();
+    await page.locator(sideIn('b', `#ships tr.row[data-v="${s2}"]`)).click();
+    same([await picked('a'), await picked('b')], [s1, s2], 'unlinked: each side keeps its own');
+    await page.locator('[data-act="sp-swap"]').click();
+    same([await tabs(page), await sideNames(page), await picked('a'), await picked('b')], [['*Player_01 | Player_02'], ['[WALK]Player_01', '[WALK]Player_02'], s2, s1], 'Swap sides');
+    await page.reload();
+    await page.locator(sideIn('b', '.rl-rate')).first().waitFor();
+    same([await tabs(page), await sideNames(page), await page.$$eval('.sp-nav [aria-current="page"]', b => b.map(e => e.dataset.v))], [['*Player_01 | Player_02'], ['[WALK]Player_01', '[WALK]Player_02'], ['ships', 'ships']], 'after a restart');
+    await page.locator('[data-act="sp-close"]').click();
+    await loaded(page, 'Player_01');
+    same([await tabs(page), await page.locator('.sp').count()], [['*Player_01', 'Player_02'], 0], 'Close split: a tab each again');
+    await page.locator(tabOf('p:na:1005')).click();
+    await loaded(page, 'Player_02');
+  }],
+  ['Change puts another open player on one side', async page => {
+    await player(page, 'Alpha'); await player(page, 'Bravo'); await player(page, 'Charlie');
+    await page.keyboard.press('Control+Backslash');
+    await page.locator(sideIn('b', '.rl-rate')).first().waitFor();
+    same(await tabs(page), ['Alpha', '*Charlie | Bravo'], 'Charlie with the player shown before them');
+    await page.locator(sideIn('b', '.sp-chg')).selectOption({ label: 'Alpha' });
+    await page.locator(sideIn('b', '.sp-nm h2'), { hasText: 'Alpha' }).waitFor();
+    same([await tabs(page), await sideNames(page)], [['Bravo', '*Charlie | Alpha'], ['[WALK]Charlie', '[WALK]Alpha']], 'Alpha on the right, and Bravo in Alpha\'s place');
+    await page.locator(sideIn('a', '.sp-nm h2')).click();
+    await page.keyboard.press('Control+w');
+    same([await tabs(page), await showing(page)], [['*Bravo'], 'p:na:1002'], 'Ctrl W closes both sides');
+  }],
+  ['two views of a battle', async page => {
+    await battle(page);
+    await page.keyboard.press('Control+Backslash');
+    await page.locator(sideIn('b', '#rv-map')).waitFor();
+    const views = () => page.$$eval('.sp-side [data-act="rp-btab"][aria-current="page"]', b => b.map(e => e.dataset.v));
+    same([await tabs(page), await views()], [['*Two Brothers 2 views'], ['score', 'replay']], 'the Scoreboard with the Replay beside it');
+    const enemy = page.locator(sideIn('a', 'tr.in-row.enemy')).nth(2), e = await enemy.getAttribute('data-v');
+    await enemy.locator('td').first().click();
+    await page.locator(sideIn('b', '.rv-ring')).waitFor();
+    same((await enemy.innerText()).includes(await page.$eval('.sp-said b', b => b.textContent)), true, 'the bar names the player picked');
+    await page.locator(sideIn('b', '[data-act="rp-btab"][data-v="score"]')).click();
+    same([await views(), await page.$eval(sideIn('b', 'tr.in-row[aria-current="true"]'), r => r.dataset.v)], [['replay', 'score'], e], 'the same view on both sides: they change places, with the pick');
+    await page.locator('[data-act="sp-link"]').click();
+    await page.locator(sideIn('b', 'tr.in-row.ally td')).first().click();
+    same([await page.locator('.sp-said', { hasText: 'Each side keeps its own' }).count(), await page.locator('.rv-ring').count()], [1, 0], 'unlinked: no ring on the map');
+    await page.locator('[data-act="sp-swap"]').click();
+    same(await views(), ['score', 'replay'], 'Swap sides');
+    await page.reload();
+    await page.locator(sideIn('b', '#rv-map')).waitFor();
+    same([await tabs(page), await views()], [['*Two Brothers 2 views'], ['score', 'replay']], 'after a restart');
+    await page.keyboard.press('Control+Backslash');
+    await page.locator('#fr-head:not([hidden]) [data-act="rp-btab"][data-v="score"][aria-current="page"]').waitFor();
+    same(await tabs(page), ['*Two Brothers'], 'Ctrl \\ again: one view, the left one');
   }],
   ['Clear saved stats', async page => {
     await player(page, 'Alpha'); await battle(page);

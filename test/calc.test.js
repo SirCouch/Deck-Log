@@ -1051,3 +1051,114 @@ test('tabsLoad makes an empty strip of a damaged value and leaves a damaged entr
   assert.deepEqual(tabIds(C.tabsLoad(many)), Array.from({ length: 12 }, (_, i) => 'p:na:' + (i + 1)));
   assert.equal(C.tabsLoad(many).on, 'home');
 });
+
+// ---- side by side ----
+test('tabTwo shows a second view of a battle beside the first, and tabSwap and tabPart undo it', () => {
+  const S = tabFrozen(tabStrip(tabP('na:1', 'A'), tabB(7, 'North', { view: 'score' })));
+  const T = tabFrozen(C.tabTwo(S, 'b:7', 'replay'));
+  assert.deepEqual(C.tabFind(T, 'b:7').side, { view: 'replay' });
+  assert.deepEqual([tabIds(T), T.on], [['p:na:1', 'b:7'], 'b:7']);
+  assert.equal(C.tabSideId(C.tabFind(T, 'b:7')), null, 'a battle beside itself has no second id');
+  assert.deepEqual(C.tabFind(C.tabTwo(T, 'b:7', 'armor'), 'b:7').side, { view: 'armor' }, 'another second view');
+  for (const [id, v] of [['b:7', 'score'], ['b:7', 'replay'], ['b:7', '<b>'], ['b:7', ''], ['p:na:1', 'replay'], ['b:9', 'replay'], ['battles', 'replay']]) assert.equal(C.tabTwo(T, id, v), T, `${id} ${v}`);
+  const W = C.tabSwap(T, 'b:7');
+  assert.deepEqual([C.tabFind(W, 'b:7').view, C.tabFind(W, 'b:7').side], ['replay', { view: 'score' }]);
+  assert.equal(C.tabSwap(S, 'b:7'), S, 'nothing to swap');
+  const P = C.tabPart(T, 'b:7');
+  assert.deepEqual([tabIds(P), 'side' in C.tabFind(P, 'b:7'), C.tabFind(P, 'b:7').view], [['p:na:1', 'b:7'], false, 'score']);
+  assert.equal(C.tabPart(S, 'b:7'), S);
+  assert.deepEqual(C.tabsGone(T, P), []);
+});
+
+test('tabJoin puts a second player beside the first; opening either goes to that tab', () => {
+  const S = tabFrozen(tabStrip(tabP('na:1', 'A', { view: 'ships', tone: 'b3' }), tabB(7, 'North'), tabP('na:2', 'B', { view: 'recent', tone: 'b5' })));
+  const T = tabFrozen(C.tabJoin(S, 'p:na:1', 'p:na:2'));
+  assert.deepEqual([tabIds(T), T.on], [['p:na:1', 'b:7'], 'p:na:1'], 'the second player was showing: the split tab shows');
+  assert.deepEqual(C.tabFind(T, 'p:na:1').side, { key: 'na:2', title: 'B', view: 'recent', tone: 'b5' });
+  assert.equal(C.tabSideId(C.tabFind(T, 'p:na:1')), 'p:na:2');
+  assert.deepEqual([C.tabHost(T, 'p:na:2').id, C.tabHost(T, 'p:na:1').id, C.tabHost(T, 'b:7').id, C.tabHost(T, 'p:na:3')], ['p:na:1', 'p:na:1', 'b:7', null]);
+  assert.deepEqual(C.tabAll(T), ['p:na:1', 'p:na:2', 'b:7']);
+  assert.deepEqual(C.tabsGone(S, T), [], 'nobody closed');
+  assert.equal(C.tabJoin(C.tabShow(S, 'b:7'), 'p:na:1', 'p:na:2').on, 'b:7', 'the tab showing stays when it is neither');
+  for (const [a, b] of [['p:na:1', 'p:na:1'], ['p:na:1', 'b:7'], ['b:7', 'p:na:2'], ['p:na:1', 'p:na:9'], ['p:na:9', 'p:na:2'], ['home', 'p:na:2']]) assert.equal(C.tabJoin(S, a, b), S, `${a} ${b}`);
+  const U = C.tabOpen(T, tabP('na:3', 'C'), true);
+  assert.equal(C.tabJoin(U, 'p:na:1', 'p:na:3'), U, 'already split');
+  assert.equal(C.tabJoin(U, 'p:na:3', 'p:na:1'), U, 'a split tab does not join another');
+  // the second player opened again: the split tab shows, with a newer name kept; no tab of their own
+  const V = C.tabOpen(C.tabShow(T, 'b:7'), tabP('na:2', 'B_2', { tone: 'b6' }));
+  assert.deepEqual([tabIds(V), V.on, C.tabFind(V, 'p:na:1').side.title, C.tabFind(V, 'p:na:1').side.tone], [['p:na:1', 'b:7'], 'p:na:1', 'B_2', 'b6']);
+  assert.equal(C.tabOpen(C.tabShow(T, 'b:7'), tabP('na:2', 'B'), true).on, 'b:7');
+  assert.equal(C.tabSet(T, 'p:na:2', { view: 'session' }).list[0].side.view, 'session');
+  assert.equal(C.tabSet(T, 'p:na:2', { title: 'B' }), T);
+});
+
+test('tabSwap trades the two players, tabPart gives the second its tab back and tabClose closes one or both', () => {
+  const S = tabStrip(tabP('na:1', 'A', { view: 'ships' }), tabB(7, 'North'), tabP('na:2', 'B', { view: 'recent' }));
+  const T = tabFrozen(C.tabShow(C.tabJoin(S, 'p:na:1', 'p:na:2'), 'p:na:1'));
+  const W = C.tabSwap(T, 'p:na:1');
+  assert.deepEqual([tabIds(W), W.on], [['p:na:2', 'b:7'], 'p:na:2']);
+  assert.deepEqual([W.list[0].title, W.list[0].view, W.list[0].side], ['B', 'recent', { key: 'na:1', title: 'A', view: 'ships', tone: '' }]);
+  assert.deepEqual(C.tabsGone(T, W), []);
+  assert.deepEqual(C.tabsSave(C.tabSwap(W, 'p:na:2')), C.tabsSave(T), 'swapped twice');
+  const P = C.tabPart(T, 'p:na:1');
+  assert.deepEqual([tabIds(P), P.on, 'side' in P.list[0]], [['p:na:1', 'p:na:2', 'b:7'], 'p:na:1', false]);
+  assert.deepEqual([P.list[1].title, P.list[1].view], ['B', 'recent']);
+  // both close together; the second player alone leaves the first with no side
+  const X = C.tabClose(T, 'p:na:1');
+  assert.deepEqual([tabIds(X), X.on, C.tabsGone(T, X)], [['b:7'], 'b:7', ['p:na:1', 'p:na:2']]);
+  const Y = C.tabClose(T, 'p:na:2');
+  assert.deepEqual([tabIds(Y), Y.on, 'side' in Y.list[0], C.tabsGone(T, Y)], [['p:na:1', 'b:7'], 'p:na:1', false, ['p:na:2']]);
+});
+
+test('tabPart past TAB_MAX makes room with the tab shown longest ago, never one of the two', () => {
+  let S = C.tabsNew();
+  for (let i = 1; i <= 12; i++) S = C.tabOpen(S, tabP('na:' + i, 'P' + i));
+  S = C.tabJoin(C.tabShow(S, 'p:na:1'), 'p:na:1', 'p:na:12');
+  S = C.tabOpen(S, tabB(7, 'North'));
+  assert.equal(S.list.length, 12);
+  const P = C.tabPart(S, 'p:na:1');
+  assert.equal(P.list.length, 12);
+  assert.deepEqual(C.tabsGone(S, P), ['p:na:2']);
+  assert.deepEqual(tabIds(P).slice(0, 2), ['p:na:1', 'p:na:12']);
+});
+
+test('tabsSave and tabsLoad keep a split, read a strip of version 1 and drop a damaged side', () => {
+  const S = C.tabTwo(C.tabJoin(tabStrip(tabP('na:1', 'A', { view: 'ships' }), tabP('na:2', 'B', { tone: 'b4' }), tabB(7, 'North', { view: 'score' })), 'p:na:1', 'p:na:2'), 'b:7', 'armor');
+  const kept = JSON.parse(JSON.stringify(C.tabsSave(S)));
+  assert.equal(kept.v, 2);
+  assert.deepEqual(kept.list.map(t => t.side), [{ key: 'na:2', title: 'B', view: '', tone: 'b4' }, { view: 'armor' }]);
+  assert.deepEqual(C.tabsSave(C.tabsLoad(kept)), C.tabsSave(S));
+  assert.deepEqual(tabIds(C.tabsLoad({ v: 1, on: 'b:7', list: [{ kind: 'battle', key: '7', title: 'North' }] })), ['b:7']);
+  const T = C.tabsLoad({ v: 2, on: 'p:na:2', list: [
+    { kind: 'player', key: 'na:1', title: 'A', side: { key: 'na:2', title: 'B' } },
+    { kind: 'player', key: 'na:2', title: 'B again', side: { key: 'na:3' } },          // already beside A: goes to that tab
+    { kind: 'player', key: 'na:4', title: 'D', side: { key: 'na:4' } },                 // beside itself
+    { kind: 'player', key: 'na:5', title: 'E', side: { key: {} } },
+    { kind: 'player', key: 'na:6', title: 'F', side: 'na:7' },
+    { kind: 'battle', key: '7', title: 'North', view: 'score', side: { view: 'score' } },
+    { kind: 'battle', key: '8', title: 'South', view: 'score', side: { view: '<img>' } },
+    { kind: 'player', key: 'na:1', title: 'A once more', side: { key: 'na:9' } },
+  ] });
+  assert.deepEqual(T.list.map(t => [t.id, t.title, t.side ? t.side.key || t.side.view : '']), [['p:na:1', 'A once more', 'na:2'], ['p:na:4', 'D', ''], ['p:na:5', 'E', ''], ['p:na:6', 'F', ''], ['b:7', 'North', ''], ['b:8', 'South', '']]);
+  assert.equal(T.list[0].side.title, 'B again');
+  assert.equal(T.on, 'home', 'a second player is not a tab to show');
+});
+
+test('tabTrade puts another open player on one side and gives the one who was there their place', () => {
+  const S = tabFrozen(C.tabShow(C.tabJoin(tabStrip(tabP('na:1', 'A'), tabP('na:2', 'B'), tabB(7, 'North'), tabP('na:3', 'C', { view: 'ships' })), 'p:na:1', 'p:na:2'), 'p:na:1'));
+  const R = C.tabTrade(S, 'p:na:1', 'b', 'p:na:3');
+  assert.deepEqual([tabIds(R), R.on, R.list[0].side.key, R.list[0].side.view, R.list[2].title], [['p:na:1', 'b:7', 'p:na:2'], 'p:na:1', 'na:3', 'ships', 'B']);
+  const L = C.tabTrade(S, 'p:na:1', 'a', 'p:na:3');
+  assert.deepEqual([tabIds(L), L.on, L.list[0].title, L.list[0].side.key, L.list[2].title], [['p:na:3', 'b:7', 'p:na:1'], 'p:na:3', 'C', 'na:2', 'A']);
+  assert.deepEqual([C.tabsGone(S, R), C.tabsGone(S, L)], [[], []]);
+  for (const [id, w, o] of [['p:na:1', 'c', 'p:na:3'], ['p:na:1', 'b', 'b:7'], ['p:na:1', 'b', 'p:na:1'], ['p:na:3', 'b', 'p:na:1'], ['p:na:1', 'b', 'p:na:9']]) assert.equal(C.tabTrade(S, id, w, o), S, `${id} ${w} ${o}`);
+});
+
+test('pairBar sets two players side by side against the larger figure', () => {
+  assert.deepEqual(C.pairBar(50, 25), { a: 100, b: 50, lead: 'a', diff: 25 });
+  assert.deepEqual(C.pairBar(1, 4, true), { a: 25, b: 100, lead: 'a', diff: 3 }, 'lower is better');
+  assert.deepEqual(C.pairBar(3, 3), { a: 100, b: 100, lead: '', diff: 0 });
+  assert.deepEqual(C.pairBar(null, 7), { a: 0, b: 100, lead: '', diff: 0 }, 'one figure: nobody leads');
+  assert.deepEqual(C.pairBar(0, 0), { a: 0, b: 0, lead: '', diff: 0 });
+  assert.equal(C.pairBar(undefined, NaN), null);
+});

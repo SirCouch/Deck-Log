@@ -28,6 +28,14 @@ analysed as soon as it ends.
   drawing tools on the right; Armour has the ship and its salvos on the left and the salvo's
   figures on the right; Compare has the two players and everyone in the battle on the left, one
   section in the middle and that section's figures on the right.
+- Side by side (Ctrl \, or the button beside +): a battle shows two of its views at once, say
+  the Scoreboard beside the Replay, and a player is set beside the player whose tab you looked at
+  before, both in one tab. Linked, the two sides follow each other: the player picked on the
+  Scoreboard is ringed on the Replay map, and two players' lists are sorted and filtered together,
+  with a ship picked in one picked in the other and both players' figures in it compared under
+  them. **Swap sides**, **Change** on a player's side to put another open player there, drag the
+  line between the sides to share the width, and **Close split** (or Ctrl \ again) for one tab
+  each.
 - Every ship: battles, win rate, damage, kills, PR and DR, filtered by name, class, tier and
   battles; its inspector sets win rate, damage and kills against the server average for that ship
   and lists the ship's records, and opens the analysed battles you had in it
@@ -91,8 +99,9 @@ Then:
 
 Keyboard: Ctrl K puts the cursor in the find box, Ctrl comma opens Settings,
 Ctrl W closes the tab showing, Ctrl Tab and Ctrl Shift Tab go to the next and the
-previous tab, Ctrl 1 to 8 go to a tab by its place (Ctrl 9 to the last one). The
-middle mouse button closes a tab too.
+previous tab, Ctrl 1 to 8 go to a tab by its place (Ctrl 9 to the last one), Ctrl \
+sets two players or two views of a battle side by side and back again. The middle mouse button
+closes a tab too.
 
 ## What the app does in the background
 
@@ -438,8 +447,8 @@ src/preload/    the nine-method bridge the page may call
 src/renderer/   the page: index.html, app.css, calc.js (pure maths), app.js (stats), frame.js (tab strip,
                 status bar, find box, Settings), replays.js, match.js,
                 inspect.js (the scoreboard), render.js (the Replay tab), library.js (the Battles tab:
-                battle list, session), heatmap.js (its Maps view),
-                skillgrid.js (captain skill costs)
+                battle list, session), heatmap.js (its Maps view), home.js (Home),
+                split.js (side by side), skillgrid.js (captain skill costs)
 replay/         analysis worker, engine.zip, defs/ per game version, Pyodide runtime
 tools/replay/   engine source and the script that rebuilds replay/
 tools/ui/       screenshots of every screen and a scripted walk through the tabs, for checking layout work

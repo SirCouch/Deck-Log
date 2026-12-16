@@ -31,7 +31,10 @@ const SHIP_FIELDS = ['ship_id', 'last_battle_time']
   .concat(...['pvp_solo', 'pvp_div2', 'pvp_div3'].map(m => CORE.concat(RATE).map(f => m + '.' + f))).join(',');
 
 /* ---------- small helpers ---------- */
-const $ = (s, r = document) => r.querySelector(s);
+// An element by selector. Side by side (split.js) shows two of most things: the side being worked on (LIVE)
+// is looked in first, so the code that draws one side finds that side's elements by their ids as before.
+let LIVE = null;
+const $ = (s, r) => r ? r.querySelector(s) : (LIVE && LIVE.querySelector(s)) || document.querySelector(s);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const int = n => Math.round(n).toLocaleString('en-US');
@@ -511,7 +514,8 @@ function sessionBases(p) {       // earlier snapshots that differ from what is o
 }
 
 /* ---------- rendering ---------- */
-const app = $('#app');
+const APP = $('#app');
+let app = APP;                           // where the view showing is drawn: #app, or one side of side by side (split.js)
 function modeShips(p) { return p.ships.filter(s => s[state.mode][0] > 0).map(s => ({ id: s.id, s: s[state.mode], r: s.r ? s.r[state.mode] : null, src: s })); }
 const TYPE_ONE = { DD: 'Destroyer', CA: 'Cruiser', BB: 'Battleship', CV: 'Aircraft carrier', SS: 'Submarine' };
 const tierName = k => k ? (k === 11 ? 'Superships' : 'Tier ' + ROMAN[k]) : 'Unlisted ships';
@@ -522,6 +526,8 @@ const lossWord = n => `${int(n)} loss${n === 1 ? '' : 'es'}`;
 // scroll back where this tab had them.
 function render() { frDraw(); renderView(); frAfter(); }
 function renderView() {
+  if (spShow()) { $('#banner').innerHTML = ''; renderFoot(); spDraw(); return; }      // two players, or two views of a battle (split.js)
+  spDone();
   frPane('fr-head', '');                             // only a battle's tab has the bar across its panes
   if (state.view === 'match') { $('#banner').innerHTML = ''; renderFoot(); mtDraw(); return; }     // the battle, both teams, the player picked (match.js)
   if (state.view === 'replays') {
@@ -544,22 +550,21 @@ function renderView() {
   if (FR.strip.on === 'home') { hoDraw(); return; }  // the account at a glance, or the welcome (home.js)
   const p = state.player;
   document.title = p && p.nick && !p.pending ? `${p.nick} - Deck Log` : 'Deck Log';
-  if (!p || p.pending) {
-    frPanes();
-    app.innerHTML = !p ? '' : `<div class="who"><div><h1>${esc(p.nick || 'Loading')}</h1><p class="who-meta">${state.loading ? `<span><i class="spin"></i>${p.replay ? 'Reading your replays' : 'Loading from Wargaming'}</span>` : `<span>Not loaded</span><span>${p.replay ? 'From your replays' : REGIONS[p.region].label + ' server'}</span>`}</p></div>
-      ${state.loading ? '' : '<button class="btn" data-act="refresh">Try again</button>'}</div>`;
-    return;
-  }
+  if (!p || p.pending) { frPanes(); app.innerHTML = plWaiting(p); return; }
   if (!p.hidden && recentMine(p).length) libBackfill();      // battles stored before the server averages arrived get their MC now
   // a player's tab: the rail on the left, the view picked in the middle and its inspector on the right
   frPane('fr-left', plRail(p), 'Player');
   $('.fr-page').classList.add('fit');
   renderTab();
 }
+// A player whose first load has not finished: loading, or not loaded with a way to try again.
+const plWaiting = p => !p ? '' : `<div class="who"><div><h1>${esc(p.nick || 'Loading')}</h1><p class="who-meta">${state.loading ? `<span><i class="spin"></i>${p.replay ? 'Reading your replays' : 'Loading from Wargaming'}</span>` : `<span>Not loaded</span><span>${p.replay ? 'From your replays' : REGIONS[p.region].label + ' server'}</span>`}</p></div>
+  ${state.loading ? '' : '<button class="btn" data-act="refresh">Try again</button>'}</div>`;
 // The rail again, for a change in how far a load has got. It is written only when it differs.
 function renderStatus() {
   const p = state.player;
-  if (state.view === 'stats' && p && !p.pending) frPane('fr-left', plRail(p), 'Player');
+  if (spShow()) spHeads();                           // side by side: each side's heading has it
+  else if (state.view === 'stats' && p && !p.pending) frPane('fr-left', plRail(p), 'Player');
 }
 function renderBanner() {
   const el = $('#banner');
@@ -594,6 +599,17 @@ function plRail(p) {
   const who = `<div class="rl-who"><h1>${p.clan ? `<span class="tag" title="${esc(p.clan.name)}">[${esc(p.clan.tag)}]</span>` : ''}${esc(p.nick)}</h1><p class="rl-meta" id="status">${plMeta(p)}</p>`;
   const refresh = state.demo ? '' : '<button class="btn" data-act="refresh">Refresh</button>';
   if (p.hidden) return `<div class="rl">${who}</div><div class="rl-ctl">${refresh}</div></div>`;
+  const F = plFigures(p), d = F.d;
+  return `<div class="rl">${who}
+    <p class="rl-line">${d.b ? `${plural(d.b, 'battle')} · ${pct(d.wr, 2)} won · ${int(d.dmg)} damage · ${dec(d.fr)} kills` : 'No Random battles on record'}</p></div>
+    <div class="rl-ctl"><div class="seg" role="group" aria-label="Random battles, grouping">${Object.entries(MODES).map(([k, v]) => `<button data-act="mode" data-v="${k}" aria-pressed="${state.mode === k}">${v}</button>`).join('')}</div>${refresh}</div>
+    <div class="rl-rates">${F.rates}</div>
+    <dl class="rl-stats">${F.stats}</dl>
+    <nav class="rl-nav" aria-label="Views">${F.nav}</nav></div>`;
+}
+// What the rail shows of a player, and the heading of a side of side by side (split.js): the three ratings,
+// the career figures and the views, for the grouping picked.
+function plFigures(p) {
   const items = modeShips(p), d = derive(items.reduce((t, it) => add(t, it.s), Z()));
   const pr = prOf(items), dr = drFrom(state.expected, state.extra, items), recorded = recentMine(p).length, mc = mcMean(mcBattles(p), state.mode);
   const none = state.expected ? 'Needs a battle in a ship with known server averages' : 'Waiting for the server averages from WoWS Numbers';
@@ -605,12 +621,10 @@ function plRail(p) {
   const st = (label, v, band) => `<div><dt>${label}</dt><dd>${v}${band ? `<i class="dot" style="--c:${band.c}" title="${band.name}"></i>` : ''}</dd></div>`;
   const S = sessionNow(p), sd = S && S.tot[0] ? derive(S.tot) : null;
   const count = { ships: int(items.length), session: sd ? `${int(sd.w)}${dash}${int(sd.b - sd.w)}` : '' };
-  return `<div class="rl">${who}
-    <p class="rl-line">${d.b ? `${plural(d.b, 'battle')} · ${pct(d.wr, 2)} won · ${int(d.dmg)} damage · ${dec(d.fr)} kills` : 'No Random battles on record'}</p></div>
-    <div class="rl-ctl"><div class="seg" role="group" aria-label="Random battles, grouping">${Object.entries(MODES).map(([k, v]) => `<button data-act="mode" data-v="${k}" aria-pressed="${state.mode === k}">${v}</button>`).join('')}</div>${refresh}</div>
-    <div class="rl-rates">${rates}</div>
-    <dl class="rl-stats">${st('Battles', int(d.b || 0))}${st('Win rate', d.b ? pct(d.wr, 2) : dash, d.b ? PR_BANDS[wrBand(d.wr)] : null)}${st('Avg damage', d.b ? int(d.dmg) : dash)}${st('Avg kills', d.b ? dec(d.fr) : dash)}${st('Kills per death', d.b && d.kd != null ? dec(d.kd) : dash)}${st('Survived', d.b ? pct(d.sv) : dash)}</dl>
-    <nav class="rl-nav" aria-label="Views">${Object.entries(TABS).map(([k, v]) => `<button data-act="tab" data-v="${k}"${state.tab === k ? ' aria-current="page"' : ''}>${v}${count[k] ? `<span class="n">${count[k]}</span>` : ''}</button>`).join('')}</nav></div>`;
+  return { d,
+    rates,
+    stats: `${st('Battles', int(d.b || 0))}${st('Win rate', d.b ? pct(d.wr, 2) : dash, d.b ? PR_BANDS[wrBand(d.wr)] : null)}${st('Avg damage', d.b ? int(d.dmg) : dash)}${st('Avg kills', d.b ? dec(d.fr) : dash)}${st('Kills per death', d.b && d.kd != null ? dec(d.kd) : dash)}${st('Survived', d.b ? pct(d.sv) : dash)}`,
+    nav: Object.entries(TABS).map(([k, v]) => `<button data-act="tab" data-v="${k}"${state.tab === k ? ' aria-current="page"' : ''}>${v}${count[k] ? `<span class="n">${count[k]}</span>` : ''}</button>`).join('') };
 }
 
 /* ----- the view in the middle and its inspector ----- */
@@ -626,6 +640,7 @@ function renderTab() {
 // first row until another is picked, and ✕ closes the inspector until a row is picked again.
 const PL = { side: '' };        // what the inspector last showed, so another pick starts it at the top
 function plSideDraw() {
+  if (spShow()) { spPickDraw(); return; }            // side by side has no inspector: the bar under both sides shows the pick
   const p = state.player, open = state.view === 'stats' && p && !p.pending && !p.hidden && !state.shut[state.tab];
   const s = open ? (state.tab === 'ships' ? shipSide(p) : state.tab === 'recent' ? daySide(p) : state.tab === 'session' ? sessSide(p) : ovSide(p)) : null;
   const key = s ? `${state.ctx.id} ${state.tab} ${s.key}` : '';
@@ -635,7 +650,7 @@ function plSideDraw() {
 }
 // A pick changes only the marks in the view, not the view itself, so the focus and scroll stay put.
 function plMark(act, v) {
-  document.querySelectorAll(`#app [data-act="${act}"]`).forEach(el => el.setAttribute(el.tagName === 'TR' ? 'aria-current' : 'aria-pressed', String(el.dataset.v === v)));
+  app.querySelectorAll(`[data-act="${act}"]`).forEach(el => el.setAttribute(el.tagName === 'TR' ? 'aria-current' : 'aria-pressed', String(el.dataset.v === v)));
 }
 const sdHead = (title, sub, extra, x = 'sd-x') => `<div class="sd-head"><div class="sd-title"><h2>${title}</h2>${sub ? `<p>${sub}</p>` : ''}</div>${extra || ''}<button class="sd-x" data-act="${x}" aria-label="Close the inspector" title="Close">✕</button></div>`;
 const sdSec = (title, body) => body ? `<section class="sd-sec"><h3>${title}</h3>${body}</section>` : '';
@@ -673,10 +688,10 @@ function ovTable(title, sub, groups, O, B) {
     const d = derive(g.s);
     return `<tr class="row" data-act="ov-pick" data-v="${g.key}" tabindex="0" aria-current="${g === O.pick}"><td>${g.label}</td>
       <td class="pl-sh"><span class="pl-share"><i style="width:${(d.b / max * 100).toFixed(1)}%"></i></span>${pct(d.b / O.total * 100)}</td>
-      <td>${int(d.b)}</td><td>${wrCell(d.wr)}</td><td>${int(d.dmg)}</td><td>${dec(d.fr)}</td><td class="wd">${pct(d.sv)}</td><td>${prChip(prOf(g.items))}</td><td>${prChip(drOf(g.items))}</td>${B.length ? `<td>${inChip(mcOf(B, g.items))}</td>` : ''}</tr>`;
+      <td>${int(d.b)}</td><td>${wrCell(d.wr)}</td><td>${int(d.dmg)}</td><td class="nw">${dec(d.fr)}</td><td class="wd">${pct(d.sv)}</td><td>${prChip(prOf(g.items))}</td><td>${prChip(drOf(g.items))}</td>${B.length ? `<td>${inChip(mcOf(B, g.items))}</td>` : ''}</tr>`;
   }).join('');
   return `<section class="pl-sec"><h2>${title}</h2>${sub ? `<p class="pl-sub">${sub}</p>` : ''}
-    <table class="pl-t"><thead><tr><th>${title === 'By tier' ? 'Tier' : 'Class'}</th><th class="pl-sh">Share of battles</th><th>Battles</th><th>Win rate</th><th>Damage</th><th>Kills</th><th class="wd">Survived</th><th title="${esc(RATE_TITLE.PR)}">PR</th><th title="${esc(RATE_TITLE.DR)}">DR</th>${B.length ? `<th title="${esc(RATE_TITLE.MC)}">MC</th>` : ''}</tr></thead><tbody>${rows}</tbody></table></section>`;
+    <table class="pl-t"><thead><tr><th>${title === 'By tier' ? 'Tier' : 'Class'}</th><th class="pl-sh">Share of battles</th><th>Battles</th><th>Win rate</th><th>Damage</th><th class="nw">Kills</th><th class="wd">Survived</th><th title="${esc(RATE_TITLE.PR)}">PR</th><th title="${esc(RATE_TITLE.DR)}">DR</th>${B.length ? `<th title="${esc(RATE_TITLE.MC)}">MC</th>` : ''}</tr></thead><tbody>${rows}</tbody></table></section>`;
 }
 // The last seven days against every battle before them, from Wargaming's daily history.
 function weekBlock(p) {
@@ -748,7 +763,7 @@ function shipsList(p) {
   });
   const get = SORTS[state.sort.k] || SORTS.b, dir = state.sort.d;
   rows.sort((a, b) => { const x = get(a), y = get(b); return x < y ? -dir : x > y ? dir : b.d.b - a.d.b; });
-  return { rows, B, pick: rows.find(it => it.id === state.open) || rows[0] || null };
+  return { rows, B, pick: rows.find(it => it.id === state.open) || (spShow() && state.open != null ? null : rows[0]) || null };      // side by side: a ship the other player picked is not marked here when this one has none
 }
 function shipsShell() {
   const f = state.filter, p = state.player;
@@ -760,13 +775,13 @@ function shipsShell() {
     <select class="ctl" id="f-min" aria-label="Minimum battles">${[[1, 'Any battles'], [10, '10+ battles'], [50, '50+ battles'], [100, '100+ battles']].map(o => opt(o[0], o[1], f.min)).join('')}</select>
     <span class="pl-count" id="count"></span>
   </div>
-  <table id="ships" class="pl-t"><thead><tr>${thSort('name', 'Ship')}${thSort('b', 'Battles')}${thSort('wr', 'Win rate')}${thSort('dmg', 'Damage')}${thSort('fr', 'Kills')}${thSort('sv', 'Survived', 'wd')}${p.replay ? '' : thSort('xp', 'XP', 'wd')}${thSort('last', 'Last battle', 'wd')}${thSort('pr', 'PR')}${thSort('dr', 'DR')}${mcBattles(p).length ? thSort('mc', 'MC') : ''}</tr></thead><tbody></tbody></table>`;
+  <table id="ships" class="pl-t"><thead><tr>${thSort('name', 'Ship')}${thSort('b', 'Battles')}${thSort('wr', 'Win rate')}${thSort('dmg', 'Damage')}${thSort('fr', 'Kills', 'nw')}${thSort('sv', 'Survived', 'wd')}${p.replay ? '' : thSort('xp', 'XP', 'wd')}${thSort('last', 'Last battle', 'wd')}${thSort('pr', 'PR')}${thSort('dr', 'DR')}${mcBattles(p).length ? thSort('mc', 'MC') : ''}</tr></thead><tbody></tbody></table>`;
 }
 function renderShipRows() {
   const p = state.player, tb = $('#ships tbody');
   if (!tb) return;
   const { rows, B, pick } = shipsList(p), dir = state.sort.d;
-  document.querySelectorAll('#ships th button').forEach(b => {
+  app.querySelectorAll('#ships th button').forEach(b => {
     if (b.dataset.v === state.sort.k) b.setAttribute('aria-sort', dir < 0 ? 'descending' : 'ascending'); else b.removeAttribute('aria-sort');
   });
   $('#count').textContent = rows.length ? `${plural(rows.length, 'ship')} · ↑ ↓ to move` : 'No ships match these filters.';
@@ -774,7 +789,7 @@ function renderShipRows() {
     const d = it.d;
     return `<tr class="row" data-act="ship" data-v="${it.id}" tabindex="0" aria-current="${it === pick}">
       <td class="ship">${shipLine(shipInfo(it.id))}</td>
-      <td>${int(d.b)}</td><td>${wrCell(d.wr)}</td><td>${int(d.dmg)}</td><td>${dec(d.fr)}</td><td class="wd">${pct(d.sv)}</td>${p.replay ? '' : `<td class="wd">${int(d.xp)}</td>`}<td class="wd">${ago(it.src.last)}</td><td>${prChip(it.pr)}</td><td>${prChip(it.dr)}</td>${B.length ? `<td>${inChip(it.mc)}</td>` : ''}</tr>`;
+      <td>${int(d.b)}</td><td>${wrCell(d.wr)}</td><td>${int(d.dmg)}</td><td class="nw">${dec(d.fr)}</td><td class="wd">${pct(d.sv)}</td>${p.replay ? '' : `<td class="wd">${int(d.xp)}</td>`}<td class="wd">${ago(it.src.last)}</td><td>${prChip(it.pr)}</td><td>${prChip(it.dr)}</td>${B.length ? `<td>${inChip(it.mc)}</td>` : ''}</tr>`;
   }).join('');
   plSideDraw();
 }
@@ -817,6 +832,7 @@ const metricSpan = (m, ref) => typeof m.span === 'function' ? m.span(ref || 0) :
 //    unit (after axis numbers), signs ([above, below] zero, or none), span (days in the line), ref ({ v, name } or none),
 //    when ((key, long) -> date text), today (today's key)
 function trendChart(id, o) {
+  id += spTag();                                   // side by side: the right side's chart has ids of its own
   const { pts, dom } = o, N = pts.length, H = 240, L = 52, R = 58, T = 12, B = 26;
   const W = Math.round(o.width || Math.max(480, Math.min(1000, app.clientWidth || 640)));      // drawn at the width it shows at, so the text is its real size
   const X = i => N > 1 ? L + i / (N - 1) * (W - L - R) : (L + W - R) / 2;
@@ -1208,7 +1224,7 @@ document.addEventListener('keydown', e => {
   const el = e.target;
   if ((e.key === 'Enter' || e.key === ' ') && el.matches && el.matches('tr.row')) { e.preventDefault(); el.click(); }
   if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && el.matches && el.matches('tr.row') && PICKS.includes(el.dataset.act) && !e.altKey && !e.ctrlKey) {
-    const pane = el.closest('.fr-main, .fr-side'), rows = pane ? [...pane.querySelectorAll(`tr.row[data-act="${el.dataset.act}"]`)] : [];
+    const pane = el.closest('.sp-body, .fr-main, .fr-side'), rows = pane ? [...pane.querySelectorAll(`tr.row[data-act="${el.dataset.act}"]`)] : [];
     const to = rows[rows.indexOf(el) + (e.key === 'ArrowDown' ? 1 : -1)];
     e.preventDefault();
     if (to) { to.focus(); to.click(); }

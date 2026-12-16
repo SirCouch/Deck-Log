@@ -855,6 +855,7 @@ th.pl-sh,td.pl-sh{width:26%;text-align:left}
 .pl-card .btn{align-self:flex-start}
 .fit .days{height:84px;margin-top:10px}
 @container main (max-width:819px){.fit .wd{display:none}}
+@container main (max-width:559px){.fit .nw{display:none}}
 @container main (max-width:640px){.pl-stats{grid-template-columns:repeat(3,minmax(0,1fr))}.pl-stats div:nth-child(4){padding-left:0}}
 
 .sd-head{display:flex;align-items:flex-start;gap:8px}
@@ -1295,3 +1296,121 @@ th.pl-sh,td.pl-sh{width:26%;text-align:left}
 .ho-welcome{max-width:72ch;padding-bottom:24px}
 @container main (max-width:899px){.ho{grid-template-columns:minmax(0,1fr)}}
 @container ho (max-width:459px){.ho-t .wd{display:none}}
+
+/* ---------- side by side (split.js): two views of a battle, or two players, in the middle pane ----------
+   The split fills the middle pane, which does not scroll: each side scrolls on its own, under its heading.
+   A bar of controls runs over both sides and, for two players, the ship picked is compared under them.
+   Each side is a container (main), so a view's width rules follow its side. Classes: sp-. */
+:root{--sp-a:#2F7FB3;--sp-b:#A8740A}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--sp-a:#5AA6D6;--sp-b:#F0C36A}}
+:root[data-theme="dark"]{--sp-a:#5AA6D6;--sp-b:#F0C36A}
+.fr-main:has(>.fr-page>#app>.sp){overflow:hidden}
+.fr-page:has(>#app>.sp){display:flex;flex-direction:column;height:100%;padding-bottom:0}
+.fr-page:has(>#app>.sp)>.foot,.fr-page:has(>#app>.sp)>#banner{display:none}
+#app:has(>.sp){flex:1;min-height:0}
+.sp{display:flex;flex-direction:column;height:100%;container:sp / size}
+.sp-bar{flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin:0 -16px;padding:8px 16px;border-bottom:1px solid var(--line-soft)}
+.sp-lbl{display:flex;align-items:center;gap:8px;font-weight:600;white-space:nowrap}
+.sp-lbl .fr-two{color:var(--accent)}
+.sp-link{height:28px;padding:0 11px;background:none;border:1px solid var(--line);border-radius:6px;color:var(--muted);font-weight:600;white-space:nowrap}
+.sp-link:hover{color:var(--text)}
+.sp-link[aria-pressed="true"]{border-color:var(--accent);color:var(--accent)}
+.sp-said{flex:1 1 220px;min-width:0;color:var(--muted)}
+.sp-said b{color:var(--text);font-weight:600}
+.sp-bar .ctl{height:28px}
+.sp-q{width:190px}
+.sp-bar .seg button{padding:3px 8px}
+.sp-end{display:flex;gap:8px;margin-left:auto}
+.sp-bar .btn{height:28px;padding:0 11px}
+.sp-two{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,var(--sp-w,50%)) 9px minmax(0,1fr);margin:0 -16px}
+.sp-side{min-width:0;min-height:0;display:flex;flex-direction:column;container:side / inline-size}
+.sp-h{flex:none;display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:6px 16px;padding:10px 16px 0;border-bottom:1px solid var(--line-soft);box-shadow:inset 0 2px 0 transparent}
+.sp-side.live .sp-h{box-shadow:inset 0 2px 0 var(--accent)}
+/* no padding on top: a sticky table heading sticks inside a scroller's padding, and rows would show above it */
+.sp-body{flex:1;min-height:0;overflow:auto;padding:0 16px 20px;container:main / inline-size}
+.sp-body::before{content:"";display:block;height:12px}
+.sp-grip{display:flex;align-items:center;justify-content:center;cursor:col-resize;border-inline:4px solid transparent;background:var(--line-soft);background-clip:padding-box;touch-action:none}
+.sp-grip i{flex:none;width:5px;height:30px;border:1px solid var(--line);border-radius:3px;background:var(--surface)}
+.sp-grip:hover i,.sp-grip.drag i,.sp-grip:focus-visible i{border-color:var(--accent);background:var(--accent)}
+.sp-grip:focus-visible{outline:0}
+/* a battle's side: its result, map and views */
+.sp-who{display:flex;align-items:center;gap:6px 10px;min-width:0;padding-bottom:8px}
+.sp-who h2{font:600 22px/1.1 var(--display);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sp-h .bt-tabs{gap:14px}
+.sp-h .bt-tabs button{padding:6px 1px 8px}
+/* a player's side: who, the three ratings, the career figures, the views */
+.sp-pl .sp-h{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;align-items:stretch}
+.sp-pl .sp-who{padding-bottom:0}
+.sp-nm{flex:1;min-width:0}
+.sp-nm h2{font-size:24px}
+.sp-nm .tag{color:var(--muted);margin-right:5px}
+.sp-meta{display:flex;flex-wrap:wrap;color:var(--muted);font-size:12px}
+.sp-meta span{white-space:nowrap}
+.sp-meta span:not(:last-child)::after{content:"·";margin:0 6px}
+.sp-chg{flex:none;width:auto;max-width:150px;height:28px}
+.sp-key{flex:none;display:inline-block;width:10px;height:10px;border-radius:2px;background:var(--sp-a)}
+.sp-key.sp-kb{background:var(--sp-b)}
+.sp-who>.sp-key{width:12px;height:12px;align-self:flex-start;margin-top:8px}
+/* the rail's own narrow rules (container fr) place these in its grid areas: not here */
+.sp-rates.rl-rates,.sp-stats.rl-stats,.sp-nav.rl-nav{grid-area:auto}
+.sp-rates.rl-rates{flex-direction:row;gap:16px}
+.sp-rates .rl-rate{flex:1 1 0;min-width:0;width:auto}
+.sp-rates .rl-v{font-size:24px}
+.sp-rates .rl-sub{display:none}
+.sp-stats.rl-stats{display:grid;grid-template-columns:repeat(6,minmax(0,1fr))}
+.sp-stats.rl-stats div,.sp-stats.rl-stats div:nth-child(odd){padding:5px 0 5px 10px}
+.sp-stats.rl-stats div:first-child{padding-left:0}
+.sp-stats dt{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sp-stats.rl-stats dd{font-size:17px}
+.sp-nav.rl-nav{flex-direction:row;flex-wrap:wrap;gap:2px 14px}
+.sp-nav.rl-nav button{height:auto;padding:6px 1px 8px;border-radius:0;background:none;justify-content:flex-start}
+.sp-nav.rl-nav button[aria-current="page"]{background:none;color:var(--text);box-shadow:inset 0 -2px 0 var(--accent)}
+.sp-nav .n{margin-left:5px}
+@container side (max-width:599px){
+  .sp-stats.rl-stats{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .sp-stats.rl-stats div:nth-child(4){padding-left:0}
+  .sp-rates .rl-band{display:none}
+}
+/* the filter and class are in the bar over both sides */
+.sp-body #f-q,.sp-body .pl-bar>[aria-label="Ship class"]{display:none}
+/* what is picked, marked in the side's colour */
+.sp-side.sp-ka tr.row[aria-current="true"] td:first-child{box-shadow:inset 3px 0 0 var(--sp-a)}
+.sp-side.sp-kb tr.row[aria-current="true"] td:first-child{box-shadow:inset 3px 0 0 var(--sp-b)}
+.rv-ring{fill:none;stroke:var(--accent)}
+/* two players: the ship picked, both players' figures in it */
+.sp-pick{flex:none;margin:0 -16px;padding:10px 16px 12px;border-top:1px solid var(--line-soft);background:var(--surface)}
+.sp-pk-h{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 14px}
+.sp-pk-h h3{font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.05em}
+.sp-ship{font-weight:600}
+.sp-note{color:var(--muted)}
+.sp-leg{display:flex;gap:14px;margin-left:auto;color:var(--muted)}
+.sp-leg span{display:flex;align-items:center;gap:6px}
+.sp-pk-g{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px 28px;align-items:center;margin-top:8px}
+.sp-prs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 28px}
+.sp-pr{display:grid;grid-template-columns:76px 62px minmax(40px,1fr) 62px 74px;align-items:center;gap:8px}
+.sp-pl{color:var(--muted);font-size:12px}
+.sp-pr b{font:600 16px/1 var(--display);text-align:right}
+.sp-pr b.sp-kb{text-align:left}
+.sp-pb{display:flex;flex-direction:column;gap:2px}
+.sp-pb i{display:block;height:5px;border-radius:2px;background:var(--sp-a)}
+.sp-pb i.sp-kb{background:var(--sp-b)}
+.sp-pd{font-size:12px;font-weight:600;white-space:nowrap}
+.sp-pd.sp-ka{color:var(--sp-a)}.sp-pd.sp-kb{color:var(--sp-b)}
+.sp-chips{display:flex;gap:18px}
+.sp-chips .sd-lbl{display:flex;align-items:center;gap:6px}
+@container main (max-width:1099px){.sp-prs{grid-template-columns:minmax(0,1fr)}.sp-pk-g{grid-template-columns:minmax(0,1fr)}}
+/* a short window: the career figures and the PR chips go, so the lists keep some rows */
+@container sp (max-height:619px){
+  .sp-stats.rl-stats,.sp-chips{display:none}
+  .sp-pl .sp-h{gap:6px}
+  .sp-pick{padding-block:8px}
+  .sp-pk-g{margin-top:4px}
+}
+/* a narrow middle: one side over the other */
+@container main (max-width:719px){
+  .sp-two{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) minmax(0,1fr)}
+  .sp-grip{display:none}
+  .sp-side.sp-kb{border-top:1px solid var(--line-soft)}
+}
+.fr-open .fr-tab:has(>.fr-two){max-width:300px}
+.fr-tab>.fr-two{flex:none;color:var(--accent)}

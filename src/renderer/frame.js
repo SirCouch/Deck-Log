@@ -28,13 +28,14 @@ const PANES = ['fr-main', 'fr-left', 'fr-side'];
 
 /* ---------- which context is whose ---------- */
 const frHas = c => FR.ctx.get(c.id) === c;                       // its tab is still open
-const frOn = c => frHas(c) && FR.strip.on === c.id;              // and is the one showing
+const frSide = () => tabSideId(tabFind(FR.strip, FR.strip.on));   // the second player of the tab showing, when it is split
+const frOn = c => frHas(c) && (FR.strip.on === c.id || frSide() === c.id);      // and is the one showing, or beside it
 const frPlayers = () => [...FR.ctx.values()].filter(c => c.player && !c.player.pending);
 const frWaiting = () => { const t = tabFind(FR.strip, FR.strip.on); return t && t.kind === 'battle' ? t.title : ''; };
 // The context of a player's tab, opening the tab when there is none. quiet never opens or shows a tab:
-// it answers null for a player that has none.
+// it answers null for a player that has none. A player beside another one has the split tab.
 function frPlayer(key, title, quiet) {
-  const id = tabId('player', key), had = tabFind(FR.strip, id);
+  const id = tabId('player', key), host = tabHost(FR.strip, id), had = host && (host.id === id ? host : host.side);
   let c = FR.ctx.get(id);
   if (!c) {
     if (quiet) return null;
@@ -60,6 +61,7 @@ function frName(c) {
 // The tab showing is about to stop showing: what it needs to come back as it was is put away.
 function frLeave() {
   const id = FR.strip.on, t = tabFind(FR.strip, id);
+  spLeave();                                       // side by side: its left side is the one the page's state points at again
   FR.scroll.set(id, PANES.map(p => $('#' + p).scrollTop));
   frSync();
   if ((t && t.kind === 'battle') || id === 'battles') rpTabLeave(id);
@@ -72,16 +74,21 @@ function frEnter(wake) {
   FR.goto = FR.scroll.get(id) || [0, 0, 0];
   RP.playing = false;
   state.ctx = FR.home;
-  if (t && t.kind === 'battle') { state.view = 'replays'; rpTabEnter(id, t, wake); return; }
+  if (t && t.kind === 'battle') { state.view = 'replays'; rpTabEnter(id, t, wake); spEnter(t); return; }
   RP.cur = null;
   state.view = id === 'match' ? 'match' : id === 'battles' ? 'replays' : 'stats';
   if (id === 'battles' && RP.tab === 'list') rpTabEnter(id);         // the battle picked in its list
-  if (!t) return;
-  let c = FR.ctx.get(id);
-  const fresh = !c;
-  if (fresh) { c = ctxNew(t.view); c.id = id; FR.ctx.set(id, c); }
+  if (!t) { spEnter(null); return; }
+  const c = frCtx(id, t.view), sid = tabSideId(t), d = sid && frCtx(sid, t.side.view);
   state.ctx = c;
-  if (wake && !c.loading && (fresh || c.error)) frWake(t, c);         // never loaded, or the last try failed
+  spEnter(t);
+  for (const [x, k] of [[c, t], [d, t.side]]) if (x && wake && !x.loading && (!x.player || x.error)) frWake(k, x);     // never loaded, or the last try failed
+}
+// The context of player tab id, made when it has none yet: a tab brought back from the last run, a player beside another.
+function frCtx(id, view) {
+  let c = FR.ctx.get(id);
+  if (!c) { c = ctxNew(view); c.id = id; FR.ctx.set(id, c); }
+  return c;
 }
 function frWake(t, c) {
   const nick = c.player ? c.player.nick : t.title, i = t.key.indexOf(':'), region = t.key.slice(0, i), id = +t.key.slice(i + 1);
@@ -89,6 +96,8 @@ function frWake(t, c) {
   else if (REGIONS[region] && id) openPlayer(region, id, nick);
 }
 function frShow(id) {
+  const host = tabHost(FR.strip, id);
+  if (host) id = host.id;                          // a player beside another: their split tab
   if (!tabOrder(FR.strip).includes(id)) return;
   const t = tabFind(FR.strip, id);
   if (state.demo && t && t.kind === 'player' && t.key !== DEMO_KEY) demoEnd().then(render);      // a real player comes forward: the sample goes
@@ -99,31 +108,46 @@ function frShow(id) {
   }
   render();
 }
-// Opens a tab for a player or a battle and shows it, or goes to the tab it has already. tab is what
-// tabOpen takes. quiet only passes a newer title or tone to a tab that is open. Answers the tab's id,
-// or null when there is no such tab. The caller draws.
+// Opens a tab for a player or a battle and shows it, or goes to the tab it has already (for a player beside
+// another, their split tab). tab is what tabOpen takes. quiet only passes a newer title or tone to a tab that
+// is open. Answers the player's or battle's id, or null when there is no such tab. The caller draws.
 function frOpen(tab, quiet) {
-  const id = tabId(tab.kind, String(tab.key)), was = FR.strip, had = tabFind(was, id);
-  if (quiet || was.on === id) {
+  const id = tabId(tab.kind, String(tab.key)), was = FR.strip, had = tabHost(was, id);
+  if (quiet || (had && was.on === had.id)) {
     if (!had) return null;
     FR.strip = tabSet(was, id, tab);
     if (FR.strip !== was) { frDraw(); frKeep(); }
     return id;
   }
-  if (!tabFind(tabOpen(was, tab), id)) return null;               // a key the strip will not take
+  if (!tabHost(tabOpen(was, tab), id)) return null;               // a key the strip will not take
   frLeave();
   FR.strip = tabOpen(FR.strip, tab);
   frForget(tabsGone(was, FR.strip));                              // past twelve, the tab shown longest ago made room
   frEnter(false);
   return id;
 }
+// Closes a tab, both players of a split tab with it; the second player of a split tab closes alone.
 function frClose(id) {
-  if (!tabFind(FR.strip, id)) return;
-  const on = FR.strip.on === id;
+  const host = tabHost(FR.strip, id), was = FR.strip;
+  if (!host) return;
+  const on = FR.strip.on === host.id;
   if (on) frLeave();
   FR.strip = tabClose(FR.strip, id);
-  frForget([id]);
+  frForget(tabsGone(was, FR.strip));
   if (on) { frEnter(true); render(); } else { frDraw(); frKeep(); }
+}
+// The strip changes while its tab shows: f takes a strip and gives the next one (side by side begins or
+// ends, its sides swap). The tab is left and entered again, and what is no longer open is let go. Answers
+// whether anything changed.
+function frTurn(f) {
+  if (f(FR.strip) === FR.strip) return false;
+  frLeave();
+  const was = FR.strip;
+  FR.strip = f(FR.strip);
+  frForget(tabsGone(was, FR.strip));
+  frEnter(true);
+  render();
+  return true;
 }
 function frForget(ids) {
   for (const id of ids) {
@@ -137,7 +161,7 @@ function frReset() {
   FR.home = ctxNew();
   frEnter(false);
 }
-function frTop() { FR.goto = null; $('#fr-main').scrollTop = 0; }
+function frTop() { FR.goto = null; $('#fr-main').scrollTop = 0; if (spShow()) app.scrollTop = 0; }
 function frAfter() {
   if (FR.goto) { PANES.forEach((p, i) => { $('#' + p).scrollTop = FR.goto[i] || 0; }); FR.goto = null; }
   frKeep();
@@ -157,6 +181,7 @@ function frPanes(o) {
 // so its scroll stays put; when it is, the control that had the focus in it has it again.
 function frPane(id, html, label) {
   const el = $('#' + id);
+  if (spShow()) html = '';                          // side by side has the middle only
   el.hidden = !html;
   if (!html) { frPut(id, ''); return; }             // a hidden pane keeps nothing: no stale controls to find or focus
   el.setAttribute('aria-label', label || '');
@@ -171,8 +196,14 @@ function frPane(id, html, label) {
 function frSync() {
   const t = tabFind(FR.strip, FR.strip.on);
   if (!t) return;
-  const c = FR.ctx.get(t.id), view = t.kind === 'battle' ? (RP.cur ? RP.btab : t.view) : c ? c.tab : t.view;
-  FR.strip = tabSet(FR.strip, t.id, { view });
+  if (t.kind === 'battle') {
+    if (!RP.cur) return;
+    const v = spViews();                           // [the left side's, the right side's] when split, else [the view]
+    FR.strip = tabSet(FR.strip, t.id, { view: v[0] });
+    if (v[1]) FR.strip = tabTwo(FR.strip, t.id, v[1]);
+    return;
+  }
+  for (const id of [t.id, tabSideId(t)]) { const c = id && FR.ctx.get(id); if (c) FR.strip = tabSet(FR.strip, id, { view: c.tab }); }
 }
 // The sample player and a battle that was only looked at, not kept, have nothing to come back to.
 const frLasting = t => t.kind === 'battle' ? RP.list.some(x => x.id === t.key) : /^(na|eu|asia):\d{1,15}$|^rp:./.test(t.key);
@@ -211,8 +242,15 @@ function frDraw() {
   const S = FR.strip, sel = id => `role="tab" tabindex="0" data-act="fr-show" data-v="${esc(id)}" aria-selected="${S.on === id}"`;
   frPut('fr-pins', `<div class="fr-tab" ${sel('home')}>Home</div><div class="fr-tab" ${sel('battles')}>Battles${RP.list.length ? `<span class="n">${int(RP.list.length)}</span>` : ''}</div>`
     + `<div class="fr-tab" ${sel('match')}>${MT.live ? '<i class="fr-live" title="A battle is being played"></i>' : ''}Match</div>`);
-  const open = S.list.map(t => `<div class="fr-tab" ${sel(t.id)} title="${esc(t.title)}">${frMark(t)}<span class="nm">${esc(t.title)}</span><button class="fr-x" type="button" tabindex="-1" data-act="fr-close" data-v="${esc(t.id)}" aria-label="Close ${esc(t.title)}" title="Close  Ctrl W">✕</button></div>`).join('');
+  const open = S.list.map(t => {
+    const two = t.side && t.kind === 'player' ? `${t.title} and ${t.side.title}` : t.side ? `${t.title}, two views` : t.title;
+    const name = !t.side ? esc(t.title) : t.kind === 'player' ? `${esc(t.title)}<span class="n"> | </span>${esc(t.side.title)}` : `${esc(t.title)}<span class="n"> 2 views</span>`;
+    return `<div class="fr-tab" ${sel(t.id)} title="${esc(two)}${t.side ? ', side by side' : ''}">${t.side ? '<span class="fr-two" aria-hidden="true"><i></i><i></i></span>' : frMark(t)}<span class="nm">${name}</span><button class="fr-x" type="button" tabindex="-1" data-act="fr-close" data-v="${esc(t.id)}" aria-label="Close ${esc(two)}" title="Close  Ctrl W">✕</button></div>`;
+  }).join('');
   if (frPut('fr-open', open)) { const on = $('#fr-open [aria-selected="true"]'); if (on) on.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }
+  const on = tabFind(S, S.on), two = $('#fr-two');          // side by side: for a player or a battle, and pressed while it shows
+  two.disabled = !on; two.setAttribute('aria-pressed', String(!!(on && on.side)));
+  two.title = on && on.side ? 'Back to one  Ctrl \\' : on ? 'Side by side  Ctrl \\' : 'Side by side, for a player or a battle  Ctrl \\';
   frPut('fr-set', `${REGIONS[state.region].label} · Settings`);
   if (FR.ready) frStatus();              // not before the replay folder and the battle list are known
 }
@@ -237,6 +275,7 @@ document.addEventListener('click', e => {
   if (act === 'fr-close') frClose(v);
   else if (act === 'fr-show') frShow(v);
   else if (act === 'fr-find') { qEl.focus(); qEl.select(); }
+  else if (act === 'fr-two') spToggle();
   else if (act === 'pick') openPlayer(state.region, +t.dataset.id, t.dataset.nick);
 });
 // The middle button closes a tab, as in a browser.
@@ -265,6 +304,7 @@ document.addEventListener('keydown', e => {
   if (e.shiftKey) return;
   if (k === 'k') { e.preventDefault(); qEl.focus(); qEl.select(); }
   else if (k === 'w') { e.preventDefault(); frClose(FR.strip.on); }
+  else if (k === '\\' || e.code === 'Backslash') { e.preventDefault(); spToggle(); }
   else if (k >= '1' && k <= '9') { e.preventDefault(); const id = tabAt(FR.strip, +k); if (id) frShow(id); }
 });
 
