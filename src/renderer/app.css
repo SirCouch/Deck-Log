@@ -3,7 +3,7 @@
 :root{
   color-scheme:light;
   --bg:#E8EDEF;--surface:#F4F7F8;--raise:#FFFFFF;--line:#BFCBD2;--line-soft:#D5DEE3;
-  --text:#11212B;--muted:#52656F;--accent:#14608F;--accent-ink:#FFFFFF;
+  --text:#11212B;--muted:#52656F;--accent:#14608F;--accent-ink:#FFFFFF;--deep:#DDE4E8;
   --bar:#2F7DB0;--bar-dim:#A8C3D4;--danger:#A8281F;--sa:#2F7DB0;--sb:#C2571A;--tdot:#3E4E57;--up:#1B7A33;--down:#A8281F;
   --display:"Barlow Condensed","Arial Narrow","Roboto Condensed",system-ui,sans-serif;
   --body:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
@@ -12,14 +12,14 @@
   :root:not([data-theme="light"]){
     color-scheme:dark;
     --bg:#0E1A22;--surface:#14242E;--raise:#1B303C;--line:#304754;--line-soft:#22363F;
-    --text:#E2EAEE;--muted:#8DA2AE;--accent:#7CC0EA;--accent-ink:#06202F;
+    --text:#E2EAEE;--muted:#8DA2AE;--accent:#7CC0EA;--accent-ink:#06202F;--deep:#0A141B;
     --bar:#5AA6D6;--bar-dim:#2D4D63;--danger:#FF8A80;--sa:#4F9FD4;--sb:#E0762F;--tdot:#5A6C76;--up:#6FD08A;--down:#FF8A80;
   }
 }
 :root[data-theme="dark"]{
   color-scheme:dark;
   --bg:#0E1A22;--surface:#14242E;--raise:#1B303C;--line:#304754;--line-soft:#22363F;
-  --text:#E2EAEE;--muted:#8DA2AE;--accent:#7CC0EA;--accent-ink:#06202F;
+  --text:#E2EAEE;--muted:#8DA2AE;--accent:#7CC0EA;--accent-ink:#06202F;--deep:#0A141B;
   --bar:#5AA6D6;--bar-dim:#2D4D63;--danger:#FF8A80;--sa:#4F9FD4;--sb:#E0762F;--tdot:#5A6C76;--up:#6FD08A;--down:#FF8A80;
 }
 
@@ -743,3 +743,60 @@ th,td{padding:9px 10px}
 .ar-ths b{color:var(--text);font-weight:600}
 .ar-th i{display:inline-block;width:11px;height:11px;border-radius:2px;margin-right:4px;vertical-align:-1px;box-shadow:0 0 0 1px rgba(0,0,0,.35)}
 .ar-th i.round{border-radius:50%}.ar-th i.small{width:8px;height:8px}
+
+/* ---------- the frame: tab strip, panes and status bar ----------
+   A desktop window that does not scroll as a whole: tabs across the top, up to three panes that each
+   scroll on their own, a status bar along the bottom. Nothing in the page uses these yet; frame.js
+   draws them. Width rules ask the tab's own body, not the window, so half a window lays out like a
+   small one. --fr-left and --fr-side set the pane widths, by style attribute on .fr-panes. */
+.fr{display:flex;flex-direction:column;height:100vh;overflow:hidden;font-size:13px;line-height:1.4}
+.fr *{scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+.fr-strip{flex:none;display:flex;align-items:center;height:39px;background:var(--deep);border-bottom:1px solid var(--line-soft);white-space:nowrap}
+.fr-brand{flex:none;padding:0 14px 0 16px;font:600 22px/38px var(--display)}
+.fr-pins,.fr-open{display:flex;height:38px;border-left:1px solid var(--line-soft)}
+.fr-pins{flex:none}
+.fr-open{flex:0 1 auto;min-width:0;margin-left:8px;overflow-x:auto;scrollbar-width:none}
+.fr-open::-webkit-scrollbar{display:none}
+.fr-tab{flex:none;display:flex;align-items:center;gap:7px;height:38px;max-width:230px;padding:0 12px;background:none;border:0;border-right:1px solid var(--line-soft);color:var(--muted);cursor:pointer;user-select:none}
+.fr-tab:hover{color:var(--text)}
+.fr-tab:focus-visible{outline-offset:-2px}
+.fr-tab[aria-selected="true"]{background:var(--bg);color:var(--text);font-weight:600;box-shadow:inset 0 2px 0 var(--accent)}
+.fr-tab .nm{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.fr-tab .n{font-weight:400;color:var(--muted)}
+.fr-open .fr-tab{padding:0 8px 0 14px}
+.fr-sq{flex:none;width:8px;height:8px;border-radius:2px;background:var(--muted)}
+.fr-sq.win{background:var(--ally)}.fr-sq.loss{background:var(--enemy)}
+.fr-live{flex:none;width:7px;height:7px;border-radius:50%;background:var(--ally)}
+.fr-x{flex:none;width:20px;height:20px;padding:0;background:none;border:0;border-radius:4px;color:var(--muted);font-size:11px;line-height:20px}
+.fr-x:hover{background:var(--raise);color:var(--text)}
+.fr-tool{flex:none;display:flex;align-items:center;justify-content:center;width:36px;height:38px;padding:0;background:none;border:0;color:var(--muted)}
+.fr-tool:hover,.fr-tool[aria-pressed="true"]{color:var(--accent)}
+.fr-tool.add{font-size:18px;line-height:1}
+.fr-two{display:inline-flex;gap:2px}
+.fr-two i{width:6px;height:11px;border:1.5px solid currentColor;border-radius:1.5px}
+.fr-find{flex:none;display:flex;align-items:center;gap:6px;width:clamp(150px,19vw,250px);height:28px;margin-left:auto;padding:0 8px 0 10px;background:var(--surface);border:1px solid var(--line);border-radius:6px}
+.fr-find:focus-within{border-color:var(--accent)}
+.fr-find input{flex:1;min-width:0;padding:0;background:none;border:0;outline:0}
+.fr-find input::placeholder{color:var(--muted)}
+.fr-find kbd{flex:none;padding:0 5px;border:1px solid var(--line);border-radius:4px;color:var(--muted);font:11px var(--body)}
+.fr-set{flex:none;height:38px;padding:0 16px;background:none;border:0;color:var(--muted)}
+.fr-set:hover{color:var(--text)}
+
+.fr-body{flex:1;min-height:0;display:flex;flex-direction:column;container:fr / inline-size}
+.fr-panes{flex:1;min-height:0;display:grid;grid-template:"left main side" minmax(0,1fr) / var(--fr-left,264px) minmax(0,1fr) var(--fr-side,320px)}
+.fr-panes:not(:has(>.fr-left)){grid-template:"main side" minmax(0,1fr) / minmax(0,1fr) var(--fr-side,320px)}
+.fr-panes:not(:has(>.fr-side)){grid-template:"left main" minmax(0,1fr) / var(--fr-left,264px) minmax(0,1fr)}
+.fr-panes:not(:has(>.fr-left)):not(:has(>.fr-side)){grid-template:"main" minmax(0,1fr) / minmax(0,1fr)}
+.fr-left,.fr-main,.fr-side{min-width:0;min-height:0;overflow:auto}
+.fr-left{grid-area:left;display:flex;flex-direction:column;gap:16px;padding:16px;border-right:1px solid var(--line-soft)}
+.fr-main{grid-area:main}
+.fr-side{grid-area:side;display:flex;flex-direction:column;gap:16px;padding:16px;background:var(--surface);border-left:1px solid var(--line-soft)}
+/* too narrow for three columns: the left pane lies down as a strip over the other two */
+@container fr (max-width:1179px){
+  .fr-panes:has(>.fr-left){grid-template:"left left" auto "main side" minmax(0,1fr) / minmax(0,1fr) min(var(--fr-side,320px),300px)}
+  .fr-panes:has(>.fr-left):not(:has(>.fr-side)){grid-template:"left" auto "main" minmax(0,1fr) / minmax(0,1fr)}
+  .fr-left{flex-direction:row;flex-wrap:wrap;align-items:center;gap:8px 16px;padding:8px 16px;border-right:0;border-bottom:1px solid var(--line-soft);overflow:visible}
+}
+.fr-status{flex:none;display:flex;align-items:center;gap:18px;height:27px;padding:0 20px;background:var(--deep);border-top:1px solid var(--line-soft);color:var(--muted);font-size:11.5px;white-space:nowrap;overflow:hidden}
+.fr-status span{flex:none}
+.fr-status .end{margin-left:auto}
