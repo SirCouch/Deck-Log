@@ -605,7 +605,8 @@ function plRail(p) {
     <div class="rl-ctl"><div class="seg" role="group" aria-label="Random battles, grouping">${Object.entries(MODES).map(([k, v]) => `<button data-act="mode" data-v="${k}" aria-pressed="${state.mode === k}">${v}</button>`).join('')}</div>${refresh}</div>
     <div class="rl-rates">${F.rates}</div>
     <dl class="rl-stats">${F.stats}</dl>
-    <nav class="rl-nav" aria-label="Views">${F.nav}</nav></div>`;
+    <nav class="rl-nav" aria-label="Views">${F.nav}</nav>
+    ${state.demo ? '' : '<button class="btn rl-two" type="button" data-act="fr-two" title="Side by side  Ctrl \\"><span class="fr-two" aria-hidden="true"><i></i><i></i></span>Compare with a player</button>'}</div>`;
 }
 // What the rail shows of a player, and the heading of a side of side by side (split.js): the three ratings,
 // the career figures and the views, for the grouping picked.

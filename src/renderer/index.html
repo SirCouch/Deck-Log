@@ -29,6 +29,7 @@
     <button class="fr-tool add" type="button" data-act="fr-find" aria-label="Open a player or a battle in a new tab" title="Open a player or a battle  Ctrl K">+</button>
     <button class="fr-tool" id="fr-two" type="button" data-act="fr-two" aria-pressed="false" aria-label="Show two tabs side by side" title="Side by side  Ctrl \"><span class="fr-two"><i></i><i></i></span></button>
     <div class="fr-find" id="search" role="search">
+      <label class="fr-qi" for="q" title="Open a player or battle  Ctrl K"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><circle cx="6.8" cy="6.8" r="4.6" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10.3 10.3 14 14" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></label>
       <input id="q" type="search" autocomplete="off" placeholder="Open a player or battle" aria-label="Open a player or a battle" aria-controls="suggest" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="search"><kbd>Ctrl K</kbd>
       <ul class="suggest" id="suggest" hidden></ul>
     </div>
@@ -38,7 +39,7 @@
     <div class="fr-head" id="fr-head" hidden></div>
     <div class="fr-panes">
       <aside class="fr-left" id="fr-left" hidden></aside>
-      <div class="fr-main" id="fr-main">
+      <div class="fr-main" id="fr-main" role="region" aria-label="View">
         <div class="fr-page">
           <input type="file" id="rp-file" multiple accept=".wowsreplay,.json" hidden>
           <div id="banner"></div>

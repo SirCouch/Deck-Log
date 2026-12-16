@@ -8,7 +8,7 @@
 
 const HOUR = 3600e3, DAY = 24 * HOUR;
 const PR_BANDS = [
-  { min: 0,    name: 'Bad',           c: '#FE0E00', ink: '#fff' },
+  { min: 0,    name: 'Bad',           c: '#FE0E00', ink: '#000' },      // black: white on this red is 4.0 to 1
   { min: 750,  name: 'Below average', c: '#FE7903', ink: '#000' },
   { min: 1100, name: 'Average',       c: '#FFC71F', ink: '#000' },
   { min: 1350, name: 'Good',          c: '#44B300', ink: '#000' },

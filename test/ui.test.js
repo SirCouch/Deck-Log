@@ -48,11 +48,12 @@ test('the stand-in server answers as the app does with no game install', async (
   } finally { server.close(); fs.rmSync(userData, { recursive: true, force: true }); }
 });
 
-// The app's frame (index.html and the page's scripts) uses every frame class app.css defines, and no
-// frame class that it does not define.
+// The app's frame (index.html and the page's scripts, in class="..." or classList) uses every frame class
+// app.css defines, and no frame class that it does not define.
 test('the frame and the frame rules in app.css use the same class names', () => {
   const dir = path.join(__dirname, '..', 'src', 'renderer');
-  const classes = text => new Set([...text.matchAll(/class="([^"]*)"/g)].flatMap(m => m[1].match(/(?<![\w-])fr(?:-[a-z0-9]+)*(?![\w-])/g) || []));
+  const named = text => [...text.matchAll(/class="([^"]*)"/g)].map(m => m[1]).concat([...text.matchAll(/classList\.(?:add|remove|toggle)\(([^)]*)\)/g)].flatMap(m => [...m[1].matchAll(/'([^']*)'/g)].map(q => q[1])));
+  const classes = text => new Set(named(text).flatMap(c => c.match(/(?<![\w-])fr(?:-[a-z0-9]+)*(?![\w-])/g) || []));
   const app = classes(fs.readdirSync(dir).filter(f => /\.(html|js)$/.test(f)).map(f => fs.readFileSync(path.join(dir, f), 'utf8')).join('\n'));
   const defined = new Set([...css.matchAll(/\.(fr(?:-[a-z0-9]+)*)(?![\w-])/g)].map(m => m[1]));
   assert.ok(defined.size >= 15);

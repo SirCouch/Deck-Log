@@ -152,6 +152,45 @@ const STEPS = [
     await page.keyboard.press('Control+,');
     same(await page.$eval('#settings', d => d.open), false, 'Ctrl comma closes Settings');
   }],
+  ['the strip and the panes by keyboard, and a tab dragged', async page => {
+    await player(page, 'Alpha'); await player(page, 'Bravo'); await player(page, 'Charlie');
+    same(await page.$$eval('.fr-strip .fr-tab[tabindex="0"]', t => t.map(e => e.dataset.v)), ['p:na:1003'], 'one stop for Tab in the strip: the tab showing');
+    await page.keyboard.press('Control+Shift+PageUp'); await page.keyboard.press('Control+Shift+PageUp');
+    same(await tabs(page), ['*Charlie', 'Alpha', 'Bravo'], 'Ctrl Shift Page Up moves the tab showing to the left');
+    await page.keyboard.press('Control+Shift+PageUp');
+    same(await tabs(page), ['*Charlie', 'Alpha', 'Bravo'], 'and no further than the first');
+    await page.keyboard.press('Control+PageDown');
+    same(await showing(page), 'p:na:1001', 'Ctrl Page Down shows the next tab');
+    await page.keyboard.press('Control+PageUp');
+    const at = () => page.evaluate(() => { const f = document.activeElement; return f.matches('.fr-tab') ? 'tab ' + f.dataset.v : f.closest('#fr-left') === f ? 'left' : f.closest('#fr-side') === f ? 'side' : f.closest('#fr-main') && f.matches('tr[aria-current="true"]') ? 'row ' + f.dataset.v : f.id || f.tagName; });
+    await page.locator('[data-act="tab"][data-v="ships"]').click();
+    const pick = await page.$eval('#app tr[data-act="ship"][aria-current="true"]', e => e.dataset.v);
+    const keys = [];
+    for (let i = 0; i < 5; i++) { await page.keyboard.press('F6'); keys.push(await at()); }
+    await page.keyboard.press('Shift+F6'); keys.push(await at());
+    same(keys, ['row ' + pick, 'side', 'tab p:na:1003', 'left', 'row ' + pick, 'left'], 'from the rail, F6 goes round the ship picked, the inspector, the strip and the rail, Shift F6 back');
+    await page.keyboard.press('Shift+F6');
+    await page.keyboard.press('End'); same(await at(), 'tab p:na:1002', 'End: the last tab');
+    await page.keyboard.press('Home'); same(await at(), 'tab home', 'Home: the first');
+    const box = async id => { const b = await page.locator(tabOf(id)).boundingBox(); return [b.x, b.y + b.height / 2, b.width]; };
+    const [bx, by] = await box('p:na:1002'), [cx, , cw] = await box('p:na:1003');
+    await page.mouse.move(bx + 20, by); await page.mouse.down();
+    await page.mouse.move(bx - 30, by, { steps: 4 }); await page.mouse.move(cx + cw / 4, by, { steps: 6 });
+    same(await page.$$eval('#fr-open .fr-drop', t => t.map(e => e.dataset.v)), ['p:na:1003'], 'the mark where it will land');
+    await page.mouse.up();
+    same([await tabs(page), await page.$$eval('#fr-open .fr-drop, #fr-open .fr-dragged', t => t.length)], [['Bravo', '*Charlie', 'Alpha'], 0], 'Bravo dragged to the front, Charlie still showing');
+    await page.reload(); await page.locator(tabOf('p:na:1002')).waitFor();
+    same(await tabs(page), ['Bravo', '*Charlie', 'Alpha'], 'and so after a restart');
+    await battle(page);
+    await page.evaluate(() => document.activeElement.blur());
+    const round = [];
+    for (let i = 0; i < 5; i++) { await page.keyboard.press('F6'); round.push(await page.evaluate(() => { const f = document.activeElement; return f.matches('.fr-tab') ? 'tab' : f.id || (f.closest('#fr-main') ? 'main ' + f.tagName : f.tagName); })); }
+    same(round, ['tab', 'fr-head', 'main TR', 'fr-side', 'tab'], 'in a battle: the strip, the bar, the player picked and the inspector');
+    await page.keyboard.press('Control+Backslash'); await page.locator(sideIn('b', '#rv-map')).waitFor();
+    const two = [];
+    for (let i = 0; i < 4; i++) { await page.keyboard.press('F6'); two.push(await page.evaluate(() => { const f = document.activeElement; return f.matches('.fr-tab') ? 'tab' : f.closest('.sp-side') ? 'side ' + f.closest('.sp-side').dataset.side + ' ' + f.tagName : f.id || f.tagName; })); }
+    same(two, ['tab', 'side a TR', 'side b DIV', 'tab'], 'side by side: each side in turn');
+  }],
   ['a tab comes back as it was left', async page => {
     await battle(page);
     await page.locator('[data-act="rp-btab"][data-v="compare"]').first().click();
@@ -410,8 +449,8 @@ const STEPS = [
   ['two players side by side', async page => {
     await player(page, 'Player_01');
     await page.keyboard.press('Control+Backslash');
-    await page.locator('li.hint', { hasText: 'Open a second player' }).waitFor();
-    same(await tabs(page), ['*Player_01'], 'one player: nobody to set beside them');
+    await page.locator('li.hint', { hasText: 'Find a player to set beside Player_01' }).waitFor();
+    same(await tabs(page), ['*Player_01'], 'one player: the find box, for someone to set beside them');
     await page.keyboard.press('Escape');
     await player(page, 'Player_02');
     await page.locator('#fr-two').click();
@@ -434,6 +473,25 @@ const STEPS = [
     same([await tabs(page), await page.locator('.sp').count()], [['*Player_01', 'Player_02'], 0], 'Close split: a tab each again');
     await page.locator(tabOf('p:na:1005')).click();
     await loaded(page, 'Player_02');
+  }],
+  ['Compare with a player, from the rail', async page => {
+    await player(page, 'Alpha');
+    await page.locator('#fr-left .rl-two').click();
+    await page.locator('li.hint', { hasText: 'Find a player to set beside Alpha' }).waitFor();
+    same(await page.evaluate(() => document.activeElement.id), 'q', 'the find box, with the cursor in it');
+    await page.keyboard.type('Bravo'); await page.keyboard.press('Enter');
+    await page.locator(sideIn('b', '.rl-rate')).first().waitFor();
+    same([await tabs(page), await sideNames(page)], [['*Alpha | Bravo'], ['[WALK]Alpha', '[WALK]Bravo']], 'the player found, set beside Alpha');
+    await page.locator('[data-act="sp-close"]').click();
+    await page.locator('#fr-left .rl-two').click();
+    await page.locator('.sp-side[data-side="b"] .rl-rate').first().waitFor();
+    same(await tabs(page), ['*Alpha | Bravo'], 'with another player open, the button joins them at once');
+    await page.locator('[data-act="sp-close"]').click();
+    await page.locator(tabOf('p:na:1002') + ' .fr-x').click();
+    await page.locator('#fr-left .rl-two').click();
+    await page.keyboard.press('Escape');
+    await player(page, 'Charlie');
+    same(await tabs(page), ['Alpha', '*Charlie'], 'Escape: the next player opened gets a tab of their own');
   }],
   ['Change puts another open player on one side', async page => {
     await player(page, 'Alpha'); await player(page, 'Bravo'); await player(page, 'Charlie');

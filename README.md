@@ -8,15 +8,18 @@ analysed as soon as it ends.
 - A desktop window with tabs: Home, Battles and Match are always there, and every player and
   every battle you open gets a tab of its own, so two players or two battles stay open side by
   side in the strip and each comes back as you left it. Up to twelve at once; past that the tab
-  you looked at longest ago makes room. The tabs are there again the next time Deck Log opens
-  (or only Home, if you choose that in Settings).
+  you looked at longest ago makes room. Drag a tab along the strip to put it somewhere else. The
+  tabs are there again the next time Deck Log opens (or only Home, if you choose that in Settings).
 - A find box in the tab strip (Ctrl K): a player on the server, a player counted from your
-  replays, or an analysed battle by map, ship or player name
+  replays, or an analysed battle by map, ship or player name. In a window under about 1180 pixels
+  wide it folds into a magnifier, and Settings into an icon, so more tabs fit.
 - A player's tab in three panes: on the left the name, All / Solo / Division, Personal Rating
   (PR), Deck Rating (DR) and Match Contribution (MC) each on its band scale, the career figures and
   the views (Overview, Ships, Trends, Session); in the middle the view; on the right an inspector
   for whatever row or day is picked there. ↑ and ↓ move the pick, ✕ closes the inspector until the
-  next pick. In a window under about 1180 pixels wide the left pane lies along the top instead.
+  next pick. **Compare with a player** at the foot of the left pane sets another player beside
+  this one (see side by side below). In a window under about 1180 pixels wide the left pane lies
+  along the top instead.
 - The Battles tab in three panes as well: on the left its views (Battles, Ships, Maps, Trends,
   Session) with that view's search, filters and list; in the middle the battle, ship table, map
   or chart picked there; on the right an inspector where the view has one. A battle picked in the
@@ -30,7 +33,8 @@ analysed as soon as it ends.
   section in the middle and that section's figures on the right.
 - Side by side (Ctrl \, or the button beside +): a battle shows two of its views at once, say
   the Scoreboard beside the Replay, and a player is set beside the player whose tab you looked at
-  before, both in one tab. Linked, the two sides follow each other: the player picked on the
+  before, both in one tab (with no other player open, find one and they are set beside it).
+  Linked, the two sides follow each other: the player picked on the
   Scoreboard is ringed on the Replay map, and two players' lists are sorted and filtered together,
   with a ship picked in one picked in the other and both players' figures in it compared under
   them. **Swap sides**, **Change** on a player's side to put another open player there, drag the
@@ -98,10 +102,13 @@ Then:
    places. If it does not find it, choose it once in Settings.
 
 Keyboard: Ctrl K puts the cursor in the find box, Ctrl comma opens Settings,
-Ctrl W closes the tab showing, Ctrl Tab and Ctrl Shift Tab go to the next and the
-previous tab, Ctrl 1 to 8 go to a tab by its place (Ctrl 9 to the last one), Ctrl \
-sets two players or two views of a battle side by side and back again. The middle mouse button
-closes a tab too.
+Ctrl W closes the tab showing, Ctrl Tab and Ctrl Shift Tab (or Ctrl Page Down and Ctrl Page Up)
+go to the next and the previous tab, Ctrl 1 to 8 go to a tab by its place (Ctrl 9 to the last
+one), Ctrl Shift Page Up and Page Down move the tab showing along the strip, Ctrl \ sets two
+players or two views of a battle side by side and back again. F6 and Shift F6 take the keyboard
+round the tab strip and the panes, landing on the row picked in each; in the strip, ← → Home and
+End move along the tabs, Enter shows one and Delete closes it. The middle mouse button closes a tab
+too.
 
 ## What the app does in the background
 
@@ -468,12 +475,15 @@ folder), `DECKLOG_REPLAY_DIR` (replay folder), `DECKLOG_HEADLESS` (no window),
 `node tools/ui/shots.js` saves a picture of every screen to `tools/ui/out/`, at
 the default window size and the smallest one, in dark and light, using the
 built-in sample player and sample battle. It also reports console errors,
-failed requests and content that is wider than its room.
+failed requests, content that is wider than its room and text fainter than WCAG
+AA allows against what is behind it.
 `node tools/ui/walk.js` opens players and battles in tabs the way a person
 would, with Wargaming's API answered by the script: two players loading at
 once, a battle finishing while another tab shows, closing tabs, a restart,
-Settings, Clear saved stats. Both need Playwright, which is not installed with
-the app: `npm install --no-save playwright && npx playwright install chromium`.
+the keyboard, dragging a tab, Settings, Clear saved stats. Both need Playwright,
+which is not installed with the app:
+`npm install --no-save playwright && npx playwright install chromium`. The
+Test workflow runs both on every pull request.
 
 Releases: run the **Build desktop app** workflow from the Actions tab, or push
 a tag like `v0.3.0`. It runs the tests, builds the installer and a portable

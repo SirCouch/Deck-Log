@@ -1375,7 +1375,7 @@ function shMatrix(table) {
   if (!mx.rows.length) return '<p class="pl-note">No builds recorded for these ships yet.</p>';
   const cols = mx.cols.slice(0, 40);
   return `<div class="mx-wrap"><table class="mx"><thead><tr><th>Ship <small>builds</small></th>${cols.map(c => `<th class="mx-h"><span>${esc(buildLabel(GN.names, kind, c))}</span></th>`).join('')}</tr></thead>
-    <tbody>${mx.rows.map(r => `<tr><th>${esc((ROMAN[r.ship.tier] || '') + ' ' + shName(r.ship))} <small>${r.n}</small></th>${r.cells.slice(0, 40).map(v => v == null ? '<td></td>' : `<td style="background:rgba(31,119,180,${(0.12 + v / 100 * 0.78).toFixed(2)})"${v > 55 ? ' class="hi"' : ''}>${Math.round(v)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
+    <tbody>${mx.rows.map(r => `<tr><th>${esc((ROMAN[r.ship.tier] || '') + ' ' + shName(r.ship))} <small>${r.n}</small></th>${r.cells.slice(0, 40).map(v => v == null ? '<td></td>' : `<td style="background:rgba(var(--mx),${(0.12 + v / 100 * 0.78).toFixed(2)})"${v > 76 ? ' class="hi hi2"' : v > 55 ? ' class="hi"' : ''}>${Math.round(v)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
     <p class="pl-note">Each cell is the percentage of that ship’s recorded builds carrying the ${kind === 'sk' ? 'skill' : 'upgrade'}; blank means none did. Columns run from the most used to the least${mx.cols.length > 40 ? ', the 40 most used shown' : ''}.</p>`;
 }
 function shBody() {

@@ -15,7 +15,7 @@
 //   npm install --no-save playwright && npx playwright install chromium
 //
 // Exits with 1 when a screen logs an error, fails a request, scrolls sideways, has a tab strip on more
-// than one line, or has a pane whose content is wider than the pane.
+// than one line, has a pane whose content is wider than the pane, or has text fainter than WCAG allows.
 'use strict';
 
 const http = require('http');
@@ -245,6 +245,42 @@ function measure() {
   return found;
 }
 
+// Text fainter against what is painted behind it than WCAG's minimum: 4.5 to 1, or 3 to 1 for large text. What is
+// behind is the text's own and its ancestors' backgrounds laid over each other, so text over a picture, a gradient or
+// something placed over it from elsewhere in the page is not judged. Text in SVG and on disabled controls is left out.
+function contrast() {
+  const rgba = s => { const m = /rgba?\(([^)]+)\)/.exec(s || ''); if (!m) return null; const p = m[1].split(/[\s,/]+/).filter(Boolean).map(parseFloat); return [p[0], p[1], p[2], p.length > 3 ? p[3] : 1]; };
+  const over = (t, b) => [0, 1, 2].map(i => t[i] * t[3] + b[i] * (1 - t[3])).concat(1);
+  const lum = c => { const f = v => (v /= 255) <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; return 0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2]); };
+  const ratio = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+  const name = el => el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + [...el.classList].slice(0, 2).map(k => '.' + k).join('');
+  const found = new Map(), walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+    const el = n.parentElement, text = n.textContent.trim();
+    if (!text || !el || el.closest('svg, :disabled, [aria-disabled="true"], dialog:not([open])') || !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
+    const r = el.getBoundingClientRect();
+    if (!r.width || r.bottom < 0 || r.top > innerHeight || r.right < 0 || r.left > innerWidth) continue;
+    const layers = [];
+    let fade = 1, base = [255, 255, 255, 1], pictured = false;
+    for (let e = el; e; e = e.parentElement) {
+      const cs = getComputedStyle(e);
+      fade *= +cs.opacity;
+      if (cs.backgroundImage !== 'none') { pictured = true; break; }
+      const c = rgba(cs.backgroundColor);
+      if (c && c[3] > 0) { layers.push(c); if (c[3] >= 1) break; }
+    }
+    if (pictured) continue;
+    const back = layers.reverse().reduce((b, t) => over(t, b), base), cs = getComputedStyle(el), fg = rgba(cs.color);
+    if (!fg) continue;
+    const ink = over([fg[0], fg[1], fg[2], fg[3] * fade], back), got = ratio(ink, back);
+    const px = parseFloat(cs.fontSize), big = px >= 24 || (px >= 18.66 && +cs.fontWeight >= 700), need = big ? 3 : 4.5;
+    if (got >= need) continue;
+    const key = `${name(el)} ${cs.color} on ${back.slice(0, 3).map(Math.round).join(',')}`;
+    if (!found.has(key)) found.set(key, `${got.toFixed(2)}:1 ${key} "${text.slice(0, 40)}"`);
+  }
+  return [...found.values()];
+}
+
 /* ---------- the run ---------- */
 function options(argv) {
   const o = { only: '', sizes: [], themes: [], scale: 1, out: path.join(__dirname, 'out'), list: false };
@@ -312,6 +348,7 @@ async function main() {
           heard = [];
           if (!name.includes(o.only)) continue;          // a step on the way to a screen that was asked for
           for (const line of lines) problems.push(`${where}: ${line}`);
+          for (const line of await page.evaluate(contrast)) problems.push(`${where}: faint text, ${line}`);
           await page.screenshot({ path: path.join(dir, name + '.png') });
           taken++;
         }

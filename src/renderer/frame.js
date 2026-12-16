@@ -44,6 +44,9 @@ function frPlayer(key, title, quiet) {
   if (!quiet) {
     FR.ctx.set(id, c);
     if (!frOpen({ kind: 'player', key, title: had ? undefined : title })) { FR.ctx.delete(id); return null; }
+    const j = SP.join, J = j && tabFind(FR.strip, j);         // Compare with a player, asked with nobody to compare with
+    SP.join = '';
+    if (!had && J && j !== id && J.kind === 'player' && !J.side) { frLeave(); FR.strip = tabJoin(FR.strip, j, id); frEnter(false); }
   }
   return c;
 }
@@ -239,7 +242,7 @@ function frMark(t) {
   return band ? `<i class="fr-sq" style="background:${band.c}" title="${band.name}"></i>` : `<i class="fr-sq${t.tone === 'win' || t.tone === 'loss' ? ' ' + t.tone : ''}"></i>`;
 }
 function frDraw() {
-  const S = FR.strip, sel = id => `role="tab" tabindex="0" data-act="fr-show" data-v="${esc(id)}" aria-selected="${S.on === id}"`;
+  const S = FR.strip, sel = id => `role="tab" tabindex="${S.on === id ? 0 : -1}" data-act="fr-show" data-v="${esc(id)}" aria-selected="${S.on === id}"`;      // one stop for Tab: the tab showing; ← → move along
   frPut('fr-pins', `<div class="fr-tab" ${sel('home')}>Home</div><div class="fr-tab" ${sel('battles')}>Battles${RP.list.length ? `<span class="n">${int(RP.list.length)}</span>` : ''}</div>`
     + `<div class="fr-tab" ${sel('match')}>${MT.live ? '<i class="fr-live" title="A battle is being played"></i>' : ''}Match</div>`);
   const open = S.list.map(t => {
@@ -251,7 +254,8 @@ function frDraw() {
   const on = tabFind(S, S.on), two = $('#fr-two');          // side by side: for a player or a battle, and pressed while it shows
   two.disabled = !on; two.setAttribute('aria-pressed', String(!!(on && on.side)));
   two.title = on && on.side ? 'Back to one  Ctrl \\' : on ? 'Side by side  Ctrl \\' : 'Side by side, for a player or a battle  Ctrl \\';
-  frPut('fr-set', `${REGIONS[state.region].label} · Settings`);
+  const reg = REGIONS[state.region].label;                // in a narrow window the word Settings gives way to an icon
+  if (frPut('fr-set', `${reg}<span class="fr-w"> · Settings</span><svg class="fr-ico" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M2 4h12M2 8h12M2 12h12"/><circle cx="5.5" cy="4" r="1.8"/><circle cx="10.5" cy="8" r="1.8"/><circle cx="6.5" cy="12" r="1.8"/></svg>`)) $('#fr-set').setAttribute('aria-label', `Settings, ${reg} server`);
   if (FR.ready) frStatus();              // not before the replay folder and the battle list are known
 }
 function frDay(sec) {
@@ -290,22 +294,78 @@ document.addEventListener('keydown', e => {
   if (tab && !e.ctrlKey && !e.altKey) {
     if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); frShow(tab.dataset.v); return; }
     if (e.key === 'Delete') { e.preventDefault(); frClose(tab.dataset.v); return; }
-    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-      const all = [...document.querySelectorAll('.fr-strip .fr-tab')], to = all[all.indexOf(tab) + (e.key === 'ArrowLeft' ? -1 : 1)];
-      if (to) { e.preventDefault(); to.focus(); }
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Home' || e.key === 'End') {
+      const all = [...document.querySelectorAll('.fr-strip .fr-tab')], to = e.key === 'Home' ? all[0] : e.key === 'End' ? all[all.length - 1] : all[all.indexOf(tab) + (e.key === 'ArrowLeft' ? -1 : 1)];
+      if (to) { e.preventDefault(); to.focus(); to.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }
       return;
     }
   }
+  if (e.key === 'F6' && !e.ctrlKey && !e.altKey && !set.open) { e.preventDefault(); frRegion(e.shiftKey ? -1 : 1); return; }
   if (!e.ctrlKey || e.altKey || e.metaKey) return;
   const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
   if (k === ',') { e.preventDefault(); if (set.open) setClose(); else openSettings(); return; }
   if (set.open) return;
   if (k === 'Tab') { e.preventDefault(); frShow(tabStep(FR.strip, e.shiftKey ? -1 : 1).on); return; }
+  if (k === 'PageUp' || k === 'PageDown') {            // Ctrl Page Up and Down go along the strip, with Shift they move the tab showing
+    e.preventDefault();
+    if (e.shiftKey) frMoveBy(FR.strip.on, k === 'PageUp' ? -1 : 1); else frShow(tabStep(FR.strip, k === 'PageUp' ? -1 : 1).on);
+    return;
+  }
   if (e.shiftKey) return;
   if (k === 'k') { e.preventDefault(); qEl.focus(); qEl.select(); }
   else if (k === 'w') { e.preventDefault(); frClose(FR.strip.on); }
   else if (k === '\\' || e.code === 'Backslash') { e.preventDefault(); spToggle(); }
   else if (k >= '1' && k <= '9') { e.preventDefault(); const id = tabAt(FR.strip, +k); if (id) frShow(id); }
+});
+
+// An open tab moved d places along the strip (Ctrl Shift Page Up and Down), keeping the focus on it if it had it.
+function frMoveBy(id, d) {
+  const i = FR.strip.list.findIndex(t => t.id === id), S = i < 0 ? FR.strip : tabMove(FR.strip, id, i + d);
+  if (S === FR.strip) return;
+  const had = document.activeElement && document.activeElement.matches('.fr-tab');
+  FR.strip = S; frDraw(); frKeep();
+  const el = $(`#fr-open .fr-tab[data-v="${CSS.escape(id)}"]`);
+  if (el) { el.scrollIntoView({ block: 'nearest', inline: 'nearest' }); if (had) el.focus(); }
+}
+// F6 and Shift F6: the focus goes round the tab strip, the battle's bar, the left pane, the middle (each side of a
+// split) and the inspector, landing on the row picked there if there is one, or on the pane, which arrows then scroll.
+function frRegion(d) {
+  const shown = el => el && !el.hidden && el.getClientRects().length;
+  const split = [...document.querySelectorAll('#app .sp-body')];
+  const all = [$('.fr-strip .fr-tab[aria-selected="true"]'), $('#fr-head'), $('#fr-left')].concat(split.length ? split : [$('#fr-main')], [$('#fr-side')]).filter(shown);
+  const at = all.findIndex(r => r.contains(document.activeElement)), to = all[((at < 0 ? (d > 0 ? -1 : 0) : at) + d + all.length) % all.length];
+  if (!to) return;
+  const pick = to.matches('.fr-tab') ? to : to.querySelector('[aria-current="true"]:is([tabindex="0"],button,a)');
+  if (pick) { pick.focus(); return; }
+  if (!to.hasAttribute('tabindex')) to.setAttribute('tabindex', '-1');
+  to.classList.add('fr-region');
+  to.focus({ preventScroll: true });
+}
+
+/* ---------- dragging an open tab to a new place ---------- */
+const DRAG = { id: '', x: 0, on: false, to: -1 };
+$('#fr-open').addEventListener('pointerdown', e => {
+  const t = e.button === 0 && !e.target.closest('.fr-x') && e.target.closest('.fr-tab');
+  if (t) Object.assign(DRAG, { id: t.dataset.v, x: e.clientX, on: false, to: -1 });
+});
+document.addEventListener('pointermove', e => {
+  if (!DRAG.id || (!DRAG.on && Math.abs(e.clientX - DRAG.x) < 6)) return;
+  const tabs = [...document.querySelectorAll('#fr-open .fr-tab')];
+  if (!DRAG.on) { DRAG.on = true; document.body.classList.add('fr-dragging'); }
+  let to = tabs.findIndex(t => { const r = t.getBoundingClientRect(); return e.clientX < r.left + r.width / 2; });
+  if (to < 0) to = tabs.length;
+  DRAG.to = to;
+  tabs.forEach((t, k) => { t.classList.toggle('fr-drop', k === to); t.classList.toggle('fr-drop-end', to === tabs.length && k === tabs.length - 1); t.classList.toggle('fr-dragged', t.dataset.v === DRAG.id); });
+});
+document.addEventListener('pointerup', () => {
+  if (!DRAG.id) return;
+  const { id, on, to } = DRAG;
+  DRAG.id = ''; DRAG.on = false;
+  if (!on) return;
+  document.body.classList.remove('fr-dragging');
+  document.querySelectorAll('#fr-open .fr-tab').forEach(t => t.classList.remove('fr-drop', 'fr-drop-end', 'fr-dragged'));
+  const i = FR.strip.list.findIndex(t => t.id === id);
+  if (i >= 0 && to >= 0) { const S = tabMove(FR.strip, id, to > i ? to - 1 : to); if (S !== FR.strip) { FR.strip = S; frDraw(); frKeep(); } }
 });
 
 /* ---------- the find box: a player on the server, a player counted from replays, an analysed battle ---------- */
@@ -352,7 +412,7 @@ qEl.addEventListener('input', () => {
 });
 qEl.addEventListener('focus', () => { if (qEl.value.trim() || FIND.say) findDraw(); });
 $('#search').addEventListener('keydown', e => {
-  if (e.key === 'Escape') { e.preventDefault(); findDone(); return; }
+  if (e.key === 'Escape') { e.preventDefault(); SP.join = ''; findDone(); return; }
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {              // down from the box into the list, and back up
     const stops = [qEl, ...sugEl.querySelectorAll('button')], to = stops[stops.indexOf(document.activeElement) + (e.key === 'ArrowDown' ? 1 : -1)];
     e.preventDefault(); if (to) to.focus();
@@ -372,7 +432,7 @@ $('#search').addEventListener('keydown', e => {
 document.addEventListener('click', e => {
   if (!e.target.closest) return;
   if (e.target.closest('#suggest [data-act]')) findDone();          // something in the list was opened
-  else if (!e.target.closest('#search')) findHide();
+  else if (!e.target.closest('#search, [data-act="fr-two"]')) { findHide(); SP.join = ''; }      // Compare with a player opens the box itself
 });
 
 /* ---------- Settings ---------- */

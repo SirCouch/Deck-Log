@@ -26,6 +26,7 @@ const SP = {
   sig: null, was: '',    // what was linked, and the battle's view, when an event began on this split (null: not on it)
   drawing: false,
   bar: '',               // the toolbar as last written
+  join: '',              // a player tab waiting for the next player opened, to be set beside it (frPlayer)
 };
 const spTabNow = () => SP.tab ? tabFind(FR.strip, SP.tab) : null;
 // The tab showing is split and can be drawn so: two players, or a battle that has been read.
@@ -258,7 +259,7 @@ function spToggle() {
   if (t.kind === 'battle') { if (RP.cur) frTurn(S => tabTwo(S, t.id, RP.btab === 'score' ? 'replay' : 'score')); return; }
   if (t.key === DEMO_KEY) { findSay('The sample player stays on their own. Add an application ID in Settings to open real players.'); qEl.focus(); return; }
   const other = FR.strip.list.filter(x => x.kind === 'player' && x.id !== t.id && !x.side && x.key !== DEMO_KEY).sort((x, y) => y.t - x.t)[0];
-  if (!other) { findSay(`Open a second player, then press Ctrl \\ to set them beside ${esc(t.title)}.`); qEl.focus(); return; }
+  if (!other) { SP.join = t.id; findSay(`Find a player to set beside ${esc(t.title)}.`); qEl.focus(); return; }
   frTurn(S => tabJoin(S, t.id, other.id));
 }
 function spWidth(v, keep) {

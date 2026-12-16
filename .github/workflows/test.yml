@@ -24,3 +24,31 @@ jobs:
 
       - name: Replay engine
         run: python -m unittest discover -s test -p "test_*.py"
+
+  # Pictures of every screen and the scripted walk through the tabs (tools/ui): both fail on a page error,
+  # a failed request, a layout fault or faint text. The pictures are kept when a run fails.
+  ui:
+    runs-on: ubuntu-latest
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Playwright
+        run: npm install --no-save playwright && npx playwright install --with-deps chromium
+
+      - name: Pictures
+        run: node tools/ui/shots.js
+
+      - name: Walk
+        run: node tools/ui/walk.js --out tools/ui/out/walk
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: ui-pictures
+          path: tools/ui/out/
