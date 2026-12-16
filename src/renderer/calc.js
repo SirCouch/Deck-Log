@@ -1204,10 +1204,106 @@ function armorGrid(armor, sh, v, d, cols) {
   return { cols, rows, u0, w1, step, right, up, cells, share, struck };
 }
 
+/* ---------- the tab strip: which tabs are open, in what order, and which one shows ---------- */
+// Home, Battles and Match are always there, in that order, and cannot be closed or moved. After them come
+// the open tabs, one for each player or battle: { id, kind: 'player' | 'battle', key, title, view, tone, t }.
+// key says which player or battle (the caller's own text), view which screen of the tab is up, tone how its
+// mark is coloured, and t when it last showed: a count, not a clock, so the tab shown longest ago is the one
+// that makes room. A strip is { list, on, n }. Every function returns a new strip and changes nothing.
+const TAB_PINS = ['home', 'battles', 'match'];
+const TAB_KINDS = { player: 'p', battle: 'b' };
+const TAB_MAX = 12, TAB_V = 1;
+const TAB_WORD = /^[a-z][a-z0-9-]{0,23}$/;
+const tabId = (kind, key) => TAB_KINDS[kind] + ':' + key;
+const tabsNew = () => ({ list: [], on: 'home', n: 0 });
+const tabFind = (S, id) => S.list.find(t => t.id === id) || null;
+const tabOrder = S => TAB_PINS.concat(S.list.map(t => t.id));
+const tabWord = (v, was) => v === '' ? '' : typeof v === 'string' && TAB_WORD.test(v) ? v : was || '';
+// What a tab may say about itself, tidied: a title of at most 60 characters, a view and a tone of a few plain letters.
+function tabText(src, was) {
+  const o = was || {}, title = typeof src.title === 'string' && src.title.trim() ? src.title.trim().slice(0, 60) : o.title || '';
+  return { title, view: tabWord(src.view, o.view), tone: tabWord(src.tone, o.tone) };
+}
+
+function tabShow(S, id) {
+  if (id === S.on || !tabOrder(S).includes(id)) return S;
+  const n = S.n + 1;
+  return { list: S.list.map(t => t.id === id ? Object.assign({}, t, { t: n }) : t), on: id, n };
+}
+
+// Opens a player or a battle, or goes to its tab when it has one already (a newer title or tone is kept).
+// tab: { kind, key, title, view, tone }. quiet opens it without showing it. Past TAB_MAX the tab shown
+// longest ago closes to make room, never the new one nor the one showing.
+function tabOpen(S, tab, quiet) {
+  const kind = tab && Object.hasOwn(TAB_KINDS, tab.kind) ? tab.kind : '', key = tab && (typeof tab.key === 'string' || typeof tab.key === 'number') ? String(tab.key) : '';
+  if (!kind || !key || key.length > 120) return S;
+  const id = tabId(kind, key), had = tabFind(S, id), n = S.n + 1;
+  let list;
+  if (had) list = S.list.map(t => t === had ? Object.assign({}, t, tabText(tab, t)) : t);
+  else {
+    const text = tabText(tab);
+    list = S.list.concat([{ id, kind, key, title: text.title || key, view: text.view, tone: text.tone, t: n }]);
+    while (list.length > TAB_MAX) {
+      const old = list.filter(t => t.id !== id && t.id !== S.on).reduce((a, t) => !a || t.t < a.t ? t : a, null);
+      list = list.filter(t => t !== old);
+    }
+  }
+  const out = { list, on: S.on, n: had ? S.n : n };
+  return quiet ? out : tabShow(out, id);
+}
+
+// Closes an open tab. When it was the one showing, the tab to its right shows, or else the one to its left,
+// or else the pinned tab it was opened from: Battles for a battle, Home for a player.
+function tabClose(S, id) {
+  const i = S.list.findIndex(t => t.id === id);
+  if (i < 0) return S;
+  const list = S.list.filter(t => t.id !== id);
+  if (S.on !== id) return { list, on: S.on, n: S.n };
+  const next = list[i] || list[i - 1];
+  return tabShow({ list, on: '', n: S.n }, next ? next.id : S.list[i].kind === 'battle' ? 'battles' : 'home');
+}
+
+// Moves an open tab to place `to` among the open tabs: 0 is the first one after the pinned tabs.
+function tabMove(S, id, to) {
+  const i = S.list.findIndex(t => t.id === id);
+  if (i < 0) return S;
+  const list = S.list.slice(), tab = list.splice(i, 1)[0];
+  list.splice(Math.max(0, Math.min(list.length, Math.round(+to) || 0)), 0, tab);
+  return list.every((t, k) => t === S.list[k]) ? S : { list, on: S.on, n: S.n };
+}
+
+// A new title, view or tone for an open tab: the player's name once it is known, the screen that was picked.
+function tabSet(S, id, patch) {
+  const had = tabFind(S, id), text = had && tabText(patch || {}, had);
+  if (!had || (text.title === had.title && text.view === had.view && text.tone === had.tone)) return S;
+  return { list: S.list.map(t => t === had ? Object.assign({}, t, text) : t), on: S.on, n: S.n };
+}
+
+// The tab d places along the strip from the one showing, round the ends: Ctrl Tab is 1, Ctrl Shift Tab -1.
+function tabStep(S, d) {
+  const ids = tabOrder(S), i = Math.max(0, ids.indexOf(S.on));
+  return tabShow(S, ids[((i + d) % ids.length + ids.length) % ids.length]);
+}
+// The tab a number key goes to: 1 to 8 count along the strip, 9 is the last tab. null when there is none.
+const tabAt = (S, k) => { const ids = tabOrder(S); return (k === 9 ? ids[ids.length - 1] : ids[k - 1]) || null; };
+// The tabs that were open in one strip and are not in the next, so what was held for them can be let go.
+const tabsGone = (was, now) => was.list.filter(t => !tabFind(now, t.id)).map(t => t.id);
+
+// What is kept between runs, and how it is read back. Anything that is not a strip of this make comes back
+// as an empty strip and a damaged entry is left out, so a bad stored value can never stop the app opening.
+const tabsSave = S => ({ v: TAB_V, on: S.on, list: S.list.map(t => ({ kind: t.kind, key: t.key, title: t.title, view: t.view, tone: t.tone })) });
+function tabsLoad(raw) {
+  let S = tabsNew();
+  if (!raw || typeof raw !== 'object' || raw.v !== TAB_V || !Array.isArray(raw.list)) return S;
+  for (const t of raw.list) if (t && typeof t === 'object' && typeof t.key === 'string' && S.list.length < TAB_MAX) S = tabOpen(S, t, true);
+  return typeof raw.on === 'string' ? tabShow(S, raw.on) : S;
+}
+
 if (typeof module === 'object' && module.exports) {
   module.exports = { HOUR, DAY, PR_BANDS, WR_STEPS, CORE, Z, core, add, sub, derive, bandOf, wrBand, ymd, ymdDate, ymdLabel, parseExpected, prFrom, normDays, ymdNext, mergeHistory, defaultBase, RECENT_PERIODS, recentModel, replayModel, replayCard, periodChange, landBetween,
     TREND_PERIODS, median, trendStats, trendPeriods, trendByDay, trendDays, localDay, dayLabel, trendSeries, trendSpan, niceStep, trendDomain, scoreValue, tidyName, mapTitle, metCounts, battlePr, groupBattles, sessionStats, replayQuery, DETAIL, detailLines, detailSum, MIX, mixKind, damageMix, relevantHits, divisionLetters, skillTone, ratedBattle, prParts, mcContext, spotScore, matchContribution, economics, toTsv, toMarkdown, toCsv, seriesAt, battleState, teamAdvantage, TL_KINDS, matchTimeline, gameName, buildLabel, shipTable, buildMatrix,
     BAL, shellFly, shellTable, shellAt, rawPen, rayPlates, zoneInside, shellThrough, shellOutcome, shellDir, hitPlates, shellBounce, hitRun, armorAimed, armorGrid,
     HEAT_N, heatRecord, heatMaps, heatSum, heatBlur, heatTop, heatSquares, randomBattle, mcMean,
-    RATE, rate, rateBattles, sampleAdd, sampleExpected, DR_PARTS, drFrom };
+    RATE, rate, rateBattles, sampleAdd, sampleExpected, DR_PARTS, drFrom,
+    TAB_PINS, TAB_MAX, TAB_V, tabId, tabsNew, tabFind, tabOrder, tabShow, tabOpen, tabClose, tabMove, tabSet, tabStep, tabAt, tabsGone, tabsSave, tabsLoad };
 }
