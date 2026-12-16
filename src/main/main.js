@@ -6,7 +6,7 @@ const { app, BrowserWindow, protocol, ipcMain, dialog, shell, net, Menu, screen 
 const path = require('path');
 const fs = require('fs');
 const fsp = fs.promises;
-const { replayPath, assetPath, readJson, writeAtomic, versionsIn, listReplays, guessReplayFolder, ARENA_FILE, readArena } = require('./files');
+const { replayPath, assetPath, readJson, writeAtomic, versionsIn, listReplays, guessReplayFolder, ARENA_FILE, readArena, TYPES, contentPolicy } = require('./files');
 const { findGameRoot, gameMaps, gameNames, latestIdxDir } = require('./gamefiles');
 const { Worker } = require('worker_threads');
 
@@ -18,17 +18,7 @@ const ORIGIN = 'decklog://app';
 const EXPECTED_URL = process.env.DECKLOG_EXPECTED_URL || 'https://api.wows-numbers.com/personal/rating/expected/json/';
 const UPDATE_BASE = (process.env.DECKLOG_UPDATE_BASE || (pkg.decklog && pkg.decklog.updateBase) || '').replace(/\/+$/, '');
 const TEST_API = (process.env.DECKLOG_TEST_API || '').replace(/\/+$/, '');     // tests point the page at a mock Wargaming API
-// The page may load only its own files and talk only to Wargaming's API. Style attributes are
-// allowed (rating chips and bars are coloured with them); inline scripts and <style> blocks are not.
-const CSP = [
-  "default-src 'self'", "script-src 'self' 'wasm-unsafe-eval'", "style-src 'self'", "style-src-attr 'unsafe-inline'",
-  "img-src 'self'", "font-src 'self'", "worker-src 'self'", "object-src 'none'", "base-uri 'none'", "form-action 'none'",
-  "connect-src 'self' https://api.worldofwarships.com https://api.worldofwarships.eu https://api.worldofwarships.asia" + (TEST_API ? ' ' + TEST_API : ''),
-].join('; ');
-const TYPES = {
-  '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript',
-  '.wasm': 'application/wasm', '.json': 'application/json', '.zip': 'application/zip', '.png': 'image/png', '.woff2': 'font/woff2',
-};
+const CSP = contentPolicy(TEST_API);
 
 if (process.env.DECKLOG_USER_DATA) app.setPath('userData', process.env.DECKLOG_USER_DATA);    // tests use a throwaway profile
 const userFile = (...parts) => path.join(app.getPath('userData'), ...parts);

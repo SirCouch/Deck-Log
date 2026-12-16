@@ -4,12 +4,12 @@
 // install (game/armor/<ship>.json, game/params.json); the range, the ship's heading, the impact point, the
 // angle to the plate and the speed the shell left with come from the replay. The sums are in calc.js
 // (shellTable, hitRun, armorGrid) and follow the armour viewer of landaire/wows-toolkit (MIT).
-const AR = { all: false, scene: null, e: null, dir: LS.get('arDir', 'in') === 'out' ? 'out' : 'in', sec: false, sel: null, armor: new Map(), aimed: new Map(), tables: new Map(), runs: new WeakMap() };
+const AR = { all: false, shut: false, scene: null, e: null, dir: LS.get('arDir', 'in') === 'out' ? 'out' : 'in', sec: false, sel: null, armor: new Map(), aimed: new Map(), tables: new Map(), runs: new WeakMap() };
 const AR_RES = ['pen', 'ricochet', 'citadel', 'shatter', 'overpen'];      // the server's result code -> the model's word
 const AR_NAME = { pen: 'Penetration', ricochet: 'Ricochet', citadel: 'Citadel', shatter: 'No penetration', overpen: 'Overpenetration', miss: 'Off the model' };
 const AR_ZONE = { Citadel: 'Citadel', Casemate: 'Casemate', Superstructure: 'Superstructure', Bow: 'Bow', Stern: 'Stern', Turret: 'Turret', SteeringGear: 'Steering gear', TorpedoProtection: 'Torpedo bulge', Hull: 'Hull plating' };
 const AR_KIND = { AP: 'AP', HE: 'HE', CS: 'SAP' };
-const arOn = () => state.view === 'replays' && RP.cur && RP.btab === 'armor';
+const arOn = () => state.view === 'replays' && RP.cur && spShows('armor');      // the view showing, or one of the two side by side
 function arRefresh() { if (arOn()) render(); }
 function arArmor(ship) {
   if (!AR.armor.has(ship)) {
@@ -114,7 +114,7 @@ function arShellRow(cur, h, i) {
   if (end && end.det != null && end.zone) story += `. Burst inside the ${esc((AR_ZONE[end.zone] || end.zone).toLowerCase())}`;
   else if (run.result === 'overpen') story += '. Went through without bursting inside';
   const fit = run.fit === 'server' ? '' : run.fit === 'differs' ? ' <span class="ar-warn" data-tip="The server’s angle matches no plate of the hull’s armour model beside this impact: the shell struck a part the model lacks (a turret or superstructure piece), or the ship’s recorded position is a little off.">part not in model</span>' : '';
-  return `<tr><td class="num">${i + 1}</td><td class="num">${clockOf(h.t)}</td>
+  return `<tr><td class="num">${i + 1}</td><td class="num">${inTime(cur.raw.meta, h.t)}</td>
     <td>${server ? arChip(server, AR_NAME[server]) : '<span class="ar-chip">Hit</span>'}</td><td>${arChip(run.result, AR_NAME[run.result])}${server && run.result !== 'miss' ? (server === run.result ? ' <span class="ar-ok">agrees</span>' : ' <span class="ar-no">differs</span>') : ''}</td>
     <td>${p0 ? `${esc(AR_ZONE[p0.zone] || p0.zone)}, ${p0.th} mm${fit}<small>${esc(p0.name)}</small>` : '-'}</td>
     <td class="num">${h.ma != null ? h.ma.toFixed(1) + '°<small>server</small>' : p0 ? p0.ang.toFixed(1) + '°<small>traced</small>' : '-'}</td>
@@ -122,22 +122,30 @@ function arShellRow(cur, h, i) {
     <td class="num">${run.first.chance > 0 && run.first.chance < 1 ? Math.round(run.first.chance * 100) + '%' : run.first.chance >= 1 || (r0 && r0.out === 'ricochet') ? '100%' : '0%'}</td>
     <td class="ar-story">${story}.</td></tr>`;
 }
+// One salvo: the 3D view, the chance of each result over the whole ship and every shell in the middle;
+// its figures and how its shells ended in the inspector. -> { main, side }
 function arDetail(cur, g) {
-  const sh = GP.shells[g.pid], O = cur.P.get(g.o), V = cur.P.get(g.v), armor = arAimed(V.ship, g.hits[0].ty);
-  if (!sh) return '<p class="sub">This shell is not in the game files that were read.</p>';
-  const rng = g.hits.reduce((s, h) => s + h.rng, 0) / g.hits.length, fl = shellAt(arTable(g.pid), rng), tile = (v, label, tip) => `<div class="stat"${tip ? ` data-tip="${esc(tip)}"` : ''}><b>${v}</b><span>${label}</span></div>`;
-  if (!fl) return '<p class="sub">The range of this salvo is beyond what the shell’s flight can be worked out for.</p>';
+  const m = cur.raw.meta, sh = GP.shells[g.pid], O = cur.P.get(g.o), V = cur.P.get(g.v), armor = arAimed(V.ship, g.hits[0].ty), at = inTime(m, g.t);
+  const head = sh => sdHead(`Salvo at ${at}`, `${esc(pship(O))} on ${esc(pship(V))}${sh ? ' · ' + arShell(sh) : ''}`, '', 'ar-x');
+  const seek = `<button class="btn" data-act="in-seek" data-v="${g.t}">Show ${at} in Replay</button>`;
+  if (!sh) return { main: '<p class="sub">This shell is not in the game files that were read.</p>', side: head() + sdActs([seek]) };
+  const rng = g.hits.reduce((s, h) => s + h.rng, 0) / g.hits.length, fl = shellAt(arTable(g.pid), rng), tip = t => ` data-tip="${esc(t)}"`;
+  if (!fl) return { main: '<p class="sub">The range of this salvo is beyond what the shell’s flight can be worked out for.</p>', side: head(sh) + sdActs([seek]) };
   const h0 = g.hits[0], keel = Math.acos(Math.min(1, Math.abs(h0.bz) / (Math.hypot(h0.bx, h0.bz) || 1))) * 180 / Math.PI, side = h0.bx > 0 ? 'port' : 'starboard', end = h0.bz < 0 ? 'bow' : 'stern';
   const pen = sh.kind === 'AP' ? rawPen(sh, fl.v) : sh.pen || 0;
-  const tiles = [tile((rng / 1000).toFixed(2) + ' km', 'Range flown'), tile(fl.game.toFixed(1) + ' s', 'Flight time'), tile(fl.fall.toFixed(1) + '°', 'Angle of fall', 'How steeply the shell was coming down when it arrived, from its real range and the shell’s own drag.'),
-    tile(int(fl.v) + ' m/s', `Arrival speed (left the gun at ${int(sh.v)})`), tile(int(pen) + ' mm', sh.kind === 'AP' ? 'Penetration at this range' : 'Penetration (fixed)', sh.kind === 'AP' ? 'Armour the shell defeats head on at this speed. A plate struck at an angle counts as thicker.' : 'High explosive and SAP defeat any plate up to this thickness, at any range.'),
-    tile(keel.toFixed(0) + '°', `Target angle, into the ${side} ${keel > 60 ? 'side' : end + ' quarter'}`, '90° is a flat broadside; near 0° the shells ran along the length of the ship.')];
+  const figures = sdKv([['Range flown', (rng / 1000).toFixed(2) + ' km'], ['Flight time', fl.game.toFixed(1) + ' s'],
+    [`<span${tip('How steeply the shell was coming down when it arrived, from its real range and the shell’s own drag.')}>Angle of fall</span>`, fl.fall.toFixed(1) + '°'],
+    ['Arrival speed', `${int(fl.v)} m/s <small>left the gun at ${int(sh.v)}</small>`],
+    [`<span${tip(sh.kind === 'AP' ? 'Armour the shell defeats head on at this speed. A plate struck at an angle counts as thicker.' : 'High explosive and SAP defeat any plate up to this thickness, at any range.')}>${sh.kind === 'AP' ? 'Penetration at this range' : 'Penetration (fixed)'}</span>`, int(pen) + ' mm'],
+    [`<span${tip('90° is a flat broadside; near 0° the shells ran along the length of the ship.')}>Target angle</span>`, `${keel.toFixed(0)}° <small>into the ${side} ${keel > 60 ? 'side' : end + ' quarter'}</small>`]]);
   const sv = cur.S.filter(s => s.o === g.o && s.pid === g.pid && s.t <= g.t && g.t - s.t <= (s.T || 30) + 4).sort((a, b) => b.t - a.t)[0];
   const say = (v, plus, minus) => (Math.abs(v) < 5 ? null : `${int(Math.abs(v))} m ${v > 0 ? plus : minus}`);
   const fall = sv && sv.ahead != null ? [say(sv.ahead, 'ahead of the target along its course', 'behind the target along its course'), say(sv.long, 'long', 'short'), say(sv.side, 'right', 'left')].filter(Boolean) : [];
   const actual = arCounts(g.hits, h => arServer(h, sh)), n = g.hits.length;
-  if (armor === null) return `<div class="stats in-tiles">${tiles.join('')}</div><p class="sub">Reading the armour of ${esc(pship(V))} from the game files…</p>`;
-  if (!armor) return `<div class="stats in-tiles">${tiles.join('')}</div><p class="sub">The game files hold no armour model for ${esc(pship(V))}, or no World of Warships install was found beside the replay folder.</p>`;
+  const said = Object.keys(actual).length ? `<p class="ar-said">${arChips(actual)}</p>` : sh.kind === 'HE' ? '<p class="pl-note">High explosive hits are all reported with one code, so the server says nothing of how they ended.</p>' : '';
+  const sideOf = more => head(sh) + figures + (more || '') + sdSec(`What the server said of ${n === 1 ? 'its shell' : `its ${n} shells`}`, said) + sdActs([seek]);
+  if (armor === null) return { main: `<p class="sub">Reading the armour of ${esc(pship(V))} from the game files…</p>`, side: sideOf() };
+  if (!armor) return { main: `<p class="sub">The game files hold no armour model for ${esc(pship(V))}, or no World of Warships install was found beside the replay folder.</p>`, side: sideOf() };
   const grid = arGrid(cur, g, armor, sh, fl), S = grid.G.share, pct = v => (v * 100).toFixed(v < 0.1 && v > 0 ? 1 : 0) + '%';
   const bars = ['citadel', 'pen', 'overpen', 'ricochet', 'shatter'].filter(k => S[k] > 0.0005).map(k => `<span class="ar-bar ar-c-${k}" style="flex-grow:${(S[k] * 1000).toFixed(0)}" data-tip="${AR_NAME[k]}: ${pct(S[k])} of the ship’s area seen from the gun"></span>`).join('');
   const legend = ['citadel', 'pen', 'overpen', 'ricochet', 'shatter'].map(k => `<span class="ar-key"><i class="ar-c-${k}"></i>${AR_NAME[k]} ${pct(S[k])}</span>`).join('');
@@ -149,30 +157,29 @@ function arDetail(cur, g) {
   const avg = k => g.hits.reduce((s, h) => s + h[k], 0) / g.hits.length;
   AR.scene = { id: `${g.id}:${AR.all}`, ship: V.ship, armor, shells, dir: shellDir(avg('bx'), avg('bz'), fl.fall), focus: [avg('hx') * 0.5, Math.max(0.2, avg('hy')), avg('hz') * 0.5] };
   const zones = [...new Set(armor.keys.map(k => (armor.mat[k] || ['', 'Hull'])[1]))].sort();
-  const view3d = `<h3>Armour model</h3>
-    <p class="sub">The armour of ${esc(pship(V))} from the game files: hull, superstructure, turrets and secondary mounts, coloured by plate thickness${g.hits[0].ty != null ? `, main turrets turned to where it was aiming (${Math.abs(Math.round(g.hits[0].ty))}° to ${g.hits[0].ty < 0 ? 'port' : 'starboard'} of the bow)` : ''}. Each numbered line is a shell coming in at its real angle of fall (the grey line under it is level); the markers are the plates it struck, and the line carries on to where it stopped, burst or left. Drag to turn, wheel to zoom, right drag to move, double click to reset. Point at a plate for its thickness.</p>
-    <div class="ar-3dbar"><div class="seg" role="group" aria-label="View">${[['beside', 'Beside the shells'], ['gun', 'From the gun'], ['side', 'Side'], ['top', 'Above'], ['bow', 'Bow'], ['stern', 'Stern']].map(x => `<button data-act="a3-view" data-v="${x[0]}">${x[1]}</button>`).join('')}</div>
+  const main = `<div class="ar-3dbar"><div class="seg" role="group" aria-label="View">${[['beside', 'Beside the shells'], ['gun', 'From the gun'], ['side', 'Side'], ['top', 'Above'], ['bow', 'Bow'], ['stern', 'Stern']].map(x => `<button data-act="a3-view" data-v="${x[0]}">${x[1]}</button>`).join('')}</div>
       <div class="seg" role="group" aria-label="Shells shown"><button data-act="ar-all" data-v="0" aria-pressed="${!AR.all}">This salvo</button><button data-act="ar-all" data-v="1" aria-pressed="${AR.all}">Every hit on the ship</button></div>
       <label class="ar-chk">See through <input type="range" id="a3-alpha" min="10" max="100" value="${Math.round(A3.alpha * 100)}"></label></div>
     <div class="ar-zones">${zones.map(z => `<button class="ar-zone" data-act="a3-zone" data-v="${esc(z)}" aria-pressed="${A3.zones[z] !== false}">${esc(AR_ZONE[z] || z)}</button>`).join('')}</div>
-    <div class="ar-3d" id="ar-3d"><div id="ar-3d-lbl" class="ar-3d-lbl"></div><div id="ar-3d-tip" class="ar-3d-tip" hidden></div></div>${a3Legend()}`;
-  return `<div class="stats in-tiles">${tiles.join('')}</div>${view3d}
+    <div class="ar-3d" id="ar-3d"><div id="ar-3d-lbl" class="ar-3d-lbl"></div><div id="ar-3d-tip" class="ar-3d-tip" hidden></div></div>${a3Legend()}
+    <p class="pl-note">The armour of ${esc(pship(V))} from the game files: hull, superstructure, turrets and secondary mounts, coloured by plate thickness${g.hits[0].ty != null ? `, main turrets turned to where it was aiming (${Math.abs(Math.round(g.hits[0].ty))}° to ${g.hits[0].ty < 0 ? 'port' : 'starboard'} of the bow)` : ''}. Each numbered line is a shell coming in at its real angle of fall (the grey line under it is level); the markers are the plates it struck, and the line carries on to where it stopped, burst or left. Drag to turn, wheel to zoom, right drag to move, double click to reset. Point at a plate for its thickness.</p>
     <h3>Chance of each result</h3>
-    <p class="sub">Every point of ${esc(pship(V))} as this ${arShell(sh)} shell from ${esc(pship(O))} saw it, at this range and target angle. A shell that lands on the ship here has a <b>${pct(dmg)}</b> chance to penetrate${S.citadel > 0.0005 ? `, <b>${pct(S.citadel)}</b> of it into the citadel` : ''}. Dots are where this salvo’s ${n} shell${n === 1 ? '' : 's'} really struck${Object.keys(actual).length ? ': ' + arChips(actual) : ''}.</p>
-    <div class="ar-bars">${bars}</div><div class="ar-keys">${legend}</div>
+    <p class="pl-note">Every point of ${esc(pship(V))} as this ${arShell(sh)} shell from ${esc(pship(O))} saw it, at this range and target angle. Dots are where this salvo’s ${n} shell${n === 1 ? '' : 's'} really struck.</p>
     <div class="ar-view"><div class="ar-side"><span>${grid.bowLeft ? 'Bow' : 'Stern'}</span><span>${grid.bowLeft ? 'Stern' : 'Bow'}</span></div>${grid.svg}</div>
-    <h3>Aim</h3>
-    <p class="sub">${grid.aim}${fall.length ? ` The salvo as a whole fell ${fall.join(', ')} of the ship’s centre.` : ''}</p>
     <h3>Each shell</h3>
     <div class="in-scroll"><table class="bl ar-tbl"><thead><tr><th class="num">#</th><th class="num">Time</th><th>Server</th><th>Armour model</th><th>Plate struck</th><th class="num">Angle to plate</th><th class="num" data-tip="The plate’s thickness along the shell’s path, after normalisation.">Armour to defeat</th><th class="num">Shell brings</th><th class="num" data-tip="Chance of glancing off the first plate: none below the shell’s ricochet angle, certain above its always-ricochet angle.">Ricochet</th><th>Path</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+  const chance = `<p class="ar-big"><b>${pct(dmg)}</b> to penetrate${S.citadel > 0.0005 ? `, <b>${pct(S.citadel)}</b> into the citadel` : ''}</p><div class="ar-bars">${bars}</div><div class="ar-keys">${legend}</div>`;
+  return { main, side: sideOf(sdSec('Chance of each result', chance) + sdSec('Aim', `<p class="ar-aim">${grid.aim}${fall.length ? ` The salvo as a whole fell ${fall.join(', ')} of the ship’s centre.` : ''}</p>`)) };
 }
+// The Armour tab: the ship and its salvos in the left pane, the salvo picked in the middle, its figures in
+// the inspector. -> { left, leftLabel, main, side, sideKey, sideLabel }
 function arTab(cur) {
   const m = cur.raw.meta;
   gpLoad();
-  if (cur.raw.v < 8 || !cur.H.some(h => h.hx != null)) return `<section class="panel"><h2>Armour</h2><p class="sub">${cur.raw.v < 8
+  if (cur.raw.v < 8 || !cur.H.some(h => h.hx != null)) return { main: `<section class="panel"><h2>Armour</h2><p class="sub">${cur.raw.v < 8
     ? 'This battle was analysed before impact points and shells were read. Deck Log analyses such battles again by itself when their replay file is still in the replay folder; if this one’s file is elsewhere, add it again by hand.'
-    : 'No shell hits were recorded in this battle.'}</p></section>`;
-  if (!GP.found) return `<section class="panel"><h2>Armour</h2><p class="sub">${GP.done ? 'Armour and shell data come from the game’s own files, and no World of Warships install was found beside the replay folder.' : 'Reading shells and armour from the game files. The first time after a game update this takes a few seconds…'}</p></section>`;
+    : 'No shell hits were recorded in this battle.'}</p></section>` };
+  if (!GP.found) return { main: `<section class="panel"><h2>Armour</h2><p class="sub">${GP.done ? 'Armour and shell data come from the game’s own files, and no World of Warships install was found beside the replay folder.' : 'Reading shells and armour from the game files. The first time after a game update this takes a few seconds…'}</p></section>` };
   if (AR.e == null || !cur.P.has(AR.e)) AR.e = m.me;
   const opt = p => `<option value="${p.e}"${p.e === AR.e ? ' selected' : ''}>${esc(pname(p))}, ${esc(pship(p))}</option>`;
   const groups = [['Recording player’s team', p => p.team === m.myTeam], ['Enemy team', p => p.team !== m.myTeam]].map(([label, f]) => `<optgroup label="${label}">${cur.raw.players.filter(f).map(opt).join('')}</optgroup>`).join('');
@@ -190,26 +197,27 @@ function arTab(cur) {
     all.server[server] = (all.server[server] || 0) + 1; all.model[a.run.result] = (all.model[a.run.result] || 0) + 1;
   }
   const list = salvos.map(s => { const sh = GP.shells[s.pid], who = cur.P.get(AR.dir === 'in' ? s.o : s.v), c = arCounts(s.hits, h => arServer(h, sh));
-    return `<button class="ar-sal${g && s.id === g.id ? ' on' : ''}" data-act="ar-sel" data-v="${esc(s.id)}"><b>${clockOf(s.t)}</b><span>${esc(pship(who))}${sh ? ', ' + arShell(sh) : ''}, ${(s.hits[0].rng / 1000).toFixed(1)} km</span><span>${s.hits.length} hit${s.hits.length === 1 ? '' : 's'} ${arChips(c)}</span></button>`; }).join('');
+    return `<button class="ar-sal" data-act="ar-sel" data-v="${esc(s.id)}" aria-current="${!!g && s.id === g.id}"><b>${inTime(m, s.t)}</b><span>${esc(pship(who))}${sh ? ', ' + arShell(sh) : ''}, ${(s.hits[0].rng / 1000).toFixed(1)} km</span><span>${s.hits.length} hit${s.hits.length === 1 ? '' : 's'} ${arChips(c)}</span></button>`; }).join('');
   const P = cur.P.get(AR.e);
   AR.scene = null;
-  requestAnimationFrame(() => { if (AR.scene && arOn()) a3Mount(AR.scene); });
-  return `<section class="panel rpl ar">
-    <p class="sub">Every shell that struck a ship, sent again through that ship’s real armour from the game files: the firing ship’s own shell at the range it really flew, arriving at the heading the target really held, on the spot the server recorded. The result is set beside what the server said happened.</p>
-    <div class="ar-pick"><label>Ship <select id="ar-ship">${groups}</select></label>
-      <div class="seg" role="group" aria-label="Direction"><button data-act="ar-dir" data-v="in" aria-pressed="${AR.dir === 'in'}">Hits taken</button><button data-act="ar-dir" data-v="out" aria-pressed="${AR.dir === 'out'}">Hits dealt</button></div>
-      <label class="ar-chk"><input type="checkbox" id="ar-sec"${AR.sec ? ' checked' : ''}> Secondary guns</label></div>
-    ${!salvos.length ? `<p class="sub">${esc(pship(P))} ${AR.dir === 'in' ? 'took' : 'dealt'} no ${AR.sec ? '' : 'main battery '}shell hits that the replay recorded. A replay holds only what the recording player’s client was sent, so ships far from that player are thin.</p>` : `
-    ${waiting ? '<p class="sub">Reading armour from the game files…</p>' : judged ? `<p class="sub">Of ${judged} AP and SAP hits ${AR.dir === 'in' ? 'on' : 'by'} ${esc(pship(P))}, the armour model ends as the server did for <b>${agree}</b> (${Math.round(agree / judged * 100)}%). Server: ${arChips(all.server)} Model: ${arChips(all.model)}</p>` : ''}
-    <div class="ar-cols"><div class="ar-list">${list}</div><div class="ar-main">${g ? `<h2>${clockOf(g.t)}, ${esc(pship(cur.P.get(g.o)))} on ${esc(pship(cur.P.get(g.v)))}</h2>${arDetail(cur, g)}` : ''}</div></div>`}
-    <p class="sub">Limits: the armour is the hull’s own model, with the main turrets turned to where the ship was aiming when the salvo landed (all together, to the nearest couple of degrees, each within its arc) and secondary mounts as built; a shell whose recorded angle fits no plate is marked. A ship’s position between two position reports is estimated, which moves an impact by up to a few metres. The game does not say which ship a shell struck; it is the enemy whose hull the impact lies on. High explosive hits are all reported with one code, so they have no server result to compare. Flight uses the toolkit’s ballistics, without the roll and pitch of the target.</p>
-  </section>`;
+  const left = `<div class="ar-pick"><label class="ar-shipl">Ship <select class="ctl" id="ar-ship">${groups}</select></label>
+      <div class="seg bl-wide" role="group" aria-label="Direction"><button data-act="ar-dir" data-v="in" aria-pressed="${AR.dir === 'in'}">Hits taken</button><button data-act="ar-dir" data-v="out" aria-pressed="${AR.dir === 'out'}">Hits dealt</button></div>
+      <label class="check"><input type="checkbox" id="ar-sec"${AR.sec ? ' checked' : ''}> Secondary guns too</label></div>
+    ${waiting ? '<p class="pl-note">Reading armour from the game files…</p>' : judged ? `<p class="pl-note">Of ${judged} AP and SAP hits ${AR.dir === 'in' ? 'on' : 'by'} ${esc(pship(P))}, the armour model ends as the server did for <b>${agree}</b> (${Math.round(agree / judged * 100)}%).</p><p class="ar-said"><span>Server</span> ${arChips(all.server)}</p><p class="ar-said"><span>Model</span> ${arChips(all.model)}</p>` : ''}
+    ${salvos.length ? `<div class="ar-list" role="list" aria-label="Salvos">${list}</div>` : `<p class="pl-note">${esc(pship(P))} ${AR.dir === 'in' ? 'took' : 'dealt'} no ${AR.sec ? '' : 'main battery '}shell hits that the replay recorded. A replay holds only what the recording player’s client was sent, so ships far from that player are thin.</p>`}`;
+  const d = g ? arDetail(cur, g) : null;
+  if (AR.scene) requestAnimationFrame(() => { if (AR.scene && arOn()) a3Mount(AR.scene); });
+  const main = `<div class="ar">${g ? `<h2 class="ar-h">${inTime(m, g.t)}, ${esc(pship(cur.P.get(g.o)))} on ${esc(pship(cur.P.get(g.v)))}</h2>${d.main}` : '<p class="pl-note">Pick a ship with recorded hits on the left.</p>'}
+    <p class="pl-note">Every shell that struck a ship, sent again through that ship’s real armour from the game files: the firing ship’s own shell at the range it really flew, arriving at the heading the target really held, on the spot the server recorded. The result is set beside what the server said happened.
+    Limits: the armour is the hull’s own model, with the main turrets turned to where the ship was aiming when the salvo landed (all together, to the nearest couple of degrees, each within its arc) and secondary mounts as built; a shell whose recorded angle fits no plate is marked. A ship’s position between two position reports is estimated, which moves an impact by up to a few metres. The game does not say which ship a shell struck; it is the enemy whose hull the impact lies on. High explosive hits are all reported with one code, so they have no server result to compare. Flight uses the toolkit’s ballistics, without the roll and pitch of the target.</p></div>`;
+  return { left, leftLabel: 'Ship and salvos', main, side: d && !AR.shut ? d.side : '', sideKey: g ? 'armor:' + g.id : '', sideLabel: 'Salvo' };
 }
 document.addEventListener('click', e => {
   const t = e.target.closest && e.target.closest('[data-act^="ar-"]');
   if (!t) return;
   const act = t.dataset.act, v = t.dataset.v || '';
-  if (act === 'ar-sel') { AR.sel = v; render(); }
+  if (act === 'ar-sel') { AR.sel = v; AR.shut = false; render(); }
+  else if (act === 'ar-x') { AR.shut = true; render(); }
   else if (act === 'ar-all') { AR.all = v === '1'; render(); }
   else if (act === 'ar-dir') { AR.dir = v === 'out' ? 'out' : 'in'; AR.sel = null; LS.set('arDir', AR.dir); render(); }
 });

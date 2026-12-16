@@ -5,12 +5,50 @@ It reads straight from Wargaming's public API, so there is no server in the
 middle to wait on, and it watches the game's replay folder so every battle is
 analysed as soon as it ends.
 
-- Player search, overall stats and Personal Rating (PR)
-- Every ship: battles, win rate, damage, kills, PR, and how you compare with the server average
-- Breakdown by class and tier; All / Solo / Division
+- A desktop window with tabs: Home, Battles and Match are always there, and every player and
+  every battle you open gets a tab of its own, so two players or two battles stay open side by
+  side in the strip and each comes back as you left it. Up to twelve at once; past that the tab
+  you looked at longest ago makes room. Drag a tab along the strip to put it somewhere else. The
+  tabs are there again the next time Deck Log opens (or only Home, if you choose that in Settings).
+- A find box in the tab strip (Ctrl K): a player on the server, a player counted from your
+  replays, or an analysed battle by map, ship or player name. In a window under about 1180 pixels
+  wide it folds into a magnifier, and Settings into an icon, so more tabs fit.
+- A player's tab in three panes: on the left the name, All / Solo / Division, Personal Rating
+  (PR), Deck Rating (DR) and Match Contribution (MC) each on its band scale, the career figures and
+  the views (Overview, Ships, Trends, Session); in the middle the view; on the right an inspector
+  for whatever row or day is picked there. ↑ and ↓ move the pick, ✕ closes the inspector until the
+  next pick. **Compare with a player** at the foot of the left pane sets another player beside
+  this one (see side by side below). In a window under about 1180 pixels wide the left pane lies
+  along the top instead.
+- The Battles tab in three panes as well: on the left its views (Battles, Ships, Maps, Trends,
+  Session) with that view's search, filters and list; in the middle the battle, ship table, map
+  or chart picked there; on the right an inspector where the view has one. A battle picked in the
+  list shows in the middle without a tab of its own; double-click it, or press **Open in a tab**,
+  to give it one.
+- A battle's own tab: a bar across the top with the result, the map, what the battle was and its
+  five views, and under it the panes each view needs. The Scoreboard and Builds show the player
+  picked in the inspector; Replay has the two teams on the left and its events, display options or
+  drawing tools on the right; Armour has the ship and its salvos on the left and the salvo's
+  figures on the right; Compare has the two players and everyone in the battle on the left, one
+  section in the middle and that section's figures on the right.
+- Side by side (Ctrl \, or the button beside +): a battle shows two of its views at once, say
+  the Scoreboard beside the Replay, and a player is set beside the player whose tab you looked at
+  before, both in one tab (with no other player open, find one and they are set beside it).
+  Linked, the two sides follow each other: the player picked on the
+  Scoreboard is ringed on the Replay map, and two players' lists are sorted and filtered together,
+  with a ship picked in one picked in the other and both players' figures in it compared under
+  them. **Swap sides**, **Change** on a player's side to put another open player there, drag the
+  line between the sides to share the width, and **Close split** (or Ctrl \ again) for one tab
+  each.
+- Every ship: battles, win rate, damage, kills, PR and DR, filtered by name, class, tier and
+  battles; its inspector sets win rate, damage and kills against the server average for that ship
+  and lists the ship's records, and opens the analysed battles you had in it
+- Breakdown by class and tier, each with its share of your battles; the inspector shows a class
+  by tier (or a tier by class) and its ships, and opens them in Ships
 - Trends: win rate, damage, kills, survival or XP plotted over four weeks, 90 days, 180 days or
-  everything saved, each day and over the days up to it, against your career; battles per day;
-  and Recent, 7, 30, 90 and 180 day totals, each marked better or worse than the battles before
+  everything saved, each day and over the days up to it, against your career, with the other
+  figures as small lines to chart instead; battles per day, where a day picked shows in the
+  inspector beside its week and your career, with the days before and after; and Recent, 7, 30, 90 and 180 day totals, each marked better or worse than the battles before
   that period. Wargaming keeps only about four weeks of daily history, so Deck Log saves it on
   your computer each time a player is opened or refreshed, and the longer periods appear as that
   saved history grows. If a player is not opened for more than four weeks, the days in between
@@ -19,17 +57,28 @@ analysed as soon as it ends.
   count battles from **My replays** instead of Wargaming's history. That uses no Wargaming
   request: win rate, damage, kills and survival of the Random battles you recorded (XP is left
   out, and battles with no analysed replay are missing).
-- Your own stats with no application ID: the Stats page lists the players who recorded your analysed
-  replays, and opens the same card (overview, ships, PR, Solo / Division, Trends, Session) counted
-  from those replays alone. Only Random battles with an analysed replay are in it, XP is left out,
-  and ship names are the game's internal ones until an application ID is added.
-- Session tracking: what you played this session, per ship, with PR. **Start a new session**
+- Home: your own account at a glance. This session's figures and its ships, the battle being
+  played with each team's average win rate and PR, your career PR, DR and MC on their band scales,
+  your last four weeks (win rate, damage or kills, each day and over seven days, with the battles
+  per day), your latest battles and the players you opened before. Home is about the name set in
+  Settings (**Your name in the game**), or when that is empty the player who recorded the newest
+  analysed replay. With an application ID the career and the four weeks come from Wargaming;
+  without one, from that player's analysed replays.
+- Your own stats with no application ID: a card for any player who recorded analysed replays
+  (from Home, or the find box), the same card (overview, ships, PR, Solo / Division, Trends,
+  Session) counted from those replays alone. Only Random battles with an analysed replay are in
+  it, XP is left out, and ship names are the game's internal ones until an application ID is added.
+- Session tracking: what you played this session, per ship, with PR, marked better or worse than
+  your career, beside the last seven days; a ship picked shows its session beside its career and
+  its share of the session. **Start a new session**
   counts from zero; until you press it the first time, a session starts after your last break
   of four hours or more.
 - Saved stats show instantly on reopen, then refresh in the background
-- Match: when a battle loads, everyone in it with their Random battle win rate, PR, average damage
-  and battles, in the ship they are in or for the whole account, with team averages, how often you
-  have met each player in your analysed replays, and your own notes on them
+- Match in three panes: when a battle loads, the battle on the left with the two teams' averages
+  set against each other (win rate, PR, DR, battles in the ship), average PR by class and the
+  players you have met before; everyone in the middle with their Random battle win rate, PR, DR,
+  average damage and battles, in the ship they are in or for the whole account; and the player
+  picked in the inspector, with the battles you met them in and your note on them
 - Replays: new battles are analysed when they finish. Each opens on a scoreboard of every
   player (damage dealt and taken by type, spotting and potential damage, ribbons, achievements,
   who damaged and sank whom, chat), and any two players can be compared on positioning, aim
@@ -47,10 +96,19 @@ Then:
    not for stats counted from your own replays). Sign in at
    <https://developers.wargaming.net/applications/>, add an application and
    choose the **Mobile** type. The Server type only answers fixed IP addresses.
-2. **Open Deck Log**, go to Settings and paste the application ID. It is stored
-   on your computer only.
+2. **Open Deck Log**, go to Settings (top right, or Ctrl comma), paste the
+   application ID and choose your server. It is stored on your computer only.
 3. **Replays:** Deck Log looks for the `replays` folder in the usual install
-   places. If it does not find it, choose it once in the Replays view.
+   places. If it does not find it, choose it once in Settings.
+
+Keyboard: Ctrl K puts the cursor in the find box, Ctrl comma opens Settings,
+Ctrl W closes the tab showing, Ctrl Tab and Ctrl Shift Tab (or Ctrl Page Down and Ctrl Page Up)
+go to the next and the previous tab, Ctrl 1 to 8 go to a tab by its place (Ctrl 9 to the last
+one), Ctrl Shift Page Up and Page Down move the tab showing along the strip, Ctrl \ sets two
+players or two views of a battle side by side and back again. F6 and Shift F6 take the keyboard
+round the tab strip and the panes, landing on the row picked in each; in the strip, ← → Home and
+End move along the tabs, Enter shows one and Delete closes it. The middle mouse button closes a tab
+too.
 
 ## What the app does in the background
 
@@ -73,16 +131,23 @@ its own files and Wargaming's API.
 
 Settings, window position and downloaded data live in `%APPDATA%\Deck Log`.
 Stats, sessions and analysed replays live in the app's own storage; **Clear
-saved stats** in Settings empties it.
+saved stats** in Settings empties it and closes the player and battle tabs
+(your notes on players, the application ID and the other settings stay).
 
 ## Match
 
 The game keeps a `tempArenaInfo.json` in the replay folder from the moment a battle loads until
 it ends, naming every player and ship. Deck Log reads it and asks Wargaming for each player's
 Random battle stats: 26 requests for a 12 v 12 battle (one for the accounts, one for their
-totals, one per player for their ships). Click a player to open their full stats page.
+totals, one per player for their ships). Click a player, or move with ↑ and ↓, to show them in
+the inspector: their figures in the ship and for the whole account, each battle of yours they were
+in (against you or on your team, won or lost, which opens that battle), and a box for your note.
+Double-click a player, or press **Open in a tab**, to open their full stats in a tab.
 
 - The stats need an application ID. Times met and notes work without one.
+- Met before lists the players in this battle who were in your analysed replays, most often met
+  first. Whether they were with you or against you is known for replays analysed from this
+  version on; older ones are read again in the background the first time Match needs them.
 - The file does not say which server the battle is on; players are looked up on the server
   chosen at the top of the window.
 - Times met counts the analysed replays a player appears in, so it grows as replays are analysed.
@@ -109,21 +174,24 @@ PR and MC, the kills, the skills by point cost. Click a heading to sort (descend
 then back to ship class), drag a heading to move its column, and right-click a heading to choose
 the columns.
 
-Click a row for the player's achievements, ribbons, fires, floods and citadels, accuracy, the
-build (captain skills by point cost, upgrades, signals, consumables used and left), damage dealt
-and received by type, and the damage to and from each ship with its share. Right-click a row to
+Click a row, or move along the rows with ↑ and ↓, for that player in the inspector on the right:
+damage, spotting and potential damage with their share of the team, base XP, kills, when the ship
+was sunk, PR and MC, damage dealt by type, accuracy, what it sank and what sank it, the build
+(captain skills by point cost, upgrades, consumables used and left, signals), ribbons,
+achievements, fires, floods and citadels, damage received by type, and the damage to and from each
+ship with its share. The recording player shows until another is picked, and for them the credits
+and experience of the battle as well (premium, bonuses, service, ammunition, signals, and ship,
+free and commander XP). ✕ closes the inspector until the next pick. Right-click a row to
 open the build in ShipTool or WoWs ShipBuilder, copy a build link, open the player's WoWS Numbers
 page or their Deck Log card, set a nickname or a note (the same notes as the Match view), and copy
 the cell, the row or the table as text or Markdown.
 
-Above the table are the outcome, the recording player's net credits (hover for the whole sum:
-premium, bonuses, service, ammunition, signals, and ship, free and commander XP), damage, base XP,
-kills, PR and MC, and the two teams' damage. **Chat** and **Match Timeline** open beside the
-table. The timeline lists heavy damage (more than a quarter of a ship's health inside three
+Above the table are the two teams' damage, **Chat**, **Timeline** and **Export**. Chat and the
+timeline open in the inspector in place of the player, and ✕ goes back to the player. The timeline lists heavy damage (more than a quarter of a ship's health inside three
 seconds), sinkings, capture areas contested, being captured and captured, radar, changes of team
 advantage and disconnections; filter it by kind or search it, and click an event to see that
-moment on the map. **Results: JSON** and **Results: CSV** save the battle in the toolkit's export
-shapes.
+moment on the map. **Export** copies the table as text or Markdown, or saves the results as JSON
+or CSV in the toolkit's export shapes.
 
 **MC** is the toolkit's Match Contribution (version 6): damage with destroyer and submarine
 damage counted 1.2 times, kills, share of the team's damage, fire drawn, spotting, objective
@@ -165,9 +233,10 @@ seen; a cross marks a wreck.
 Under the map: a time slider, start and end, previous and next event, ten seconds back and
 forward, play, and speeds from 1 to 60 times. Space plays and pauses, Left and Right step ten
 seconds (with Shift, to the previous or next event), Up and Down change the speed. The wheel
-zooms on the pointer, dragging pans and a double-click resets. **Display** switches each layer
-on or off (also ship names, heat trails, speed trails, sightlines and the team rosters),
-**Event Timeline** lists the battle's events to jump to, and **Draw** has an arrow, freehand,
+zooms on the pointer, dragging pans and a double-click resets. The two teams, with each ship's
+health as the battle plays, are in the left pane. **Events**, **Display** and **Draw** open in the
+inspector: Events lists the battle's events to jump to, Display switches each layer on or off
+(also ship names, heat trails, speed trails, sightlines and the team rosters), and Draw has an arrow, freehand,
 line, circle, rectangle, triangle, a ruler in kilometres, a ship marker and an eraser, in six
 colours. Right-click a ship to show its trail, open it on the scoreboard or compare it.
 
@@ -179,20 +248,26 @@ the install's `GameParams.data`, read once per game update (a few seconds) and k
 file in the app's data folder. Torpedo range is the longest of the ship's torpedo options, as
 in the toolkit. There is no video export and no merged view of several players' replays.
 
-**Builds** lists what every ship in the battle was fitted with: the upgrade in each slot, the
-captain's skills and the consumables. Names come from your World of Warships install; without
-one the game's internal names are shown.
+**Builds** lists what every ship in the battle was fitted with: the upgrade in each slot as a short
+code made from the initials of its name (Main Battery Modification 3 is MBM3; **Full names**
+spells them out), the captain's skills as a small grid of the class's skills with those taken lit
+and the points spent, and the consumables. Click a player for the whole build in the inspector:
+each upgrade with its code and name, the skill grid with every skill taken and its cost, the
+consumables and signals, and links to every build of that ship in the Battles tab, ShipTool and
+ShipBuilder. **Copy** copies every build in the battle as text. Names come from your World of
+Warships install; without one the game's internal names are shown.
 
 **Armour** sends every recorded shell hit again through the struck ship's real armour, after the
-armour viewer of WoWs Toolkit. Pick a ship and whether to see the hits it took or dealt; each salvo
-shows the range the shells really flew, their flight time, angle of fall, arrival speed and the
+armour viewer of WoWs Toolkit. Pick a ship in the left pane and whether to see the hits it took or
+dealt, then a salvo from the list under it; the salvo fills the middle, and the inspector shows the range the shells really flew, their flight time, angle of fall, arrival speed and the
 penetration left at that range (from the firing ship's own shell in the game files), and the angle
 the target really presented. A picture of the target as the shell saw it is coloured by what a shell
 landing on each spot does (citadel, penetration, overpenetration, ricochet, no penetration), which
 gives the chance of each result for a shell that hits; dots mark where the salvo's shells really
 struck, and a cross the area where they would have done most. Below, each shell is followed plate
 by plate (thickness, angle to the plate, armour to defeat against what the shell brings, ricochet
-chance, where the fuse fired) and set beside the result the server reported.
+chance, where the fuse fired) and set beside the result the server reported. **Show in Replay**
+in the inspector goes to that moment on the map; times are on the battle clock, as in Replay.
 
 The salvo opens with a 3D armour model you can turn (drag), zoom (wheel) and move (right drag):
 the ship's hull, superstructure, turrets and secondary mounts read from the game files, coloured
@@ -217,11 +292,12 @@ position between position reports is estimated; the replay does not name the shi
 the target's roll and pitch are ignored; and a replay holds only what the recording player's
 client was sent. It needs the World of Warships install beside the replay folder.
 
-Under Replays, **Ships** adds every analysed battle up by ship, all players together or only
+In the Battles tab, **Ships** adds every analysed battle up by ship, all players together or only
 the recording player: battles, win rate, damage, kills, main-battery hit rate, lead and miss
-(from the salvos the recorder's client saw), and how often the ship was hit broadside. Click a
-ship for the share of its recorded builds carrying each upgrade per slot, each captain skill and
-each consumable. **Popularity matrix** puts the ships of one type against the skills or upgrades,
+(from the salvos the recorder's client saw), and how often the ship was hit broadside. The ship
+types are on the left; a ship picked shows in the inspector who sailed it in which battle (click
+one to see that battle), then the share of its recorded builds carrying each upgrade per slot,
+each captain skill and each consumable. **Popularity matrix** puts the ships of one type against the skills or upgrades,
 each cell the percentage of that ship's builds with it. Battles analysed before builds were read
 are analysed again by themselves when their replay file is still in the folder.
 
@@ -229,14 +305,16 @@ are analysed again by themselves when their replay file is still in the folder.
 Rating formula applied to the battle's damage, kills and result against the ship's server
 averages, with the recording player's result used for every player in the battle.
 
-**Battles** lists every analysed battle the way the toolkit's replay listing does: grouped by
-date or by ship (or not at all) under headings with the number of battles and the win-loss
-record, which counts Random and Ranked battles unless you choose all modes. A row shows the
-ship and map, result, PR, MC, damage, kills, the battle's length and whether the ship survived,
-and division mates; **Listing options** switches each of these on or off, along with Deck Log's
-own aim and angling columns. Right-click a battle (or use its ... button) to open it on a chosen
-tab, set or add it to the session, copy its name, or remove it; right-click a heading to put
-the whole group in the session.
+**Battles** lists every analysed battle in the left pane: grouped by date or by ship (or not at
+all) under headings with the number of battles and the win-loss record, which counts Random and
+Ranked battles unless you choose all modes from a heading's menu. A row shows the map, the
+damage, the ship, the time, the kills and a dot in the battle's PR colour, with a bar for the
+result; point at it for the mode, PR and MC, division mates, the battle's length and whether the
+ship survived. Click a battle to see it in the middle, or
+move along the list with ↑ and ↓; with none picked the middle has the replay folder, the totals
+and the search help. Right-click a battle to open it in a tab on a chosen view, set or add it to
+the session, copy its name, or remove it; right-click a heading to put the whole group in the
+session.
 
 **Session** adds a set of battles up: battles, wins and losses, average damage and frags, PR
 and MC, the best game by kills and by damage, free XP, credits earned and net credits, then a
@@ -252,8 +330,11 @@ and `damage`, `kills`, `hit`, `pr`, `mc` and `tier` compare with `>=`, `<=`, `>`
 (`damage>=100k`). The line under it gives the win rate and the average damage, PR and MC of
 what is listed.
 
-**Compare two players** has the detailed measures, with its own map. What it measures, for every ship the recording player's
-client could see:
+**Compare two players** has the detailed measures, with its own map. Players A and B, and everyone in
+the battle by damage, are in the left pane: click a player to make them B, or swap A and B. Its four
+sections, Positioning, Aim, Salvo review and Angling, show one at a time in the middle, with that
+section's figures for both players in the inspector beside a glance at the other three. What it
+measures, for every ship the recording player's client could see:
 
 - **Positioning.** Track on the map with a time slider, distance to the nearest
   spotted enemy over time, how far the ship pushed toward the enemy spawn,
@@ -282,19 +363,22 @@ client could see:
 - **Angling.** For each shell that struck a ship, the direction it came from
   relative to the bow, and for armour-piercing shells whether it penetrated,
   bounced or overpenned.
-- **Trends.** The Trends tab adds up the battles you recorded over the last 24
+- **Trends.** The Trends view adds up the battles you recorded over the last 24
   hours, 7, 14 and 30 days and all time, like the player card's Trends tab:
   results, aim (hit rate, lead, miss distance, hit rate by range), turning
   targets from the salvo review, angling and positioning. Filter by class or
-  ship, plot any measure over 30 days, 90 days or everything (each day, a line
+  ship, pick a measure in the left pane to plot it over 30 days, 90 days or everything (each day, a line
   over the 7, 14 or 30 days up to each day, and all analysed battles for
   comparison), and read a day-by-day table. Typical values are medians over
   every salvo in the period, not averages of battles.
-- **Maps.** The Maps tab adds up where ships spent their time on each map over
+- **Maps.** The Maps view adds up where ships spent their time on each map over
   every analysed battle, as a heatmap over the map with a layer for each ship
-  type: one colour per type, or the shown types together. Filter by everyone,
-  the recorder's team, the enemy team or the recorder alone, and by game mode;
-  point at a square for each type's share of time there. Enemy ships count
+  type: one colour per type, or the shown types together. The maps are listed
+  on the left, by name or most played; the inspector turns layers on and off and
+  gives each type's five busiest squares, which the map outlines. Filter by
+  everyone, the recorder's team, the enemy team or the recorder alone, and by
+  game mode; point at a square for each type's share of time there, and open
+  the battles played on the map from the inspector. Enemy ships count
   only while they were spotted, bots and the pre-battle countdown are left out.
   Use **Analyse all** in the replay folder bar to bring in your older replays.
 
@@ -367,12 +451,14 @@ Layout:
 src/main/       Electron main process: decklog:// file server, replay folder watcher, downloads,
                 gamefiles.js (reads map images out of the game's archives)
 src/preload/    the nine-method bridge the page may call
-src/renderer/   the page: index.html, app.css, calc.js (pure maths), app.js (stats), replays.js, match.js,
-                inspect.js (the scoreboard), render.js (the Replay tab), library.js (battle list, session),
-                heatmap.js (the Maps tab),
-                skillgrid.js (captain skill costs)
+src/renderer/   the page: index.html, app.css, calc.js (pure maths), app.js (stats), frame.js (tab strip,
+                status bar, find box, Settings), replays.js, match.js,
+                inspect.js (the scoreboard), render.js (the Replay tab), library.js (the Battles tab:
+                battle list, session), heatmap.js (its Maps view), home.js (Home),
+                split.js (side by side), skillgrid.js (captain skill costs)
 replay/         analysis worker, engine.zip, defs/ per game version, Pyodide runtime
 tools/replay/   engine source and the script that rebuilds replay/
+tools/ui/       screenshots of every screen and a scripted walk through the tabs, for checking layout work
 test/           tests
 ```
 
@@ -385,6 +471,19 @@ folder), `DECKLOG_REPLAY_DIR` (replay folder), `DECKLOG_HEADLESS` (no window),
 `DECKLOG_TEST_API` (point the page at a mock Wargaming API),
 `DECKLOG_GAME_DIR` (the World of Warships install to read maps from),
 `DECKLOG_EXPECTED_URL` and `DECKLOG_UPDATE_BASE` (data sources).
+
+`node tools/ui/shots.js` saves a picture of every screen to `tools/ui/out/`, at
+the default window size and the smallest one, in dark and light, using the
+built-in sample player and sample battle. It also reports console errors,
+failed requests, content that is wider than its room and text fainter than WCAG
+AA allows against what is behind it.
+`node tools/ui/walk.js` opens players and battles in tabs the way a person
+would, with Wargaming's API answered by the script: two players loading at
+once, a battle finishing while another tab shows, closing tabs, a restart,
+the keyboard, dragging a tab, Settings, Clear saved stats. Both need Playwright,
+which is not installed with the app:
+`npm install --no-save playwright && npx playwright install chromium`. The
+Test workflow runs both on every pull request.
 
 Releases: run the **Build desktop app** workflow from the Actions tab, or push
 a tag like `v0.3.0`. It runs the tests, builds the installer and a portable

@@ -5,11 +5,12 @@
    what the recording player's client saw.
    ===================================================================== */
 'use strict';
+const RP_TABS = ['list', 'ships', 'maps', 'trends', 'session'];      // the Battles tab's views
 const RP = { ready: false, list: [], cur: null, a: null, b: null, t: null, status: '', errors: [], pending: 0, charts: {}, rv: { who: 'a', filter: 'all', i: 0 }, shot: null, map: null, sight: true,
   playing: false, speed: +LS.get('rpSpeed', 10) || 10, shells: LS.get('rpShells', true), torps: LS.get('rpTorps', true),
-  tab: ['list', 'trends', 'ships', 'maps'].includes(LS.get('rpTab', 'list')) ? LS.get('rpTab', 'list') : 'list', trend: { who: '', cls: '', ship: '', metric: LS.get('rpMetric', 'hitRate'), range: String(LS.get('rpRange', '30')) }, trendPrep: '',
-  trends: null, trendMapsFor: null, trendBroken: '',
-  btab: ['score', 'replay', 'builds', 'armor', 'compare'].includes(LS.get('rpBtab', 'score')) ? LS.get('rpBtab', 'score') : 'score', sb: { k: 'dmg', d: -1, open: null }, q: '', names: LS.get('rpNames', true) };
+  tab: RP_TABS.includes(LS.get('rpTab', 'list')) ? LS.get('rpTab', 'list') : 'list', pick: null, trend: { who: '', cls: '', ship: '', metric: LS.get('rpMetric', 'hitRate'), range: String(LS.get('rpRange', '30')) }, trendPrep: '',
+  trends: null, trendMapsFor: null, trendBroken: '', tv: null,
+  btab: ['score', 'replay', 'builds', 'armor', 'compare'].includes(LS.get('rpBtab', 'score')) ? LS.get('rpBtab', 'score') : 'score', sb: { k: 'dmg', d: -1, open: null }, q: '', names: LS.get('rpNames', true), sideKey: '' };
 const RP_ENGINE = 9;                   // summary format the engine writes now
 // Older formats the page still reads: 3 lacks torpedoes and secondary-gun fire, 3 and 4 lack the full
 // scoreboard (damage by type, ribbons, chat) and can call a battle a draw when the recorder left early,
@@ -89,7 +90,7 @@ function rpDismiss(file, gone) {
 }
 async function rpDeskRefresh() {
   try { RP.desk.files = RP.desk.folder ? await DESK.listReplays() : []; } catch (e) { RP.desk.files = []; }
-  if (state.view === 'replays' && !RP.cur) render();
+  rpRedraw();
 }
 async function rpDeskImport(entries, live, again) {            // again: battles already in the library, to be analysed afresh
   await rpBoot();
@@ -97,6 +98,7 @@ async function rpDeskImport(entries, live, again) {            // again: battles
   const todo = entries.filter(f => (again || !known.has(f.name)) && !queued.has(f.name));
   if (!todo.length) return;
   todo.forEach(f => queued.add(f.name));
+  const by = new Set();                  // who recorded the battles that have just finished
   RP.errors = []; RP.pending += todo.length; RP.status = 'Starting'; rpShowProgress();
   for (const f of todo) {
     if (RP.desk.stop) { queued.delete(f.name); RP.pending--; continue; }       // Stop: the rest stay waiting in the folder
@@ -104,7 +106,7 @@ async function rpDeskImport(entries, live, again) {            // again: battles
       const bytes = await DESK.readReplay(f.rel);
       const a = await rpAnalyze({ name: f.name, arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) });
       await rpStore(a);
-      if (live) RP.desk.note = `New battle analysed: ${a.meta.mapName}, ${rpDate(a.meta.date)}`;
+      if (live) { RP.desk.note = `New battle analysed: ${a.meta.mapName}, ${rpDate(a.meta.date)}`; const me = (a.players || []).find(p => p.e === a.meta.me); if (me && me.name) by.add(String(me.name).toLowerCase()); }
     } catch (e) {
       RP.errors.push(`${f.name}: ${e.message}`);
       const was = again && RP.list.find(x => x.file === f.name);
@@ -117,11 +119,18 @@ async function rpDeskImport(entries, live, again) {            // again: battles
   if (!RP.pending) RP.status = '';
   if (live) rpDeskRefresh();
   rpShowProgress();
-  // a finished battle also means new stats: refresh the open player once Wargaming has caught up
-  if (live && state.player && !state.player.pending && !state.demo) setTimeout(() => { const p = state.player; if (p && !p.pending && !state.loading) reopenPlayer(p, true); }, state.player.replay ? 0 : 45000);
+  // a finished battle also means new stats for the player who recorded it: their tab, if they have one,
+  // is refreshed where it is, once Wargaming has caught up
+  if (!state.demo) for (const c of frPlayers()) if (by.has(String(c.player.nick).toLowerCase())) setTimeout(() => { if (frHas(c) && !c.loading && !state.demo) reopenPlayer(c.player, true); }, c.player.replay ? 0 : 45000);
 }
 // The library redraws as each battle is added, so the list and the folder bar's counts stay current.
-function rpShowProgress() { if ((state.view === 'replays' && !RP.cur) || (state.view === 'stats' && !state.player && !state.loading)) render(); else rpStatus(); }
+function rpShowProgress() { if (rpHost()) rpRedraw(); else if (state.view === 'stats' && !state.player && !state.loading) render(); else rpStatus(); }
+// The Battles tab again, for a change in the list or the folder. With a battle on screen only the left
+// pane is drawn, so the battle stays as it is.
+function rpRedraw() {
+  if (!rpHost()) return;
+  if (RP.cur) { libLeftDraw(); rpStatus(); } else render();
+}
 function rpDeskBar() {
   const d = RP.desk, known = new Set(RP.list.map(x => x.file)), waiting = rpDeskWaiting();
   if (!d.folder) {
@@ -204,7 +213,7 @@ async function rpAddFiles(files) {
     RP.pending--; rpStatus();
   }
   if (!RP.pending) RP.status = '';
-  if (state.player && state.player.replay && !state.player.pending) reopenPlayer(state.player, true);      // a card counted from replays gains the new battles
+  for (const c of frPlayers()) if (c.player.replay && !c.loading) reopenPlayer(c.player, true);      // a card counted from replays gains the new battles
   if (list.length === 1 && lastOk) rpOpen(lastOk); else render();
 }
 async function rpStore(a) {
@@ -232,7 +241,12 @@ async function rpStore(a) {
   await DB.set('rp:index', RP.list);
 }
 // Who was in a battle, for the Match view's count of battles together: lower-case names, bots left out.
-const rpRoster = a => ({ d: (a.meta && a.meta.date) || '', n: (a.players || []).filter(p => !p.bot && p.name).map(p => String(p.name).toLowerCase()) });
+// Who was in a battle, for Match's times met: every name, and (from v 2) those on the other team from the recording player.
+const ROS_V = 2;
+const rpRoster = a => {
+  const m = a.meta || {}, all = (a.players || []).filter(p => !p.bot && p.name), low = p => String(p.name).toLowerCase();
+  return { v: ROS_V, d: m.date || '', n: all.map(low), x: m.myTeam == null ? [] : all.filter(p => p.team !== m.myTeam).map(low) };
+};
 function rpHydrate(a) {
   const rows = (cols, data) => data.map(r => { const o = {}; for (let i = 0; i < cols.length; i++) o[cols[i]] = r[i]; return o; });
   const cur = { raw: a, S: rows(a.salvoCols, a.salvos), H: rows(a.hitCols, a.hits), P: new Map(a.players.map(p => [p.e, p])) };
@@ -283,14 +297,86 @@ function rpLoadMap(key) {
 const rpMapUsable = (mp, m) => mp && mp.key === m.map && (mp.size || m.sizeKnown) ? mp : null;
 const rpMapOf = cur => rpMapUsable(RP.map, cur.raw.meta);
 const rpSize = cur => { const mp = rpMapOf(cur); return (mp && mp.size) || cur.raw.meta.size; };
-let rpOpenSeq = 0;
-async function rpOpen(a) {
-  const seq = ++rpOpenSeq, map = await rpLoadMap(a.meta && a.meta.map);
-  if (seq !== rpOpenSeq) return;                             // another replay was opened meanwhile
-  const cur = rpHydrate(a), m = a.meta;
-  RP.playing = false; RP.cur = cur; RP.map = map; RP.a = m.me || (a.players[0] && a.players[0].e); RP.b = rpSuggest(cur, RP.a); RP.t = null;
-  RP.rv = { who: 'a', filter: 'all', i: 0 }; RP.shot = null; if (typeof IN !== 'undefined') IN.open = null;
-  state.view = 'replays'; render(); window.scrollTo(0, 0);
+// A battle opens in a tab of its own (frame.js). FR.bt holds, for each battle tab, what comes back when
+// the tab shows again: the battle as rpHydrate built it, its map, the two players picked, the moment on
+// the map, the salvo under review and the screen it was on. view opens it on that screen. quiet fills a
+// tab that is open already and leaves the tab showing where it is.
+async function rpOpen(a, view, quiet) {
+  const m = a.meta || {}, id = frOpen({ kind: 'battle', key: a.id, title: m.mapName || 'Battle', tone: m.result === 'win' || m.result === 'loss' ? m.result : '' }, quiet);
+  if (id) rpFill(id, a, view);
+}
+// Puts battle a into the tab id: a battle's own tab, or 'battles' for the battle picked in the Battles
+// tab's list, which FR.bt holds the same way. It shows when that tab is showing (and, in the Battles
+// tab, when its Battles view is).
+async function rpFill(id, a, view) {
+  const m = a.meta || {};
+  let b = FR.bt.get(id);
+  // not there yet, another battle, or analysed again by a newer engine since (the same battle read back from storage is another object, not another analysis)
+  if (!b || (b.raw !== a && (b.raw.v !== a.v || b.raw.id !== a.id))) { b = { raw: a, cur: null }; FR.bt.set(id, b); if (FR.strip.on === id) RP.cur = null; }
+  if (RP_VIEWS.includes(view)) b.btab = view;
+  const fresh = !b.cur, here = () => FR.strip.on === id && (id !== 'battles' || RP.tab === 'list');
+  if (fresh) {
+    if (here()) render();                                    // the tab says it is opening
+    const map = await rpLoadMap(m.map);
+    if (FR.bt.get(id) !== b) return;                         // closed, or opened afresh, meanwhile
+    if (!b.cur) {
+      const cur = rpHydrate(a), me = m.me || (a.players[0] && a.players[0].e);
+      Object.assign(b, { cur, map, a: me, b: rpSuggest(cur, me), t: null, rv: { who: 'a', filter: 'all', i: 0 }, shot: null, open: null, btab: b.btab || RP.btab });
+    }
+  }
+  if (!here()) return;
+  if (RP.cur !== b.cur) rpTabEnter(id);                      // else it is on screen already: what was picked there stays
+  else if (RP_VIEWS.includes(view)) RP.btab = view;
+  render();
+  if (fresh) frTop();
+}
+// The Battles tab is the one showing. Its Battles view shows the battle picked in its list (RP.pick),
+// held in FR.bt under the tab's own id, so RP.cur is set there as on a battle's tab.
+const rpHost = () => FR.strip.on === 'battles';
+async function rpPick(id) {
+  if (!RP.list.some(r => r.id === id)) return;
+  const was = FR.bt.get('battles'), same = !!was && was.raw.id === id;
+  RP.pick = id;
+  if (was && !same) rpDrop();
+  if (RP.tab !== 'list') rpTabTo('list');
+  else if (!same && rpHost()) render();                      // it says it is opening
+  if (same) return;                                          // on screen already, or being read
+  const a = await DB.get('rp:' + id);
+  if (RP.pick !== id) return;                                // another was picked meanwhile
+  if (rpKnown(a)) rpFill('battles', a);
+  else rpForget(id);
+}
+function rpDrop() {
+  FR.bt.delete('battles');
+  if (rpHost() && RP.tab === 'list') { RP.playing = false; RP.cur = null; }
+}
+// Back to the list's overview, with nothing picked.
+function rpUnpick() { RP.pick = null; rpDrop(); }
+// The Battles tab's views: the battle picked stays aside while another view shows.
+function rpTabTo(v) {
+  const to = RP_TABS.includes(v) ? v : 'list';
+  if (to === RP.tab) return;
+  if (rpHost() && RP.tab === 'list') rpTabLeave('battles');
+  RP.tab = to; LS.set('rpTab', to);
+  if (rpHost()) { RP.playing = false; RP.cur = null; if (to === 'list') rpTabEnter('battles'); }
+  render(); frTop(); $('#fr-left').scrollTop = 0;
+}
+// The frame's two calls: this battle's tab is showing now (wake: read the battle if the tab has none yet,
+// as a tab brought back from the last run has), and it is about to stop showing.
+function rpTabEnter(id, t, wake) {
+  const b = FR.bt.get(id);
+  RP.playing = false;
+  if (b && b.cur) {
+    RP.cur = b.cur; RP.map = b.map; RP.a = b.a; RP.b = b.b; RP.t = b.t; RP.rv = b.rv; RP.shot = b.shot; RP.btab = b.btab;
+    if (typeof IN !== 'undefined') IN.open = b.open;
+    return;
+  }
+  RP.cur = null;
+  if (!b && wake && t) rpOpenId(t.key, t.view, true);
+}
+function rpTabLeave(id) {
+  const b = FR.bt.get(id);
+  if (b && b.cur && RP.cur === b.cur) Object.assign(b, { a: RP.a, b: RP.b, t: RP.t, rv: RP.rv, shot: RP.shot, btab: RP.btab, open: typeof IN !== 'undefined' ? IN.open : null });
 }
 function rpSuggest(cur, a) {            // the strongest player in the same class, else the strongest overall
   const me = cur.P.get(a), others = cur.raw.players.filter(p => p.e !== a && !p.bot);
@@ -396,6 +482,7 @@ function rpAngle(cur, e) {
 
 /* ---------- library ---------- */
 function rpStatus() {
+  frDraw();                              // the Battles count and the status bar follow the same work
   const el = $('#rp-status');
   if (!el) return;
   el.innerHTML = (RP.pending ? `<p><i class="spin"></i>${esc(RP.status || 'Working')}${RP.pending > 1 ? `, ${RP.pending} files left` : ''}</p>` : '')
@@ -463,8 +550,9 @@ function rpTrendsPrepare() {
     } catch (e) { RP.trendBroken = String((e && e.message) || e); }          // shown, not retried in a loop
   })().finally(() => {
     rpTrendJob = null; RP.trendPrep = '';
-    if (state.view === 'replays' && !RP.cur && RP.tab === 'trends') render();
+    if (rpHost() && RP.tab === 'trends') render();
     else if (state.view === 'stats' && state.tab === 'recent' && (state.trendSrc === 'rp' || (state.player && state.player.replay))) renderTab();        // the player card's Trends tab reads them too
+    else if (state.view === 'stats' && FR.strip.on === 'home') render();          // and Home's trend, for an account counted from its replays
   });
   return rpTrendJob;
 }
@@ -488,10 +576,9 @@ const RP_TREND_METRICS = {
   winRate: rpShare('Win rate'),
 };
 const RP_RANGES = { 30: '30 days', 90: '90 days', all: 'All' };
-const rpTop = () => `<div class="rp-top"><h1>Replays</h1><div class="seg" role="group" aria-label="Replays view">
-  <button data-act="rp-tab" data-v="list" aria-pressed="${RP.tab === 'list'}">Battles</button><button data-act="rp-tab" data-v="trends" aria-pressed="${RP.tab === 'trends'}">Trends</button><button data-act="rp-tab" data-v="ships" aria-pressed="${RP.tab === 'ships'}">Ships</button><button data-act="rp-tab" data-v="maps" aria-pressed="${RP.tab === 'maps'}">Maps</button><button data-act="rp-tab" data-v="session" aria-pressed="${RP.tab === 'session'}">Session</button></div></div>`;
-function rpTrendsView() {
-  if (rpTrendsNeedWork()) rpTrendsPrepare();
+// The battles the Trends view adds up: whose (the recorder with the most battles until another is
+// chosen), which class and which ship, and the periods worked out from them.
+function rpTrendsModel() {
   const trOf = r => RP.trends && RP.trends.get(r.id);
   const t = RP.trend, usable = RP.list.filter(r => { const x = trOf(r); return x && x.v === TREND_V && !x.none && r.name; }), names = new Map();
   for (const r of usable) names.set(r.name, (names.get(r.name) || 0) + 1);
@@ -501,22 +588,36 @@ function rpTrendsView() {
   const ships = [...new Map(ofCls.map(r => [String(r.ship), r])).values()].sort((x, y) => (y.tier - x.tier) || rpShipName(x).localeCompare(rpShipName(y)));
   const ship = ships.some(r => String(r.ship) === String(t.ship)) ? String(t.ship) : '';
   const recs = ofCls.filter(r => !ship || String(r.ship) === ship).map(r => Object.assign({ date: r.date }, trOf(r)));
+  return { names, who, classes, cls, ships, ship, recs, P: recs.length ? trendPeriods(recs, Date.now()) : null };
+}
+// The left pane: whose battles, which class and ship, the days shown, and the measures with their value
+// over every battle chosen; the one picked is plotted in the middle.
+function rpTrendsLeft() {
+  const T = RP.tv, t = RP.trend;
+  if (!T) return {};
   const opt = (v, l, cur) => `<option value="${esc(v)}"${String(cur) === String(v) ? ' selected' : ''}>${esc(l)}</option>`;
-  const head = `<section class="rp-head">${rpTop()}
-    <p class="sub">How the battles you recorded add up over time: the same measures as each battle’s Aim, Salvo review, Angling and Positioning sections, for the player who recorded the replay. Analyse more replays under Battles to fill it in.</p>
-    <div class="filters">
-      ${names.size > 1 ? `<select class="ctl" id="rp-tw" aria-label="Player">${[...names.keys()].map(n => opt(n, n, who)).join('')}</select>` : ''}
-      <select class="ctl" id="rp-tc" aria-label="Ship class">${opt('', 'All classes', cls)}${classes.map(c => opt(c, TYPE_NAMES[c], cls)).join('')}</select>
-      <select class="ctl" id="rp-ts" aria-label="Ship">${opt('', 'All ships', ship)}${ships.map(r => opt(r.ship, `${ROMAN[r.tier] || ''} ${rpShipName(r)}`.trim(), ship)).join('')}</select>
-    </div>
-    <p class="count" id="rp-tprep">${esc(RP.trendPrep || (RP.trendBroken && 'The trends could not be loaded: ' + RP.trendBroken))}</p></section>`;
-  if (!recs.length) return head + `<p class="count">${RP.trendPrep ? '' : 'No analysed battles yet. Analyse some replays under Battles first.'}</p>`;
+  const range = RP_RANGES[t.range] ? t.range : '30', key = RP_TREND_METRICS[t.metric] ? t.metric : 'hitRate', all = T.P ? T.P[T.P.length - 1].s : null;
+  const head = `${T.names.size > 1 ? `<select class="ctl" id="rp-tw" aria-label="Player">${[...T.names.keys()].map(n => opt(n, n, T.who)).join('')}</select>` : ''}
+    <select class="ctl" id="rp-tc" aria-label="Ship class">${opt('', 'All classes', T.cls)}${T.classes.map(c => opt(c, TYPE_NAMES[c], T.cls)).join('')}</select>
+    <select class="ctl" id="rp-ts" aria-label="Ship">${opt('', 'All ships', T.ship)}${T.ships.map(r => opt(r.ship, `${ROMAN[r.tier] || ''} ${rpShipName(r)}`.trim(), T.ship)).join('')}</select>
+    <div class="seg bl-wide" role="group" aria-label="Days shown">${Object.entries(RP_RANGES).map(([k, l]) => `<button data-act="rp-trange" data-v="${k}" aria-pressed="${k === range}">${l}</button>`).join('')}</div>`;
+  const list = `<nav class="bl-list" aria-label="Measures">${Object.entries(RP_TREND_METRICS).map(([k, M]) => `<button type="button" class="bl-item bl-m" data-act="rp-tm" data-v="${k}" aria-current="${k === key}">
+    <b>${M.label}</b><span class="bl-n">${all && all[k] != null ? M.fmt(all[k]) : dash}</span></button>`).join('')}</nav>`;
+  return { head, list, foot: 'Each measure over every battle chosen above. Pick one to plot it.' };
+}
+function rpTrendsView() {
+  if (rpTrendsNeedWork()) rpTrendsPrepare();
+  const T = RP.tv = rpTrendsModel(), t = RP.trend, { recs } = T;
+  const head = `<div class="bl-mh"><h1>Trends</h1><span>${T.who ? `${esc(T.who)} · ${plural(recs.length, 'battle')}${T.cls ? ' · ' + TYPE_NAMES[T.cls].toLowerCase() : ''}` : ''}</span></div>
+    <p class="pl-sub">How the battles you recorded add up over time: the same measures as each battle’s Aim, Salvo review, Angling and Positioning sections, for the player who recorded the replay. Analyse more replays to fill it in.</p>
+    <p class="pl-note" id="rp-tprep">${esc(RP.trendPrep || (RP.trendBroken && 'The trends could not be loaded: ' + RP.trendBroken))}</p>`;
+  if (!recs.length) return head + `<p class="pl-note">${RP.trendPrep ? '' : 'No analysed battles yet. Analyse some replays first.'}</p>`;
 
-  const now = Date.now(), P = trendPeriods(recs, now), v = (x, f) => x == null ? dash : f(x);
+  const now = Date.now(), P = T.P, v = (x, f) => x == null ? dash : f(x);
   const pc = x => v(x, y => pct(y, 0)), mt = x => v(x, y => int(y) + ' m');
-  const tbl = (title, sub, cols) => `<section class="panel"><h2>${title}</h2>${sub ? `<p class="sub">${sub}</p>` : ''}<table>
-    <thead><tr><th>Period</th>${cols.map(c => `<th${c[2] ? ' class="wide"' : ''}>${c[0]}</th>`).join('')}</tr></thead>
-    <tbody>${P.map(p => `<tr><td>${p.label}</td>${cols.map(c => `<td${c[2] ? ' class="wide"' : ''}>${p.s.n ? c[1](p.s) : dash}</td>`).join('')}</tr>`).join('')}</tbody></table></section>`;
+  const tbl = (title, sub, cols) => `<section class="pl-sec"><h2>${title}</h2>${sub ? `<p class="pl-sub">${sub}</p>` : ''}<table class="pl-t tr-t">
+    <thead><tr><th>Period</th>${cols.map(c => `<th${c[2] ? ' class="wn"' : ''}>${c[0]}</th>`).join('')}</tr></thead>
+    <tbody>${P.map(p => `<tr><td>${p.label}</td>${cols.map(c => `<td${c[2] ? ' class="wn"' : ''}>${p.s.n ? c[1](p.s) : dash}</td>`).join('')}</tr>`).join('')}</tbody></table></section>`;
 
   // trend plot: one measure, each day and pooled over the days up to it, against every battle selected
   const key = RP_TREND_METRICS[t.metric] ? t.metric : 'hitRate', M = RP_TREND_METRICS[key];
@@ -527,12 +628,10 @@ function rpTrendsView() {
   const pool = ks => { const list = ks.flatMap(k => byDay.get(k) || []); if (!list.length) return { n: 0, v: null }; const s = trendStats(list); return { n: s.n, v: s[key] }; };
   const pts = trendSeries(keys, span, pool, { min: 3 }), ref = P[P.length - 1].s[key];
   const dom = trendDomain(pts, ref, { minSpan: metricSpan(M, ref), floor: M.floor, ceil: M.ceil, zero: !!M.signs });
-  const plot = `<section class="panel trend"><h2>Trend</h2>
-    <p class="sub">Each dot is one day’s analysed battles. The line adds up the ${span} days up to each day, the same way as the tables below, so one odd day moves it less; it needs three battles, and typical values need five salvos. Days off the scale are arrows at the edge.</p>
-    <div class="sessline"><select class="ctl" id="rp-tm" aria-label="Measure">${Object.entries(RP_TREND_METRICS).map(([k, m]) => opt(k, m.label, key)).join('')}</select>
-      <div class="seg" role="group" aria-label="Days shown">${Object.entries(RP_RANGES).map(([k, l]) => `<button data-act="rp-trange" data-v="${k}" aria-pressed="${k === range}">${l}</button>`).join('')}</div></div>
-    ${dom ? trendChart('rt', Object.assign({}, M, { pts, dom, span, ref: ref != null ? { v: ref, name: 'All analysed battles' } : null, when: dayLabel, today })) : `<p class="count">No battle in these ${int(N)} days has this measure.</p>`}
-    ${dom && M.signs ? `<p class="count">Above zero is ${M.signs[0]}, below zero ${M.signs[1]}.</p>` : ''}</section>`;
+  const plot = `<section class="pl-sec trend"><h2>${M.label}</h2>
+    <p class="pl-sub">Each dot is one day’s analysed battles, over the last ${range === 'all' ? plural(N, 'day') : RP_RANGES[range]}. The line adds up the ${span} days up to each day, the same way as the tables below, so one odd day moves it less; it needs three battles, and typical values need five salvos. Days off the scale are arrows at the edge.</p>
+    ${dom ? trendChart('rt', Object.assign({}, M, { pts, dom, span, ref: ref != null ? { v: ref, name: 'All analysed battles' } : null, when: dayLabel, today })) : `<p class="pl-note">No battle in these ${int(N)} days has this measure.</p>`}
+    ${dom && M.signs ? `<p class="pl-note">Above zero is ${M.signs[0]}, below zero ${M.signs[1]}.</p>` : ''}</section>`;
   let h = head + plot
     + tbl('Battles', '', [['Battles', s => int(s.n)], ['Win rate', s => v(s.winRate, wrCell)], ['Avg damage', s => v(s.damage, int)], ['Survived', s => pc(s.survived)]])
     + tbl('Aim', 'Main battery. Typical values are the median over every salvo in the period, and need at least five salvos.', [
@@ -548,38 +647,83 @@ function rpTrendsView() {
     + tbl('Positioning', '', [['Nearest spotted enemy', s => v(s.near, x => km(x))], ['Island between you and it', s => pc(s.cover)], ['Push toward the enemy spawn', s => pc(s.push)]]);
 
   const rows = [...trendDays(recs)].slice(0, 60).map(([d, s]) => `<tr><td>${dayLabel(d, true)}</td><td>${int(s.n)}</td><td>${pc(s.hitRate)}</td>
-    <td>${v(s.lead, x => rpSigned(x, 'ahead', 'behind'))}</td><td class="wide">${mt(s.turning)}</td><td>${pc(s.broad)}</td><td class="wide">${pc(s.cover)}</td><td>${v(s.damage, int)}</td></tr>`).join('');
-  h += `<section class="panel"><h2>Day by day</h2><table><thead><tr><th>Day</th><th>Battles</th><th>Shell hits</th><th>Centre on moving targets</th><th class="wide">Miss, turning</th><th>Hits taken broadside</th><th class="wide">Island cover</th><th>Avg damage</th></tr></thead><tbody>${rows}</tbody></table></section>`;
+    <td>${v(s.lead, x => rpSigned(x, 'ahead', 'behind'))}</td><td class="wn">${mt(s.turning)}</td><td>${pc(s.broad)}</td><td class="wn">${pc(s.cover)}</td><td>${v(s.damage, int)}</td></tr>`).join('');
+  h += `<section class="pl-sec"><h2>Day by day</h2><table class="pl-t tr-t"><thead><tr><th>Day</th><th>Battles</th><th>Shell hits</th><th>Centre on moving targets</th><th class="wn">Miss, turning</th><th>Hits taken broadside</th><th class="wn">Island cover</th><th>Avg damage</th></tr></thead><tbody>${rows}</tbody></table></section>`;
   return h;
 }
 
 /* ---------- battle screen ---------- */
-function rpView() {
-  if (!RP.cur) return RP.tab === 'trends' ? rpTrendsView() : RP.tab === 'ships' ? shView() : RP.tab === 'maps' ? hmView() : RP.tab === 'session' ? libSessionView() : rpLibrary();
-  const cur = RP.cur, m = cur.raw.meta, A = cur.P.get(RP.a), B = cur.P.get(RP.b);
-  if (!A || !B) return rpLibrary();
+const rpOpening = title => `<div class="who"><div><h1>${esc(title)}</h1><p class="who-meta"><span><i class="spin"></i>Opening the battle</span></p></div></div>`;
+// The views of a battle, in the order of its tabs.
+const RP_VIEW_NAMES = [['score', 'Scoreboard'], ['replay', 'Replay'], ['builds', 'Builds'], ['armor', 'Armour'], ['compare', 'Compare']];
+// The battle showing, laid out for the panes: { head, left, main, side, ... }. Each view gives its own
+// parts: left (its controls and list), main, and side (the inspector, with sideKey and sideLabel). A
+// battle's own tab has its name and views in a bar across the tab and the view's left part in the left
+// pane; in the Battles tab, whose left pane is the list, they go at the top of the middle.
+function rpBattle() {
+  const cur = RP.cur, m = cur.raw.meta, host = rpHost();
+  const meP = cur.P.get(m.me), badge = m.result ? `<span class="in-badge ${m.result}">${m.result === 'win' ? 'Victory' : m.result === 'loss' ? 'Defeat' : 'Draw'}</span>` : '';
+  const kind = /^random|^pvp$/i.test(m.gameType || m.mode) ? 'Random battle' : tidyName(String(m.gameType || m.mode || 'Battle').replace(/([a-z])([A-Z])/g, '$1 $2'));
+  const meta = [meP ? `${pname(meP)}, ${pship(meP)}` : '', kind, m.common && m.common.scenario_name ? tidyName(m.common.scenario_name) : '', host ? 'Game ' + m.ver : '', rpDate(m.date)].filter(Boolean).map(esc).join(' · ');
+  const tabs = rpViewTabs(), v = rpViewParts(cur);
+  if (!host) return Object.assign({ head: `<div class="bt-id">${badge}<h1>${esc(m.mapName)}</h1><p class="bt-meta" title="Game ${esc(m.ver)}">${meta}</p></div>${tabs}` }, v);
+  const top = `<div class="bt-top"><div class="bt-id">${badge}<h1>${esc(m.mapName)}</h1></div><p class="bt-meta">${meta}</p>
+    <div class="bt-row">${tabs}<span class="bt-acts"><button type="button" class="bt-link" data-act="rp-tabopen" title="Open this battle in a tab of its own">Open in a tab</button><button type="button" class="sd-x" data-act="rp-unpick" aria-label="Close the battle" title="Close">✕</button></span></div></div>`;
+  return Object.assign({}, v, { left: '', main: top + (v.left ? `<div class="bt-in v-${RP.btab}"><aside class="bt-l" aria-label="${esc(v.leftLabel || '')}">${v.left}</aside><div class="bt-m">${v.main}</div></div>` : v.main) });
+}
+const rpViewTabs = () => `<nav class="bt-tabs" aria-label="Battle view">${RP_VIEW_NAMES.map(x => `<button type="button" data-act="rp-btab" data-v="${x[0]}" aria-current="${RP.btab === x[0] ? 'page' : 'false'}">${x[1]}</button>`).join('')}</nav>`;
+// The view showing, as its parts: { left?, leftLabel?, main, side?, sideKey?, sideLabel? }.
+function rpViewParts(cur) {
+  const v = RP.btab === 'replay' ? rvTab(cur) : RP.btab === 'builds' ? rpBuildsTab(cur) : RP.btab === 'armor' ? arTab(cur) : RP.btab === 'compare' ? rpCompareView(cur) : inView(cur);
+  return typeof v === 'string' ? { main: v } : v;
+}
+// A battle view's inspector drawn on its own, after a pick, in the battle's tab or in the Battles tab.
+// s is the view's { side, sideKey, sideLabel }; another key starts the pane at the top.
+function rpSide(s) {
+  if (rpHost()) return libSide(s.side ? { key: s.sideKey, html: s.side, label: s.sideLabel } : null);
+  if (s.sideKey !== RP.sideKey) $('#fr-side').scrollTop = 0;
+  RP.sideKey = s.sideKey;
+  frPane('fr-side', s.side, s.sideLabel);
+}
+// Compare: A and B and everyone in the battle in the left pane, one section in the middle, its figures and a
+// glance at the other sections in the inspector. The section is kept with the battle's review state (RP.rv.sec).
+// -> { left, leftLabel, main, side, sideKey, sideLabel }
+const RP_SECS = [['pos', 'Positioning'], ['aim', 'Aim'], ['review', 'Salvo review'], ['angle', 'Angling']];
+const rpReviewable = (cur, e) => cur.S.filter(s => s.o === e && !s.sec && s.T != null);
+function rpCompareView(cur) {
+  const m = cur.raw.meta, A = cur.P.get(RP.a), B = cur.P.get(RP.b);
+  if (!A || !B) return { main: '<p class="pl-note">This battle has no players to show.</p>' };
+  const sec = RP_SECS.some(x => x[0] === RP.rv.sec) ? RP.rv.sec : 'pos';
+  const part = sec === 'aim' ? rpAimSection(cur, A, B) : sec === 'review' ? rpReviewSection(cur, A, B) : sec === 'angle' ? rpAngleSection(cur, A, B) : rpPositionSection(cur, A, B);
+  const tabs = `<nav class="bt-tabs cmp-secs" aria-label="Compare">${RP_SECS.map(x => `<button type="button" data-act="rp-sec" data-v="${x[0]}" aria-current="${sec === x[0] ? 'page' : 'false'}">${x[1]}${x[0] === 'review' ? ` <small>${rpReviewable(cur, RP.rv.who === 'b' ? B.e : A.e).length}</small>` : ''}</button>`).join('')}</nav>`;
+  const main = `<div class="cmp-top">${tabs}<span class="pl-note">Only what the recorder’s game client saw</span></div>${part.main}`;
+  // the left pane: A and B, then everyone by damage
   const opt = p => `<option value="${p.e}">${esc(pname(p))}, ${esc(pship(p))}${p.res ? ', ' + int(p.res.dmg) : ''}</option>`;
   const groups = sel => [['Recording player’s team', p => p.team === m.myTeam], ['Enemy team', p => p.team !== m.myTeam]]
     .map(([label, f]) => `<optgroup label="${label}">${cur.raw.players.filter(f).sort((x, y) => (y.res ? y.res.dmg : 0) - (x.res ? x.res.dmg : 0)).map(opt).join('')}</optgroup>`).join('')
     .replace(`value="${sel}"`, `value="${sel}" selected`);
-  const meP = cur.P.get(m.me), badge = m.result ? `<span class="in-badge ${m.result}">${m.result === 'win' ? 'Victory' : m.result === 'loss' ? 'Defeat' : 'Draw'}</span>` : '';
-  const kind = /^random|^pvp$/i.test(m.gameType || m.mode) ? 'Random battle' : tidyName(String(m.gameType || m.mode || 'Battle').replace(/([a-z])([A-Z])/g, '$1 $2'));
-  const top = `<p><button class="btn quiet" data-act="rp-back">All replays</button></p>
-    <div class="who"><div><h1>${badge}${esc(m.mapName)}</h1>
-      <p class="who-meta">${meP ? `<span>${esc(pname(meP))}, ${esc(pship(meP))}</span>` : ''}<span>${esc(kind)}</span>${m.common && m.common.scenario_name ? `<span>${esc(tidyName(m.common.scenario_name))}</span>` : ''}<span>Game ${esc(m.ver)}</span><span>${esc(rpDate(m.date))}</span></p></div>
-      <div class="seg" role="group" aria-label="Battle view">${[['score', 'Scoreboard'], ['replay', 'Replay'], ['builds', 'Builds'], ['armor', 'Armour'], ['compare', 'Compare two players']].map(x => `<button data-act="rp-btab" data-v="${x[0]}" aria-pressed="${RP.btab === x[0]}">${x[1]}</button>`).join('')}</div></div>`;
-  if (RP.btab === 'replay') return top + rvTab(cur);
-  if (RP.btab === 'builds') return top + rpBuildsTab(cur);
-  if (RP.btab === 'armor') return top + arTab(cur);
-  if (RP.btab !== 'compare') return top + inView(cur);
-  const head = `${top}
-    <div class="rp-pick">
-      <label><span><i class="key ka"></i>Player A</span><select class="ctl" id="rp-a">${groups(RP.a)}</select></label>
-      <label><span><i class="key kb"></i>Player B</span><select class="ctl" id="rp-b">${groups(RP.b)}</select></label>
-    </div>
-    <p class="count">A replay holds only what its recorder’s game client saw. Enemies vanish while unspotted, and shots are missing when the shooter was out of view.</p>`;
-  return head + rpPositionSection(cur, A, B) + rpAimSection(cur, A, B) + rpReviewSection(cur, A, B) + rpAngleSection(cur, A, B) + rpScoreboard(cur);
+  const card = (p, k) => `<div class="cmp-card k${k}"><span class="cmp-k"><i class="key k${k}"></i>Player ${k.toUpperCase()}</span><b>${esc(pname(p))}</b><small>${esc(pship(p))}${p.res ? ` · ${int(p.res.dmg)} damage` : ''}</small>
+      <select class="ctl" id="rp-${k}" aria-label="Player ${k.toUpperCase()}">${groups(k === 'a' ? RP.a : RP.b)}</select></div>`;
+  const hasRes = cur.raw.players.some(p => p.res);
+  const every = cur.raw.players.slice().sort((x, y) => (y.res ? y.res.dmg : 0) - (x.res ? x.res.dmg : 0)).map(p => { const k = p.e === RP.a ? 'a' : p.e === RP.b ? 'b' : '';
+    return `<button type="button" class="cmp-p${k ? ' is' + k : ''}" data-act="rp-setb" data-v="${p.e}" aria-pressed="${p.e === RP.b}"><span class="cls ${p.team === m.myTeam ? 'ally' : 'enemy'}">${p.cls || '?'}</span><span class="nm">${esc(pname(p))}<small>${esc(pship(p))}</small></span><em>${p.res ? int(p.res.dmg) : dash}</em>${k ? `<i class="key k${k}" title="Player ${k.toUpperCase()}"></i>` : '<i></i>'}</button>`; }).join('');
+  const left = `${card(A, 'a')}${card(B, 'b')}<button type="button" class="btn" data-act="rp-swap">Swap A and B</button>
+    <section class="cmp-every"><h3>Everyone in the battle</h3><p class="pl-note">By damage. Click a player to make them B.${hasRes ? '' : ' Damage is missing because the recording stopped before the results screen.'}</p><div class="cmp-list">${every}</div></section>`;
+  // the inspector: the section's figures, then the others at a glance
+  const aim = [rpAim(cur, A.e), rpAim(cur, B.e)], ang = [rpAngle(cur, A.e), rpAngle(cur, B.e)], pos = sec === 'pos' || !RP.rv.shut ? [rpPosition(cur, A.e), rpPosition(cur, B.e)] : null;
+  const glance = { pos: ['Nearest spotted enemy, on average', pos ? km(pos[0].enemy) : dash, pos ? km(pos[1].enemy) : dash],
+    aim: ['Shells that hit a ship', aim[0].hitRate != null ? pct(aim[0].hitRate, 0) : dash, aim[1].hitRate != null ? pct(aim[1].hitRate, 0) : dash],
+    review: ['Salvos to review', int(rpReviewable(cur, A.e).length), int(rpReviewable(cur, B.e).length)],
+    angle: ['Hits taken broadside', ang[0].n ? share(ang[0].buckets[2], ang[0].n) : dash, ang[1].n ? share(ang[1].buckets[2], ang[1].n) : dash] };
+  const others = RP_SECS.filter(x => x[0] !== sec).map(x => { const g = glance[x[0]];
+    return `<div class="cmp-gl"><div class="cmp-gl-h"><b>${x[1]}</b><button type="button" class="bt-link" data-act="rp-sec" data-v="${x[0]}">Open</button></div><span class="cmp-gl-l">${g[0]}</span><span class="cmp-gl-v"><i class="key ka"></i>${g[1]}</span><span class="cmp-gl-v"><i class="key kb"></i>${g[2]}</span></div>`; }).join('');
+  const at = sec === 'review' && RP.shot ? RP.shot.t : sec === 'pos' ? (RP.t != null ? RP.t : m.end) : null;
+  const side = RP.rv.shut ? '' : `${sdHead((RP_SECS.find(x => x[0] === sec) || [])[1], `${esc(A.name)} against ${esc(B.name)}`, '', 'rp-cmpx')}${part.side}${sdSec('The other sections at a glance', others)}
+    ${at != null ? sdActs([`<button class="btn" data-act="in-seek" data-v="${at + 2}">Show ${inTime(m, at)} in Replay</button>`]) : ''}`;
+  return { left, leftLabel: 'Players compared', main, side, sideKey: 'compare:' + sec, sideLabel: 'Figures' };
 }
+// The inspector of Compare drawn again on its own, after the salvo under review changes.
+function rpCompareSide() { if (RP.cur && RP.btab === 'compare') rpSide(rpCompareView(RP.cur)); }
 const rpKey = (p, k) => `<i class="key ${k}"></i>${esc(p.name)}`;
 function rpCompare(A, B, rows) {
   return `<table class="cmp"><thead><tr><th></th><th>${rpKey(A, 'ka')}</th><th>${rpKey(B, 'kb')}</th></tr></thead><tbody>${rows.filter(Boolean).map(r => `<tr><td>${r[0]}</td><td>${r[1]}</td><td>${r[2]}</td></tr>`).join('')}</tbody></table>`;
@@ -609,8 +753,7 @@ function rpPositionSection(cur, A, B) {
     <label class="check"><input type="checkbox" id="rp-sight"${RP.sight ? ' checked' : ''}> Sightlines</label>` : '';
   const note = mp ? 'Islands come from your World of Warships install. A sightline counts as blocked when the straight line crosses land on the map; island height is not known, so a low rock counts the same as a mountain.'
     : 'Islands appear when the replay folder is inside a World of Warships install that has this map.';
-  return `<section class="panel"><h2>Positioning</h2>
-    <div class="rp-two"><div>
+  return { side: table, main: `<div class="rp-two"><div>
       ${rpMap(cur, A, B)}
       <div class="scrub"><button class="btn" type="button" id="rp-play" data-act="rp-play" aria-pressed="${RP.playing}">${RP.playing ? 'Pause' : 'Play'}</button>
         <select class="ctl" id="rp-speed" aria-label="Playback speed">${[5, 10, 20, 40].map(x => `<option value="${x}"${x === RP.speed ? ' selected' : ''}>${x}× speed</option>`).join('')}</select>
@@ -622,8 +765,7 @@ function rpPositionSection(cur, A, B) {
       <p class="count">Push is how far along the line from the ship’s own spawn to the enemy spawn it sat: 0% at home, 100% at theirs. ${note}</p>
     </div><div>
       ${rpLine('dist', 'Distance to the nearest spotted enemy', 'km', [{ name: A.name, k: 'a', pts: pa.series }, { name: B.name, k: 'b', pts: pb.series }], m.end - m.start)}
-      ${table}
-    </div></div></section>`;
+    </div></div>` };
 }
 function rpMap(cur, A, B) {
   const m = cur.raw.meta, mp = rpMapOf(cur), W = rpSize(cur), X = x => ((x / W + 0.5) * 1000).toFixed(1), Y = z => ((0.5 - z / W) * 1000).toFixed(1);
@@ -845,10 +987,9 @@ function rpAimSection(cur, A, B) {
     return [`Hits at ${hi > 50 ? lo + ' km and beyond' : lo + ' to ' + hi + ' km'}`, f(a.byRange[i]), f(b.byRange[i])];
   }));
   const say = (p, x) => x.lead == null ? '' : `${esc(p.name)}’s salvos centre ${rpSigned(x.lead, 'ahead of', 'behind')} moving targets${Math.abs(x.lead) >= 60 ? (x.lead < 0 ? ', which points to too little lead' : ', which points to too much lead') : ''}.`;
-  return `<section class="panel"><h2>Aim</h2>
-    <p class="sub">Each dot is one main-battery salvo, placed where its shells landed relative to the ship they were aimed at, seen from the shooter. The square is the target’s centre. Filled dots hit at least once.</p>
-    <div class="rp-two"><div class="scats">${rpScatter(a, 'a', A.name, cur.raw.meta.start, lim)}${rpScatter(b, 'b', B.name, cur.raw.meta.start, lim)}</div>
-    <div>${rpCompare(A, B, rows)}<p class="count">${[say(A, a), say(B, b)].filter(Boolean).join(' ')} Ahead and behind are measured along the target’s course at the moment the shells arrived, for targets that were under way.</p></div></div></section>`;
+  return { main: `<p class="pl-note">Each dot is one main-battery salvo, placed where its shells landed relative to the ship they were aimed at, seen from the shooter. The square is the target’s centre. Filled dots hit at least once.</p>
+    <div class="scats">${rpScatter(a, 'a', A.name, cur.raw.meta.start, lim)}${rpScatter(b, 'b', B.name, cur.raw.meta.start, lim)}</div>`,
+    side: `${rpCompare(A, B, rows)}<p class="pl-note">${[say(A, a), say(B, b)].filter(Boolean).join(' ')} Ahead and behind are measured along the target’s course at the moment the shells arrived, for targets that were under way.</p>` };
 }
 
 /* salvo review: one salvo, with where the target was heading */
@@ -861,13 +1002,13 @@ function rpReviewList(cur) {
 }
 function rpReviewSection(cur, A, B) {
   const f = RP.rv.filter, opt = (v, l) => `<option value="${v}"${f === v ? ' selected' : ''}>${l}</option>`;
-  return `<section class="panel" id="rp-review"><h2>Salvo review</h2>
-    <p class="sub">One salvo at a time. The drawing shows the target when the guns fired, the path it really took while the shells were in the air, where it would have been had it held its course and speed, and where its turn was taking it. Compare those with where the shells fell.</p>
+  const main = `<div id="rp-review"><p class="pl-note">One salvo at a time. The drawing shows the target when the guns fired, the path it really took while the shells were in the air, where it would have been had it held its course and speed, and where its turn was taking it. Compare those with where the shells fell.</p>
     <div class="rv-ctl">
       <div class="seg" role="group" aria-label="Whose salvos"><button data-act="rv-who" data-v="a" aria-pressed="${RP.rv.who === 'a'}">${esc(A.name)}</button><button data-act="rv-who" data-v="b" aria-pressed="${RP.rv.who === 'b'}">${esc(B.name)}</button></div>
       <select class="ctl" id="rv-filter" aria-label="Which salvos">${opt('all', 'All salvos')}${opt('turn', 'Target was turning')}${opt('miss', 'Complete misses')}</select>
     </div>
-    <div id="rv-body">${rpReviewBody(cur)}</div></section>`;
+    <div id="rv-body">${rpReviewBody(cur)}</div></div>`;
+  return { main, side: rpReviewParts(cur).side };
 }
 function rpReviewBody(cur) {          // the slider stays in place while its content is redrawn, so it can be dragged
   const n = rpReviewList(cur).length;
@@ -876,9 +1017,11 @@ function rpReviewBody(cur) {          // the slider stays in place while its con
       <input type="range" id="rv-slider" min="0" max="${n - 1}" value="${RP.rv.i}" aria-label="Salvo"${n < 2 ? ' disabled' : ''}>
       <button class="btn" data-act="rv-step" data-v="1">Next</button></div>` : ''}<div id="rv-content">${rpReviewContent(cur)}</div>`;
 }
-function rpReviewContent(cur) {
+const rpReviewContent = cur => rpReviewParts(cur).fig;
+// The salvo under review: its drawing for the middle, its figures for the inspector. -> { fig, side }
+function rpReviewParts(cur) {
   const list = rpReviewList(cur), k = RP.rv.who === 'b' ? 'b' : 'a', who = cur.P.get(k === 'b' ? RP.b : RP.a);
-  if (!list.length) { RP.shot = null; return `<p class="count">No main-battery salvos to show for ${esc(who.name)} with this filter. A salvo needs a visible target to be reviewed.</p>`; }
+  if (!list.length) { RP.shot = null; return { fig: `<p class="pl-note">No main-battery salvos to show for ${esc(who.name)} with this filter. A salvo needs a visible target to be reviewed.</p>`, side: '' }; }
   RP.rv.i = Math.max(0, Math.min(list.length - 1, RP.rv.i));
   const s = list[RP.rv.i], m = cur.raw.meta, tg = cur.P.get(s.tg);
   RP.shot = s;
@@ -905,12 +1048,12 @@ function rpReviewContent(cur) {
     tn ? `Leading it as if it would hold course lands ${int(eS)} m from where it really was; allowing for the turn, ${int(eT)} m.` : `Leading it on its course and speed lands ${int(eS)} m from where it really was.`,
     `The salvo centred ${int(s.miss)} m from the ship${tn && Math.abs(ins) >= 25 ? `, on the ${ins > 0 ? 'inside' : 'outside'} of the turn` : ''}, and ${s.hits ? `${s.hits} of ${s.n} shells hit` : 'every shell missed'}.`,
   ].join(' ');
-  return `<p class="rv-title"><b>Salvo ${RP.rv.i + 1} of ${list.length}</b> at ${clockOf(s.t - m.start)} <button class="btn quiet" data-act="rv-map">Show this moment on the map</button></p>
-    <div class="rp-two"><div>${rpSalvoFigure(s, k, tg)}
+  return { fig: `<p class="rv-title"><b>Salvo ${RP.rv.i + 1} of ${list.length}</b> at ${clockOf(s.t - m.start)} <button class="btn quiet" data-act="rv-map">Show this moment on the map</button></p>
+    <div class="rv-figw">${rpSalvoFigure(s, k, tg)}
       <p class="legend"><span><i class="lg hull0"></i>Target when the guns fired</span><span><i class="lg hull1"></i>Target when the shells arrived</span><span><i class="lg path"></i>Its real path</span>
-        <span><i class="lg sq"></i>Had it held course and speed</span><span><i class="lg dm"></i>Had it kept turning as it was</span><span><i class="lg sh k${k}"></i>Shell, filled if it hit</span><span><i class="lg cx"></i>Salvo centre</span></p></div>
-    <div><table class="cmp one"><tbody>${rows.map(r => `<tr><td>${r[0]}</td><td>${r[1]}</td></tr>`).join('')}</tbody></table><p class="count">${verdict}</p>
-      <p class="count">The turn-aware point holds the turn rate the ship had when the guns fired, and its change of speed for three seconds. The rudder angle comes from the replay and is shown for reference: steering the prediction by it tested worse than the turn rate the ship was already showing.</p></div></div>`;
+        <span><i class="lg sq"></i>Had it held course and speed</span><span><i class="lg dm"></i>Had it kept turning as it was</span><span><i class="lg sh k${k}"></i>Shell, filled if it hit</span><span><i class="lg cx"></i>Salvo centre</span></p></div>`,
+    side: `<p class="rv-sub">Salvo ${RP.rv.i + 1} of ${list.length} by ${esc(who.name)}, at ${clockOf(s.t - m.start)}</p><table class="cmp one"><tbody>${rows.map(r => `<tr><td>${r[0]}</td><td>${r[1]}</td></tr>`).join('')}</tbody></table><p class="pl-note">${verdict}</p>
+      <p class="pl-note">The turn-aware point holds the turn rate the ship had when the guns fired, and its change of speed for three seconds. The rudder angle comes from the replay and is shown for reference: steering the prediction by it tested worse than the turn rate the ship was already showing.</p>` };
 }
 function rpSalvoFigure(s, k, tg) {
   const S = 520, shells = [];
@@ -986,25 +1129,9 @@ function rpAngleSection(cur, A, B) {
     (a.apN || b.apN) ? ['Armour-piercing hits while broadside', apRow(a, 2), apRow(b, 2)] : null,
   ];
   const say = (p, x) => x.n >= 10 ? `${esc(p.name)} took ${share(x.buckets[2], x.n)} of hits broadside.` : '';
-  return `<section class="panel"><h2>Angling</h2>
-    <p class="sub">Each spoke counts main-battery shells that struck the ship, by the direction they came from relative to its bow. Long spokes on the beam mean the ship was showing its side.</p>
-    <div class="rp-two"><div class="scats">${rpRose(a, 'a', A.name)}${rpRose(b, 'b', B.name)}</div>
-    <div>${rpCompare(A, B, rows)}<p class="count">${[say(A, a), say(B, b)].filter(Boolean).join(' ')} Damaging means a penetration or citadel; bounced means a ricochet or a shatter. A shell counts as armour-piercing when its ammunition type produced one of those results in this battle, so high-explosive hits are left out of those rows.</p></div></div></section>`;
-}
-
-/* everyone in the battle */
-function rpScoreboard(cur) {
-  const m = cur.raw.meta, hasRes = cur.raw.players.some(p => p.res);
-  const rows = cur.raw.players.map(p => ({ p, aim: rpAim(cur, p.e), ang: rpAngle(cur, p.e) }))
-    .sort((x, y) => hasRes ? (y.p.res ? y.p.res.dmg : 0) - (x.p.res ? x.p.res.dmg : 0) : y.aim.shells - x.aim.shells);
-  const body = rows.map(({ p, aim, ang }) => `<tr class="row${p.e === RP.a ? ' isa' : p.e === RP.b ? ' isb' : ''}" data-act="rp-setb" data-v="${p.e}" tabindex="0">
-      <td class="ship"><span class="shipline"><span class="cls">${p.cls || '?'}</span><span class="nm">${esc(pname(p))}</span></span><small>${esc(pship(p))}, ${p.team === m.myTeam ? 'recorder’s team' : 'enemy'}</small></td>
-      <td>${p.res ? int(p.res.dmg) : dash}</td><td class="wide">${p.res ? p.res.kills : dash}</td>
-      <td>${aim.hitRate != null ? pct(aim.hitRate, 0) : dash}</td>
-      <td class="wide">${aim.lead != null ? rpSigned(aim.lead, 'ahead', 'behind') : dash}</td>
-      <td>${ang.n >= 5 ? share(ang.buckets[2], ang.n) + ` <small>of ${ang.n}</small>` : dash}</td></tr>`).join('');
-  return `<section class="panel"><h2>Everyone in the battle</h2><p class="sub">Click a row to make that player B.${hasRes ? '' : ' Damage is missing because the recording stopped before the results screen.'}</p>
-    <table class="rp-sb"><thead><tr><th>Player</th><th>Damage</th><th class="wide">Kills</th><th>Shell hits</th><th class="wide">Lead</th><th>Hits taken broadside</th></tr></thead><tbody>${body}</tbody></table></section>`;
+  return { main: `<p class="pl-note">Each spoke counts main-battery shells that struck the ship, by the direction they came from relative to its bow. Long spokes on the beam mean the ship was showing its side.</p>
+    <div class="scats">${rpRose(a, 'a', A.name)}${rpRose(b, 'b', B.name)}</div>`,
+    side: `${rpCompare(A, B, rows)}<p class="pl-note">${[say(A, a), say(B, b)].filter(Boolean).join(' ')} Damaging means a penetration or citadel; bounced means a ricochet or a shatter. A shell counts as armour-piercing when its ammunition type produced one of those results in this battle, so high-explosive hits are left out of those rows.</p>` };
 }
 
 /* ---------- scoreboard: labels shared with inspect.js, which draws the results screen for every player ---------- */
@@ -1087,39 +1214,95 @@ function rpShowRosters() {
 
 /* ---------- the Builds tab: what every ship in the battle was fitted with ---------- */
 const bChips = (kind, list) => list && list.length ? `<span class="ribs">${list.map(x => x ? `<span class="rib">${esc(buildLabel(GN.names, kind, x))}</span>` : '<span class="rib none">Empty slot</span>').join('')}</span>` : dash;
+/* ---------- Builds: what each ship carried; the player picked (IN.open, shared with the scoreboard) in the inspector ---------- */
+const BD = { names: LS.get('bdNames', false) === true };      // names: full names in the table, else short codes
+const BD_CONS = { crashCrew: 'DCP', regenCrew: 'Repair', sonar: 'Hydro', rls: 'Radar', smokeGenerator: 'Smoke', speedBoosters: 'Boost', airDefenseDisp: 'DFAA', artilleryBoosters: 'MBRB',
+  torpedoReloader: 'TRB', scout: 'Spotter', fighter: 'Fighter', callFighters: 'Fighters', hydrophone: 'Phone', submarineLocator: 'Sub radar', fastRudders: 'Rudders', depthCharges: 'DC',
+  regenerateHealth: 'Repair', healForsage: 'Cooling', planeSmokeGenerator: 'Curtain', weaponReloadBooster: 'Reload', subsEnergyFreeze: 'Battery', invulnerable: 'Invuln', minefield: 'Mines' };
+// A player's consumables: by type when the summary has them (format 7), else the items carried. -> [[code, full name]]
+const bdCons = p => p.cn && Object.keys(p.cn).length ? Object.keys(p.cn).map(c => [BD_CONS[c] || buildCode(inConsName(c)), inConsName(c)])
+  : ((p.build || {}).co || []).map(x => { const n = buildLabel(GN.names, 'co', x); return [buildCode(n), n]; });
+// The captain's skill grid of the ship's class, the skills taken lit: 4 rows by point cost, 6 columns.
+function bdGrid(p, big) {
+  const grid = SKILL_GRID[p.cls], taken = new Set((p.build || {}).sk || []);
+  if (!grid) return '';
+  const cells = Array(24).fill(null);
+  for (const [k, g] of Object.entries(grid)) if (g[0] >= 1 && g[0] <= 4 && g[1] >= 1 && g[1] <= 6) cells[(g[0] - 1) * 6 + g[1] - 1] = [k, g];
+  return `<span class="bd-grid${big ? ' big' : ''}" role="img" aria-label="${taken.size} skills taken">${cells.map(c => c ? `<i class="${taken.has(c[0]) ? 'on ' + c[1][2] : ''}" title="${esc(buildLabel(GN.names, 'sk', c[0]))}, ${c[1][0]} pt"></i>` : '<i class="gap"></i>').join('')}</span>`;
+}
 function rpBuildsTab(cur) {
   const m = cur.raw.meta;
-  if (!cur.raw.players.some(p => p.build)) return `<section class="panel"><h2>Builds</h2><p class="sub">${cur.raw.v < 6
+  if (!cur.raw.players.some(p => p.build)) return { main: `<section class="panel"><h2>Builds</h2><p class="sub">${cur.raw.v < 6
     ? 'This battle was analysed before upgrades and captain skills were read. Deck Log analyses such battles again by itself when their replay file is still in the replay folder; if this one’s file is elsewhere, add it again by hand.'
-    : 'This replay holds no ship configurations.'}</p></section>`;
-  const team = (label, f) => {
-    const rows = cur.raw.players.filter(f).sort((x, y) => (CLS_ORDER[x.cls] ?? 9) - (CLS_ORDER[y.cls] ?? 9) || (y.res ? y.res.dmg : 0) - (x.res ? x.res.dmg : 0)).map(p => { const b = p.build || {};
-      return `<tr${p.e === m.me ? ' class="isme"' : ''}><td class="ship"><span class="shipline"><span class="cls">${p.cls || '?'}</span><span class="nm">${esc(pname(p))}</span></span><small>${esc(pship(p))}</small></td>
-        <td>${bChips('up', b.up)}</td><td>${bChips('sk', b.sk)}</td><td>${bChips('co', b.co)}</td></tr>`; }).join('');
-    return `<h2>${label}</h2><table class="bl"><thead><tr><th>Player</th><th>Upgrades, slot 1 to 6</th><th>Captain skills</th><th>Consumables</th></tr></thead><tbody>${rows}</tbody></table>`;
+    : 'This replay holds no ship configurations.'}</p></section>` };
+  const D = inData(cur), pick = IN.shut ? null : inPick(cur, D), full = BD.names;
+  const ups = b => !(b.up || []).length ? dash : full ? bChips('up', b.up) : `<span class="bd-ups">${b.up.map(u => { if (!u) return '<span class="bd-up none" title="Empty slot">–</span>'; const n = buildLabel(GN.names, 'up', u);
+    return `<span class="bd-up" title="${esc(n)}">${esc(buildCode(n))}</span>`; }).join('')}</span>`;
+  const skills = (p, row) => { const b = p.build || {}; if (!(b.sk || []).length) return dash;
+    const pts = row && row.sk ? `<small class="tone-${row.sk.tone}">${row.sk.pts} pts · ${plural(row.sk.n, 'skill')}</small>` : '';
+    return full ? `${bChips('sk', b.sk)}${pts}` : `<span class="bd-skl">${bdGrid(p) || bChips('sk', b.sk)}${pts}</span>`; };
+  const cons = p => { const list = bdCons(p); return list.length ? `<span class="ribs">${list.map(c => `<span class="rib"${full ? '' : ` title="${esc(c[1])}"`}>${esc(full ? c[1] : c[0])}</span>`).join('')}</span>` : dash; };
+  const team = (label, enemy) => {
+    const list = cur.raw.players.filter(p => (p.team === m.myTeam) !== enemy).sort((x, y) => (CLS_ORDER[x.cls] ?? 9) - (CLS_ORDER[y.cls] ?? 9) || (y.res ? y.res.dmg : 0) - (x.res ? x.res.dmg : 0));
+    const rows = list.map(p => { const row = D.by.get(p.e), b = p.build || {}, rel = row ? (row.mate ? 'mate' : row.rel) : enemy ? 'enemy' : 'ally';
+      return `<tr class="row bd-row ${rel}" data-act="bd-pick" data-v="${p.e}" tabindex="0" aria-current="${!!pick && pick.p === p}"><td class="bd-who"><span class="in-nl"><span class="cls ${rel}">${p.cls || '?'}</span><span class="nm">${esc(row ? row.v.name : pname(p))}</span></span><small>${esc(pship(p))}</small></td>
+        <td>${p.build ? ups(b) : '<small>Never spotted</small>'}</td><td>${p.build ? skills(p, row) : ''}</td><td>${p.build || p.cn ? cons(p) : ''}</td></tr>`; }).join('');
+    return `<h3 class="bd-h ${enemy ? 'en' : 'al'}">${label}</h3><table class="pl-t bd-t${full ? ' full' : ''}"><thead><tr><th>Player</th><th>Upgrades, slot 1 to 6</th><th>Captain skills</th><th>Consumables</th></tr></thead><tbody>${rows}</tbody></table>`;
   };
-  return `<section class="panel rpl"><p class="sub">What each ship carried into this battle. ${GN.found ? '' : 'Names are the game’s internal ones because no World of Warships install was found beside the replay folder. '}Every battle’s builds are added up by ship under Replays, Ships.</p>
-    ${team('Recording player’s team', p => p.team === m.myTeam)}${team('Enemy team', p => p.team !== m.myTeam)}</section>`;
+  const main = `<div class="bd-top"><p class="pl-note">What each ship carried into this battle. ${GN.found ? '' : 'Names are the game’s internal ones because no World of Warships install was found beside the replay folder. '}Every battle’s builds are added up by ship in the Battles tab, under Ships.</p>
+      <span class="seg" role="group" aria-label="Show"><button type="button" data-act="bd-names" data-v="0" aria-pressed="${!full}">Codes</button><button type="button" data-act="bd-names" data-v="1" aria-pressed="${full}">Full names</button></span>
+      <button class="btn" data-act="bd-copy">Copy</button></div>
+    ${team('Allies', false)}${team('Enemies', true)}`;
+  return Object.assign({ main }, bdSide(cur, D));
+}
+function bdSide(cur, D) {
+  const row = IN.shut ? null : inPick(cur, D);
+  if (!row) return { sideKey: '', side: '' };
+  const p = row.p, b = p.build || {}, grid = SKILL_GRID[p.cls] || {};
+  const ups = (b.up || []).length ? `<ol class="bd-list">${b.up.map((u, i) => { const n = u ? buildLabel(GN.names, 'up', u) : '';
+    return `<li><span class="bd-n">${i + 1}</span>${u ? `<b class="bd-up">${esc(buildCode(n))}</b><span>${esc(n)}</span>` : '<span class="bd-up none">–</span><small>Empty slot</small>'}</li>`; }).join('')}</ol>` : '';
+  const sks = (b.sk || []).map(x => [x, (grid[x] || [])[0] || 0]).sort((x, y) => (x[1] || 9) - (y[1] || 9));
+  const skills = sks.length ? `${row.sk ? `<p class="in-pts tone-${row.sk.tone}">${row.sk.pts} skill points in ${plural(row.sk.n, 'skill')}${row.sk.hover ? ` <small>${esc(row.sk.hover)}</small>` : ''}</p>` : ''}${bdGrid(p, true)}
+    <ul class="bd-sks">${sks.map(x => `<li><span>${esc(buildLabel(GN.names, 'sk', x[0]))}</span>${x[1] ? `<small>${x[1]} pt</small>` : ''}</li>`).join('')}</ul>` : '';
+  const cons = bdCons(p), types = p.cn || {};
+  const consHtml = cons.length ? `<ul class="bd-sks">${(Object.keys(types).length ? Object.keys(types).map(c => [inConsName(c), types[c] < 0 ? '∞' : types[c] != null ? '×' + types[c] : '']) : cons.map(c => [c[1], ''])).map(x => `<li><span>${esc(x[0])}</span>${x[1] ? `<small>${x[1]}</small>` : ''}</li>`).join('')}</ul>` : '';
+  const sigs = (b.sg || []).length ? `<p class="ribs">${b.sg.map(x => `<span class="rib">${esc(gameName(GN.names, 'sg', x) || buildLabel(GN.names, 'sg', x).replace(/ Signal Flag$/, ''))}</span>`).join('')}</p>` : '';
+  const key = p.si || 'id' + p.ship, can = !!p.build;
+  const side = `<div class="in-pl" data-e="${p.e}">${sdHead(esc(row.v.name), `<span class="${row.rel === 'enemy' ? 'en' : 'al'}">${inRelName(row)}</span> · ${ROMAN[p.tier] || ''} ${esc(row.v.ship)} · ${IN_CLS_NAME[p.cls] || 'Ship'}`, '', 'bd-x')}
+    ${!can ? '<p class="pl-note">This ship was never spotted, so the replay does not hold its build.</p>' : ''}
+    ${sdSec('Upgrades', ups)}${sdSec('Captain skills', skills)}${sdSec('Consumables', consHtml)}${sdSec('Signals', sigs)}
+    ${sdActs([`<button class="btn" data-act="bd-ship" data-v="${esc(key)}">Every ${esc(row.v.ship)} build</button>`,
+      can ? `<button class="btn" data-act="in-link" data-v="shiptool" data-e="${p.e}">ShipTool ↗</button>` : '', can ? `<button class="btn" data-act="in-link" data-v="wowssb" data-e="${p.e}">ShipBuilder ↗</button>` : ''])}</div>`;
+  return { sideKey: 'builds:' + p.e, sideLabel: 'Build', side };
+}
+function bdCopy(cur) {
+  const m = cur.raw.meta, rows = [['Team', 'Player', 'Ship', 'Upgrades', 'Captain skills', 'Consumables', 'Signals']];
+  for (const p of cur.raw.players) { const b = p.build || {};
+    rows.push([p.team === m.myTeam ? 'Allies' : 'Enemies', pname(p), pship(p), (b.up || []).map(u => u ? buildLabel(GN.names, 'up', u) : '-').join(', '), (b.sk || []).map(x => buildLabel(GN.names, 'sk', x)).join(', '),
+      bdCons(p).map(c => c[1]).join(', '), (b.sg || []).map(x => buildLabel(GN.names, 'sg', x)).join(', ')]); }
+  return inClip(toTsv(rows), 'Builds copied');
 }
 
 /* ---------- Ships: every ship seen in the analysed battles, its results and its builds ---------- */
 // Each battle keeps one small record (rp:sh:<id>) with a row per player: results, main-battery
-// accuracy, lead and miss from the salvos the recorder saw, hits taken by angle, and the build.
-// calc.js shipTable adds them up by ship. Raise SH_V when shRecord changes; older records are rebuilt.
-const SH_V = 1;
-const SH = { recs: null, job: null, broken: '', view: LS.get('shView', 'stats') === 'matrix' ? 'matrix' : 'stats', cls: LS.get('shCls', ''), who: 'all', q: '', kind: LS.get('shKind', 'sk') === 'up' ? 'up' : 'sk', sort: { k: 'n', d: -1 }, open: null };
+// accuracy, lead and miss from the salvos the recorder saw, hits taken by angle, the build, and who
+// sailed it on which side. calc.js shipTable adds them up by ship. Raise SH_V when shRecord changes;
+// older records are rebuilt.
+const SH_V = 2;
+const SH = { recs: null, job: null, broken: '', view: LS.get('shView', 'stats') === 'matrix' ? 'matrix' : 'stats', cls: LS.get('shCls', ''), who: 'all', q: '', kind: LS.get('shKind', 'sk') === 'up' ? 'up' : 'sk', sort: { k: 'n', d: -1 },
+  open: null, shut: false, shown: null };      // open: the ship picked (null: the first row); shut: the inspector closed by ✕ until the next pick
 function shRecord(cur) {
   const a = cur.raw, m = a.meta, won = m.result === 'win' ? 1 : m.result === 'loss' ? 0 : null, r0 = v => v == null ? null : Math.round(v);
   const ps = a.players.filter(p => !p.bot).map(p => {
     const aim = rpAim(cur, p.e), ang = rpAngle(cur, p.e), off = p.res && p.res.shots ? p.res : null, row = {
-      si: p.si || '', id: p.ship || 0, sn: p.shipName || '', c: p.cls || '', t: p.tier || 0, me: p.e === m.me ? 1 : 0,
+      si: p.si || '', id: p.ship || 0, sn: p.shipName || '', c: p.cls || '', t: p.tier || 0, me: p.e === m.me ? 1 : 0, nm: p.name || '', tm: p.team === m.myTeam ? 1 : 0,
       w: won == null ? null : (p.team === m.myTeam ? won : 1 - won), dmg: p.res ? p.res.dmg : null, k: p.res ? p.res.kills : 0,
       sh: off ? off.shots : sum(aim.S, s => s.n), h: off ? off.hits : sum(aim.S, s => s.hits),
       ld: r0(aim.lead), ln: aim.lead != null ? aim.nMoving : 0, ms: r0(aim.miss), mn: aim.miss != null ? aim.T.length : 0, tk: ang.buckets.slice() };
     if (p.build) row.b = p.build;
     return row;
   });
-  return { v: SH_V, d: m.date || '', ev: a.v, ps };
+  return { v: SH_V, id: a.id, d: m.date || '', ev: a.v, ps };
 }
 const shNeedWork = () => !SH.broken && (!SH.recs || !RP.list.every(r => { const x = SH.recs.get(r.id); return x && x.v === SH_V; }));
 function shPrepare() {
@@ -1139,68 +1322,119 @@ function shPrepare() {
         await DB.put('rp:sh:' + stale[i].id, rec);
       }
     } catch (e) { SH.broken = String((e && e.message) || e); }
-  })().finally(() => { SH.job = null; if (state.view === 'replays' && !RP.cur && RP.tab === 'ships') render(); });
+  })().finally(() => { SH.job = null; if (rpHost() && RP.tab === 'ships') render(); });
   return SH.job;
 }
 const shName = s => (state.ships.get(s.id) || {}).n || gameName(GN.names, 'ship', s.si) || s.sn || 'Ship ' + s.id;
 const SH_COLS = [['n', 'Battles'], ['win', 'Win rate'], ['dmg', 'Damage'], ['kills', 'Kills'], ['hit', 'Main hits'], ['lead', 'Lead'], ['miss', 'Miss'], ['broad', 'Taken broadside'], ['builds', 'Builds']];
+const SH_NARROW = new Set(['hit', 'miss', 'broad', 'builds']);       // left out when the middle pane is narrow
 const shCell = (s, k) => { const v = s[k]; return v == null ? dash : k === 'win' || k === 'hit' || k === 'broad' ? pct(v, 0) : k === 'lead' ? rpSigned(v, 'ahead', 'behind') : k === 'miss' ? int(v) + ' m' : k === 'kills' ? v.toFixed(2) : int(v); };
-function shTable() {
+const shReady = () => !!SH.recs && !SH.broken && !shNeedWork();
+// The ships of the battles in the list, filtered by whose, the name typed and (unless every type) the type.
+function shTable(everyType) {
   const live = new Set(RP.list.map(r => r.id)), recs = [...SH.recs].filter(([id]) => live.has(id)).map(x => x[1]);
   const q = SH.q.trim().toLowerCase();
-  return shipTable(recs, { me: SH.who === 'me' }).filter(s => (!SH.cls || s.cls === SH.cls) && (!q || shName(s).toLowerCase().includes(q)));
+  return shipTable(recs, { me: SH.who === 'me' }).filter(s => (everyType || !SH.cls || s.cls === SH.cls) && (!q || shName(s).toLowerCase().includes(q)));
 }
-const shBar = (label, n, of) => `<div class="pop"><span class="pop-l">${label}</span><span class="pop-b"><i style="width:${Math.round(n / of * 100)}%"></i></span><span class="pop-n">${Math.round(n / of * 100)}% <small>${n}</small></span></div>`;
-function shDetail(s) {
-  if (!s.builds) return '<p class="count">No builds yet for this ship: they come from battles analysed since upgrades and captain skills were read.</p>';
-  const slots = s.ups.map((list, i) => `<div><h3>Upgrade slot ${i + 1}</h3>${list.map(([n, c]) => shBar(n ? esc(buildLabel(GN.names, 'up', n)) : '<i>Empty</i>', c, s.upN)).join('')}</div>`).join('');
-  return `<p class="count">${int(s.builds)} build${s.builds === 1 ? '' : 's'} seen. Each bar is the share of them carrying that item, with the number of builds beside it.</p>
-    <div class="sb-grid">${slots}</div>
-    <div class="sb-grid pop-wide"><div><h3>Captain skills</h3>${s.skN ? s.sks.map(([n, c]) => shBar(esc(buildLabel(GN.names, 'sk', n)), c, s.skN)).join('') : '<p class="count">None recorded.</p>'}</div>
-      <div><h3>Consumables</h3>${s.cos.length ? s.cos.map(([n, c]) => shBar(esc(buildLabel(GN.names, 'co', n)), c, s.builds)).join('') : '<p class="count">None recorded.</p>'}</div></div>`;
+// The left pane: stats or the matrix, the name filter, whose ships, and the ship types with how many of each.
+function shLeft() {
+  const sel = (id, cur, opts, label) => `<select class="ctl" id="${id}" aria-label="${label}">${opts.map(o => `<option value="${o[0]}"${o[0] === cur ? ' selected' : ''}>${o[1]}</option>`).join('')}</select>`;
+  const head = `<div class="seg bl-wide" role="group" aria-label="Ships view"><button data-act="sh-view" data-v="stats" aria-pressed="${SH.view === 'stats'}">Stats and builds</button><button data-act="sh-view" data-v="matrix" aria-pressed="${SH.view === 'matrix'}">Popularity matrix</button></div>
+    <input class="ctl" id="sh-q" type="search" placeholder="Filter by ship name" aria-label="Filter by ship name" value="${esc(SH.q)}" autocomplete="off" spellcheck="false">
+    ${sel('sh-who', SH.who, [['all', 'Every player'], ['me', 'Recording player only']], 'Whose ships')}
+    ${SH.view === 'matrix' ? sel('sh-kind', SH.kind, [['sk', 'Captain skills'], ['up', 'Upgrades']], 'Matrix of') : ''}`;
+  return { head, list: `<nav class="bl-list" id="sh-types" aria-label="Ship type">${shTypes()}</nav>`,
+    foot: 'Lead is how far ahead of or behind a moving target the salvos landed, miss how far from it. Both need salvos the recorder could see, so they lean toward ships near the recorder.' };
+}
+function shTypes() {
+  const all = shReady() ? shTable(true) : [], most = Math.max(1, all.length);
+  return (SH.view === 'matrix' ? [] : [['', 'All types']]).concat(TYPE_ORDER.map(c => [c, TYPE_NAMES[c]])).map(([c, l]) => {
+    const ss = all.filter(s => !c || s.cls === c), n = sum(ss, s => s.n);
+    return `<button type="button" class="bl-item${ss.length ? '' : ' none'}" data-act="sh-cls" data-v="${c}" aria-current="${SH.cls === c}" title="${plural(ss.length, 'ship')} in ${plural(n, 'ship-battle')}">
+      <b>${l}</b><span class="bl-bar"><i style="width:${(ss.length / most * 100).toFixed(0)}%"></i></span><span class="bl-n">${int(ss.length)}</span></button>`;
+  }).join('');
+}
+function shSay() {
+  const t = SH.shown;
+  if (!t) return '';
+  const battles = sum(t, s => s.n), builds = sum(t, s => s.builds);
+  return `${plural(t.length, 'ship')}, ${plural(battles, 'ship-battle')}, ${plural(builds, 'build')} · ${SH.who === 'me' ? 'the recording player only' : 'every player together'}`;
 }
 function shStats(table) {
   const { k, d } = SH.sort, val = s => k === 'name' ? shName(s).toLowerCase() : s[k];
   const rows = table.slice().sort((x, y) => { const a = val(x), b = val(y); return a == null ? (b == null ? 0 : 1) : b == null ? -1 : (a < b ? -d : a > b ? d : 0); });
-  const th = (key, label) => `<th${SH.sort.k === key ? ` aria-sort="${SH.sort.d > 0 ? 'ascending' : 'descending'}"` : ''}><button class="plain" data-act="sh-sort" data-v="${key}">${label}</button></th>`;
-  return `<table class="sb sh"><thead><tr>${th('name', 'Ship')}${SH_COLS.map(c => th(c[0], c[1])).join('')}</tr></thead><tbody>${rows.map(s => `<tr class="row" data-act="sh-open" data-v="${esc(s.key)}" tabindex="0" aria-expanded="${SH.open === s.key}">
-      <td class="ship"><span class="shipline"><span class="cls">${s.cls || '?'}</span><span class="nm">${esc((ROMAN[s.tier] || '') + ' ' + shName(s))}</span></span></td>${SH_COLS.map(c => `<td>${shCell(s, c[0])}</td>`).join('')}</tr>
-      ${SH.open === s.key ? `<tr class="sb-detail"><td colspan="${SH_COLS.length + 1}">${shDetail(s)}</td></tr>` : ''}`).join('')}</tbody></table>`;
+  const pick = rows.find(s => s.key === SH.open) || rows[0];
+  SH.shown = rows;
+  const th = (key, label) => `<th${SH_NARROW.has(key) ? ' class="wn"' : ''}><button data-act="sh-sort" data-v="${key}"${SH.sort.k === key ? ` aria-sort="${SH.sort.d > 0 ? 'ascending' : 'descending'}"` : ''}>${label}</button></th>`;
+  return `<table class="pl-t sh-t"><thead><tr>${th('name', 'Ship')}${SH_COLS.map(c => th(c[0], c[1])).join('')}</tr></thead><tbody>${rows.map(s => `<tr class="row" data-act="sh-pick" data-v="${esc(s.key)}" tabindex="0" aria-current="${s === pick}">
+      <td class="ship"><span class="shipline"><span class="cls">${s.cls || '?'}</span><span class="tier">${ROMAN[s.tier] || ''}</span><span class="nm">${esc(shName(s))}</span></span></td>${SH_COLS.map(c => `<td${SH_NARROW.has(c[0]) ? ' class="wn"' : ''}>${shCell(s, c[0])}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
 }
 function shMatrix(table) {
-  if (!SH.cls) return '<p class="count">Choose a ship type above: captain skills differ by type, so the matrix is drawn for one type at a time.</p>';
+  if (!SH.cls) return '<p class="pl-note">Choose a ship type on the left: captain skills differ by type, so the matrix is drawn for one type at a time.</p>';
   const mx = buildMatrix(table, SH.kind), kind = SH.kind;
-  if (!mx.rows.length) return '<p class="count">No builds recorded for these ships yet.</p>';
+  if (!mx.rows.length) return '<p class="pl-note">No builds recorded for these ships yet.</p>';
   const cols = mx.cols.slice(0, 40);
   return `<div class="mx-wrap"><table class="mx"><thead><tr><th>Ship <small>builds</small></th>${cols.map(c => `<th class="mx-h"><span>${esc(buildLabel(GN.names, kind, c))}</span></th>`).join('')}</tr></thead>
-    <tbody>${mx.rows.map(r => `<tr><th>${esc((ROMAN[r.ship.tier] || '') + ' ' + shName(r.ship))} <small>${r.n}</small></th>${r.cells.slice(0, 40).map(v => v == null ? '<td></td>' : `<td style="background:rgba(31,119,180,${(0.12 + v / 100 * 0.78).toFixed(2)})"${v > 55 ? ' class="hi"' : ''}>${Math.round(v)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
-    <p class="count">Each cell is the percentage of that ship’s recorded builds carrying the ${kind === 'sk' ? 'skill' : 'upgrade'}; blank means none did. Columns run from the most used to the least${mx.cols.length > 40 ? ', the 40 most used shown' : ''}.</p>`;
+    <tbody>${mx.rows.map(r => `<tr><th>${esc((ROMAN[r.ship.tier] || '') + ' ' + shName(r.ship))} <small>${r.n}</small></th>${r.cells.slice(0, 40).map(v => v == null ? '<td></td>' : `<td style="background:rgba(var(--mx),${(0.12 + v / 100 * 0.78).toFixed(2)})"${v > 76 ? ' class="hi hi2"' : v > 55 ? ' class="hi"' : ''}>${Math.round(v)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
+    <p class="pl-note">Each cell is the percentage of that ship’s recorded builds carrying the ${kind === 'sk' ? 'skill' : 'upgrade'}; blank means none did. Columns run from the most used to the least${mx.cols.length > 40 ? ', the 40 most used shown' : ''}.</p>`;
 }
 function shBody() {
-  if (SH.broken) return `<p class="count">The ship records could not be read: ${esc(SH.broken)}</p>`;
-  if (!SH.recs || shNeedWork()) { shPrepare(); return '<p class="count" id="sh-prep">Adding up the battles</p>'; }
-  const table = shTable(), battles = sum(table, s => s.n), builds = sum(table, s => s.builds);
-  if (!table.length) return `<p class="count">${RP.list.length ? 'No ship matches.' : 'Analyse a battle and its ships appear here.'}</p>`;
-  return `<p class="count">${int(table.length)} ship${table.length === 1 ? '' : 's'}, ${int(battles)} ship-battle${battles === 1 ? '' : 's'}, ${int(builds)} build${builds === 1 ? '' : 's'}.</p>${SH.view === 'matrix' ? shMatrix(table) : shStats(table)}`;
+  SH.shown = null;
+  if (SH.broken) return `<p class="pl-note">The ship records could not be read: ${esc(SH.broken)}</p>`;
+  if (!shReady()) { shPrepare(); return '<p class="pl-note" id="sh-prep">Adding up the battles</p>'; }
+  const table = shTable();
+  if (!table.length) { SH.shown = []; return `<p class="pl-note">${RP.list.length ? 'No ship matches.' : 'Analyse a battle and its ships appear here.'}</p>`; }
+  if (SH.view === 'matrix') { SH.shown = table; return shMatrix(table); }
+  return shStats(table);
 }
 function shView() {
-  const sel = (id, cur, opts) => `<select class="ctl" id="${id}">${opts.map(o => `<option value="${o[0]}"${o[0] === cur ? ' selected' : ''}>${o[1]}</option>`).join('')}</select>`;
-  return `${rpTop()}
-    <p class="sub">Every ship in your analysed battles, all players together: results from the scoreboard, main-battery accuracy, lead and miss from the salvos the recorder’s client saw, and how often it was hit broadside. Click a ship for the upgrades, captain skills and consumables players fitted.</p>
-    <div class="sh-ctl"><div class="seg" role="group" aria-label="Ships view"><button data-act="sh-view" data-v="stats" aria-pressed="${SH.view === 'stats'}">Stats and builds</button><button data-act="sh-view" data-v="matrix" aria-pressed="${SH.view === 'matrix'}">Popularity matrix</button></div>
-      ${sel('sh-cls', SH.cls, [['', 'All types'], ['DD', 'Destroyers'], ['CA', 'Cruisers'], ['BB', 'Battleships'], ['CV', 'Carriers'], ['SS', 'Submarines']])}
-      ${sel('sh-who', SH.who, [['all', 'Every player'], ['me', 'Recording player only']])}
-      ${SH.view === 'matrix' ? sel('sh-kind', SH.kind, [['sk', 'Captain skills'], ['up', 'Upgrades']]) : ''}
-      <input class="ctl" id="sh-q" type="search" placeholder="Ship name" aria-label="Ship name" value="${esc(SH.q)}"></div>
-    <div id="sh-body">${shBody()}</div>
-    <p class="count">Lead is how far ahead of or behind a moving target the salvos landed, miss how far from it; both need salvos the recorder could see, so they lean toward ships near the recorder. Captain skills are known for ships the recorder’s client was sent, which is nearly all of them.</p>`;
+  const body = shBody();
+  return `<div class="bl-mh"><h1>Ships</h1><span id="sh-say">${shSay()}</span>${SH.view === 'stats' && SH.shown && SH.shown.length > 1 ? '<span class="end">↑ ↓ to move</span>' : ''}</div>
+    <div id="sh-body">${body}</div>`;
 }
+// Typing a ship name: the table, its line, the counts by type and the inspector follow; the box is left alone.
+function shFound() {
+  const b = $('#sh-body'), say = $('#sh-say'), types = $('#sh-types');
+  if (b) b.innerHTML = shBody();
+  if (say) say.textContent = shSay();
+  if (types) types.innerHTML = shTypes();
+  shSideDraw();
+}
+// The inspector: who sailed the ship picked and how it went, then its builds: upgrades by slot,
+// captain skills by their cost in points, consumables, each as the share of the builds carrying it.
+const shQuery = s => shName(s).toLowerCase().split(/\s+/).filter(Boolean).map(w => 'ship:' + w).join(' ');
+function shSide() {
+  if (SH.view !== 'stats' || SH.shut || !SH.shown || !SH.shown.length) return null;
+  const s = SH.shown.find(x => x.key === SH.open) || SH.shown[0], games = s.games.slice(0, 8);
+  const game = g => `<button type="button" class="sd-game" data-act="sh-battle" data-v="${esc(g.id)}" title="Show this battle in the Battles list">
+    <span><b class="${g.me ? 'me' : g.tm ? 'al' : 'en'}">${esc(g.nm || 'A player')}</b> <small>${g.w === 1 ? 'won' : g.w === 0 ? 'lost' : ''}</small></span><span><b>${g.dmg != null ? int(g.dmg) : dash}</b> <small>· ${plural(g.k || 0, 'kill')}</small></span></button>`;
+  const bar = (lead, label, n, of) => `<div class="sd-pop"><b>${lead}</b><span style="--w:${(n / of * 100).toFixed(0)}%">${label}</span><em>${n} of ${of}</em></div>`;
+  const grid = SKILL_GRID[s.cls] || {}, pts = n => (grid[n] || [])[0] || 0;
+  const ups = s.ups.map((list, i) => list.map(([n, c], j) => bar(j ? '' : i + 1, n ? esc(buildLabel(GN.names, 'up', n)) : '<i>Empty</i>', c, s.upN)).join('')).join('');
+  const sks = s.sks.slice().sort((a, b) => b[1] - a[1] || pts(a[0]) - pts(b[0])).map(([n, c]) => bar(pts(n) || '', esc(buildLabel(GN.names, 'sk', n)), c, s.skN)).join('');
+  const cos = s.cos.map(([n, c]) => bar('', esc(buildLabel(GN.names, 'co', n)), c, s.builds)).join('');
+  const none = '<p class="sd-note">None recorded.</p>';
+  const html = sdHead(`<span class="tier">${ROMAN[s.tier] || ''}</span> ${esc(shName(s))}`, `${TYPE_ONE[s.cls] || 'Ship'} · ${plural(s.n, 'battle')} · ${plural(s.builds, 'build')}`, '', 'sh-x')
+    + sdSec('Who sailed it', games.map(game).join('') + (s.games.length > games.length ? `<p class="sd-note">and ${plural(s.games.length - games.length, 'more battle')}</p>` : ''))
+    + (s.builds ? sdSec('Upgrades by slot', `<p class="sd-note sd-first">Each bar is the share of the builds carrying that item.</p>${ups || none}`) + sdSec('Captain skills, by points', sks || none) + sdSec('Consumables', cos || none)
+      : '<p class="sd-note">No builds yet for this ship: they come from battles analysed since upgrades and captain skills were read.</p>')
+    + sdActs([s.games.some(g => g.me) ? `<button class="btn" data-act="sh-list" data-v="${esc(shQuery(s))}">Its battles in the list</button>` : '']);
+  return { key: s.key, html, label: 'Selected ship' };
+}
+function shSideDraw() { if (rpHost() && RP.tab === 'ships') libSide(shSide()); }
 
 /* ---------- wiring ---------- */
-async function rpOpenId(id) {
+async function rpOpenId(id, view, quiet) {
   const a = await DB.get('rp:' + id);
-  if (rpKnown(a)) rpOpen(a); else { RP.list = RP.list.filter(x => x.id !== id); await DB.set('rp:index', RP.list); render(); }
+  if (rpKnown(a)) rpOpen(a, view, quiet);
+  else rpForget(id);
 }
+async function rpForget(id) {            // its summary is gone: so is its row, its tab and its pick
+  RP.list = RP.list.filter(x => x.id !== id); await DB.set('rp:index', RP.list);
+  if (RP.pick === id) rpUnpick();
+  frClose(tabId('battle', id)); render();
+}
+function rpChooseFolder() { return DESK.chooseFolder().then(async s => { RP.desk.folder = s.folder; RP.desk.note = ''; await rpDeskRefresh(); rpDeskUpgrade(); frDraw(); }); }
 async function rpSample() {
   RP.errors = []; RP.pending = 1; RP.status = 'Loading the sample battle'; rpStatus();
   try {
@@ -1212,49 +1446,53 @@ async function rpSample() {
   } catch (e) { RP.pending = 0; RP.errors = ['The sample battle (replay/sample.json) is missing from this installation.']; rpStatus(); }
 }
 document.addEventListener('click', e => {
-  const t = e.target.closest('[data-act^="rp-"],[data-act^="rv-"],[data-act^="sh-"],[data-act="view"]');
+  const t = e.target.closest('[data-act^="rp-"],[data-act^="rv-"],[data-act^="sh-"],[data-act^="bd-"]');
   if (!t) return;
   const act = t.dataset.act, v = t.dataset.v;
-  if (act === 'view') setView(v);
-  else if (act === 'rp-add') $('#rp-file').click();
+  if (act === 'rp-add') $('#rp-file').click();
   else if (act === 'rp-sample') rpSample();
-  else if (act === 'rp-folder') DESK.chooseFolder().then(async s => { RP.desk.folder = s.folder; RP.desk.note = ''; await rpDeskRefresh(); rpDeskUpgrade(); });
+  else if (act === 'rp-folder') rpChooseFolder();
   else if (act === 'rp-import') rpDeskImport(rpDeskWaiting().slice(0, v === 'all' ? Infinity : 10), false);
   else if (act === 'rp-stop') { if (RP.desk.queued.size) { RP.desk.stop = true; render(); } }
-  else if (act === 'rp-tab') { RP.tab = ['trends', 'ships', 'maps', 'session'].includes(v) ? v : 'list'; LS.set('rpTab', RP.tab); render(); }
+  else if (act === 'rp-tab') rpTabTo(v);
+  else if (act === 'rp-pick') { if (e.detail <= 1) rpPick(v); }                       // a double click opens it in a tab (library.js)
+  else if (act === 'rp-unpick') { rpUnpick(); render(); }
+  else if (act === 'rp-tabopen') { if (RP.pick) rpOpenId(RP.pick, RP.btab); }
+  else if (act === 'rp-tm') { RP.trend.metric = v; LS.set('rpMetric', v); render(); }
   else if (act === 'rp-trange') { RP.trend.range = v; LS.set('rpRange', v); render(); }
-  else if (act === 'rp-back') { RP.playing = false; RP.cur = null; render(); }
-  else if (act === 'rp-btab') { RP.playing = false; RP.btab = ['replay', 'builds', 'armor', 'compare'].includes(v) ? v : 'score'; LS.set('rpBtab', RP.btab); render(); }
-  else if (act === 'rp-cmp') { RP.b = +v; RP.btab = 'compare'; LS.set('rpBtab', 'compare'); render(); window.scrollTo(0, 0); }
+  else if (act === 'rp-btab') { RP.playing = false; RP.btab = ['replay', 'builds', 'armor', 'compare'].includes(v) ? v : 'score'; LS.set('rpBtab', RP.btab); render(); frTop(); }
+  else if (act === 'rp-cmp') { RP.b = +v; RP.btab = 'compare'; LS.set('rpBtab', 'compare'); render(); frTop(); }
+  else if (act === 'bd-pick') { if (!RP.cur) return; IN.open = +v; IN.shut = false; plMark(act, v); rpSide(bdSide(RP.cur, inData(RP.cur))); }
+  else if (act === 'bd-x') { if (!RP.cur) return; IN.shut = true; rpSide(bdSide(RP.cur, inData(RP.cur))); const back = $('#app tr[data-act="bd-pick"][aria-current="true"]'); if (back) back.focus({ preventScroll: true }); }
+  else if (act === 'bd-names') { BD.names = v === '1'; LS.set('bdNames', BD.names); render(); }
+  else if (act === 'bd-copy') { if (RP.cur) bdCopy(RP.cur); }
+  else if (act === 'bd-ship') { SH.open = v; SH.shut = false; SH.cls = ''; SH.q = ''; SH.who = 'all'; SH.view = 'stats'; if (!rpHost()) frShow('battles'); if (RP.tab !== 'ships') rpTabTo('ships'); else { render(); frTop(); } }
   else if (act === 'rp-play') rpPlay(!RP.playing);
   else if (act === 'sh-view') { SH.view = v === 'matrix' ? 'matrix' : 'stats'; LS.set('shView', SH.view); render(); }
   else if (act === 'sh-sort') { SH.sort = SH.sort.k === v ? { k: v, d: -SH.sort.d } : { k: v, d: v === 'name' ? 1 : -1 }; render(); }
-  else if (act === 'sh-open') { if (e.target.closest('button,a')) return; SH.open = SH.open === v ? null : v; render(); }
+  else if (act === 'sh-pick') { SH.open = v; SH.shut = false; plMark(act, v); shSideDraw(); }
+  else if (act === 'sh-x') { SH.shut = true; shSideDraw(); const back = $('#app tr[data-act="sh-pick"][aria-current="true"]'); if (back) back.focus({ preventScroll: true }); }
+  else if (act === 'sh-cls') { SH.cls = v; LS.set('shCls', v); render(); }
+  else if (act === 'sh-battle') rpPick(v);
+  else if (act === 'sh-list') { RP.q = v; rpTabTo('list'); }
   else if (act === 'rp-open') rpOpenId(v);
-  else if (act === 'rp-del') {
-    e.stopPropagation();
-    const gone = RP.list.find(x => x.id === v);
-    RP.list = RP.list.filter(x => x.id !== v); DB.set('rp:index', RP.list); DB.del('rp:' + v); DB.del('rp:tr:' + v); DB.del('rp:ros:' + v); DB.del('rp:sh:' + v); DB.del('rp:hm:' + v); if (SH.recs) SH.recs.delete(v); if (HM.recs) HM.recs.delete(v); if (typeof MT !== 'undefined') MT.met = null;
-    if (RP.trends) RP.trends.delete(v);
-    if (gone) rpDismiss(gone.file, true);
-    render();
-  }
-  else if (act === 'rv-who') { RP.rv.who = v; RP.rv.i = 0; render(); $('#rp-review').scrollIntoView({ block: 'start' }); }
+  else if (act === 'rv-who') { RP.rv.who = v; RP.rv.i = 0; render(); }
   else if (act === 'rv-step') { RP.rv.i += +v; rpReviewRefresh(false); }
-  else if (act === 'rv-map') { if (RP.shot) { RP.t = Math.round(RP.shot.t / 2) * 2; const sc = $('#rp-scrub'); sc.value = RP.t; sc.dispatchEvent(new Event('input', { bubbles: true })); $('.rp-map').scrollIntoView({ block: 'center' }); } }
-  else if (act === 'rp-setb') { if (+v !== RP.a) { RP.b = +v; render(); const el = $('#rp-b'); if (el) el.scrollIntoView({ block: 'center' }); } }
+  else if (act === 'rv-map') { if (RP.shot) { RP.t = Math.round(RP.shot.t / 2) * 2; RP.rv.sec = 'pos'; RP.playing = false; render(); frTop(); } }
+  else if (act === 'rp-setb') { if (+v !== RP.a) { RP.b = +v; RP.rv.shut = false; render(); } }
+  else if (act === 'rp-swap') { [RP.a, RP.b] = [RP.b, RP.a]; render(); }
+  else if (act === 'rp-sec') { RP.rv.sec = RP_SECS.some(x => x[0] === v) ? v : 'pos'; RP.rv.shut = false; RP.playing = false; render(); frTop(); }
+  else if (act === 'rp-cmpx') { RP.rv.shut = true; render(); }
 });
 document.addEventListener('change', e => {
   if (e.target.id === 'rp-a') { RP.a = +e.target.value; render(); }
   else if (e.target.id === 'rp-b') { RP.b = +e.target.value; render(); }
-  else if (e.target.id === 'sh-cls') { SH.cls = e.target.value; LS.set('shCls', SH.cls); render(); }
   else if (e.target.id === 'sh-who') { SH.who = e.target.value === 'me' ? 'me' : 'all'; render(); }
   else if (e.target.id === 'sh-kind') { SH.kind = e.target.value === 'up' ? 'up' : 'sk'; LS.set('shKind', SH.kind); render(); }
   else if (e.target.id === 'rp-auto') { RP.desk.auto = e.target.checked; DESK.setAuto(RP.desk.auto); }
   else if (e.target.id === 'rp-tw') { Object.assign(RP.trend, { who: e.target.value, cls: '', ship: '' }); render(); }
   else if (e.target.id === 'rp-tc') { Object.assign(RP.trend, { cls: e.target.value, ship: '' }); render(); }
   else if (e.target.id === 'rp-ts') { Object.assign(RP.trend, { ship: e.target.value }); render(); }
-  else if (e.target.id === 'rp-tm') { RP.trend.metric = e.target.value; LS.set('rpMetric', RP.trend.metric); render(); }
   else if (e.target.id === 'rp-sight' && RP.cur) { RP.sight = e.target.checked; rpShowTime(); }
   else if (e.target.id === 'rp-shells' && RP.cur) { RP.shells = e.target.checked; LS.set('rpShells', RP.shells); rpShowTime(); }
   else if (e.target.id === 'rp-names' && RP.cur) { RP.names = e.target.checked; LS.set('rpNames', RP.names); rpShowTime(); }
@@ -1265,14 +1503,15 @@ document.addEventListener('change', e => {
 });
 function rpReviewRefresh(whole) {
   if (!RP.cur) return;
-  if (whole) { const el = $('#rv-body'); if (el) el.innerHTML = rpReviewBody(RP.cur); return; }
+  if (whole) { const el = $('#rv-body'); if (el) el.innerHTML = rpReviewBody(RP.cur); rpCompareSide(); return; }
   const el = $('#rv-content'), slider = $('#rv-slider');
   if (el) el.innerHTML = rpReviewContent(RP.cur);
   if (slider) slider.value = RP.rv.i;
+  rpCompareSide();
 }
 document.addEventListener('input', e => {
-  if (e.target.id === 'rp-q') { RP.q = e.target.value; const x = rpLibRows(), b = $('#rp-rows'), c = $('#rp-count'); if (b) b.innerHTML = x.rows; if (c) c.textContent = x.count; return; }
-  if (e.target.id === 'sh-q') { SH.q = e.target.value; const b = $('#sh-body'); if (b) b.innerHTML = shBody(); return; }
+  if (e.target.id === 'rp-q') { RP.q = e.target.value; libFound(); return; }
+  if (e.target.id === 'sh-q') { SH.q = e.target.value; shFound(); return; }
   if (e.target.id === 'rv-slider' && RP.cur) { RP.rv.i = +e.target.value; rpReviewRefresh(false); return; }
   if (e.target.id !== 'rp-scrub' || !RP.cur) return;
   RP.t = +e.target.value;
@@ -1286,9 +1525,5 @@ document.addEventListener('pointerdown', e => { const svg = e.target.closest && 
 document.addEventListener('dragover', e => { if (state.view === 'replays') e.preventDefault(); });
 document.addEventListener('drop', e => {
   if (state.view !== 'replays' || !e.dataTransfer || !e.dataTransfer.files.length) return;
-  e.preventDefault(); RP.cur = null; render(); rpAddFiles(e.dataTransfer.files);
+  e.preventDefault(); frShow('battles'); rpAddFiles(e.dataTransfer.files);
 });
-function setView(v) {
-  state.view = v === 'replays' || v === 'match' ? v : 'stats';
-  if (state.view !== 'stats') rpBoot().then(render); else render();
-}

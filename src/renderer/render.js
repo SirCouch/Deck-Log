@@ -15,7 +15,7 @@ const RV_COLORS = ['#FFD700', '#FF5A36', '#4CE8AA', '#5AA6FF', '#FFFFFF', '#1111
 const RV_CONS = { rls: 'RADAR', sonar: 'HYDRO', hydrophone: 'PHONE', smokeGenerator: 'SMOKE', crashCrew: 'DCP', regenCrew: 'HEAL', speedBoosters: 'SPEED', airDefenseDisp: 'DFAA', artilleryBoosters: 'RELOAD',
   torpedoReloader: 'TORP', scout: 'SPOT', fighter: 'FTR', callFighters: 'FTR', submarineLocator: 'SUBLOC', fastRudders: 'RUDDER', depthCharges: 'DC', regenerateHealth: 'HEAL', healForsage: 'COOL' };
 const RV = { opt: Object.assign(Object.fromEntries(RV_OPTS.map(o => [o[0], !!o[2]])), LS.get('rvOpt', {})), zoom: 1, cx: 500, cy: 500, tool: '', color: RV_COLORS[0], width: 3, shapes: [], draft: null, pan: null,
-  trails: new Set(), panel: '', ev: null, evFor: null, heat: new Map(), ranges: new Map() };
+  trails: new Set(), panel: ['events', 'display', 'draw', ''].includes(LS.get('rvPanel', 'events')) ? LS.get('rvPanel', 'events') : 'events', ev: null, evFor: null, heat: new Map(), ranges: new Map() };
 // Ship ranges from the game install (game/params.json, read by the desktop shell from GameParams.data):
 // asked for when the Replay tab first opens, since the first read after a game update takes a few seconds.
 const GP = { found: false, done: false, job: null, ships: {}, mods: {}, skills: {}, shells: {} };
@@ -87,10 +87,11 @@ function rvNow(cur, t) {
     if (d) h += `<path class="rv-trail ${rvKind(cur, p)}${RV.trails.has(p.e) ? ' pick' : o.heat ? ' heat' : ''}" d="${d}" stroke-width="${f1((RV.trails.has(p.e) ? 2.5 : o.heat ? 5 : 2) * k)}"/>`;
   }
   const myPos = o.sight && me && !(me.died != null && t > me.died) ? rpPosLerp(a.tracks[me.e] || [], t, 6) : null, mp = rpMapOf(cur);
+  const ring = spRing();                                     // side by side, linked: the player picked on the other side
   const ships = [];
   for (const p of a.players) {
     const tr = a.tracks[p.e] || [], dead = p.died != null && t > p.died, kind = rvKind(cur, p);
-    if (dead) { const q = rvLast(tr, p.died + 1); if (q && o.dead) h += `<path class="rv-wreck ${kind}" d="M-8 -8L8 8M8 -8L-8 8" transform="translate(${f1(X(q[0]))} ${f1(Y(q[1]))}) scale(${f1(k)})"><title>${esc(p.name)} was destroyed here</title></path>`; continue; }
+    if (dead) { const q = rvLast(tr, p.died + 1); if (q && p.e === ring) h += `<circle class="rv-ring" cx="${f1(X(q[0]))}" cy="${f1(Y(q[1]))}" r="${f1(27 * k)}" stroke-width="${f1(2.5 * k)}"><title>Picked on the other side</title></circle>`; if (q && o.dead) h += `<path class="rv-wreck ${kind}" d="M-8 -8L8 8M8 -8L-8 8" transform="translate(${f1(X(q[0]))} ${f1(Y(q[1]))}) scale(${f1(k)})"><title>${esc(p.name)} was destroyed here</title></path>`; continue; }
     let q = rpPosLerp(tr, t, 6), seen = true;
     if (!q) { q = rvLast(tr, t); seen = false; if (!q) continue; }
     ships.push({ p, q, seen, kind, x: X(q[0]), y: Y(q[1]) });
@@ -122,6 +123,7 @@ function rvNow(cur, t) {
   }
   for (const s of ships) {
     const p = s.p, x = f1(s.x), y = f1(s.y), vis = s.seen && s.kind === 'enemy' ? seriesAt(a.vis && a.vis[p.e], t, 0) : 0, fire = s.seen ? seriesAt(a.burn && a.burn[p.e], t, 0) : 0;
+    if (p.e === ring) h += `<circle class="rv-ring" cx="${x}" cy="${y}" r="${f1(27 * k)}" stroke-width="${f1(2.5 * k)}"><title>Picked on the other side</title></circle>`;
     h += `<path class="rv-hull ${s.kind}${s.seen ? '' : ' lost'}${vis ? ' spotted' : ''}" data-ship="${p.e}" d="M0 -15L9 11L0 6L-9 11Z" transform="translate(${x} ${y}) rotate(${f1(s.q[2])}) scale(${f1(k)})"><title>${esc(p.name)}, ${esc(pship(p))}${s.seen ? '' : ', last seen ' + Math.round(s.q[3]) + ' s ago'}</title></path>`;
     if (!s.seen) continue;
     let ty = s.y - 20 * k;
@@ -226,18 +228,22 @@ function rvApplyView() { const svg = $('#rv-map'); if (svg) { svg.setAttribute('
 function rvPoint(e) { const svg = $('#rv-map'), r = svg.getBoundingClientRect(), s = 1000 / RV.zoom; return [RV.cx - s / 2 + (e.clientX - r.left) / r.width * s, RV.cy - s / 2 + (e.clientY - r.top) / r.height * s]; }
 
 /* ---------- the tab ---------- */
+// The inspector: the event timeline, what the map shows, or the drawing tools (RV.panel; '' when closed by ✕).
+const RV_PANELS = [['events', 'Events'], ['display', 'Display'], ['draw', 'Draw']];
 function rvPanel(cur) {
-  const m = cur.raw.meta;
-  if (RV.panel === 'display') return `<div class="rv-pop" id="rv-pop"><h3>Display</h3><div class="rv-opts">${RV_OPTS.map(o => `<label class="check"><input type="checkbox" data-rvopt="${o[0]}"${RV.opt[o[0]] ? ' checked' : ''}> ${o[1]}</label>`).join('')}</div>
-    <p><button class="btn quiet" data-act="rv2-defaults">Reset to defaults</button></p></div>`;
-  if (RV.panel === 'events') { const ev = rvEvents(cur).filter(e => e.kind !== 'adv' || true);
-    return `<div class="rv-pop" id="rv-pop"><h3>Event Timeline</h3><ul class="in-tl">${ev.length ? ev.map(e => `<li class="${e.team === m.myTeam ? 'ours' : e.team != null && e.team >= 0 ? 'theirs' : ''} k-${e.kind}"><button data-act="rv2-seek" data-v="${e.t}"><span>${inTime(m, e.t).padStart(5, '0')}</span>${esc(e.text)}</button></li>`).join('') : '<li class="count">No significant events detected.</li>'}</ul></div>`; }
-  if (RV.panel === 'draw') return `<div class="rv-pop" id="rv-pop"><h3>Drawing tools</h3><div class="rv-tools">${RV_TOOLS.map(x => `<button class="btn${RV.tool === x[0] ? ' primary' : ''}" data-act="rv2-tool" data-v="${x[0]}" aria-pressed="${RV.tool === x[0]}">${x[1]}</button>`).join('')}</div>
-    <p class="rv-colors">${RV_COLORS.map(c => `<button data-act="rv2-color" data-v="${c}" aria-pressed="${RV.color === c}" aria-label="Colour ${c}" style="background:${c}"></button>`).join('')}
-      <label>Stroke width <input type="range" id="rv-width" min="1" max="10" step="1" value="${RV.width}"></label></p>
-    <p><button class="btn quiet" data-act="rv2-undo">Undo</button><button class="btn quiet" data-act="rv2-clear">Clear All</button></p></div>`;
+  const m = cur.raw.meta, head = (title, sub) => sdHead(title, sub, '', 'rv2-x');
+  if (RV.panel === 'display') return `${head('Display', 'What the map shows')}<div class="rv-opts">${RV_OPTS.map(o => `<label class="check"><input type="checkbox" data-rvopt="${o[0]}"${RV.opt[o[0]] ? ' checked' : ''}> ${o[1]}</label>`).join('')}</div>
+    ${sdActs(['<button class="btn quiet" data-act="rv2-defaults">Reset to defaults</button>'])}`;
+  if (RV.panel === 'events') { const ev = rvEvents(cur);
+    return `${head('Events', 'Click one to go to that moment')}<ul class="in-tl">${ev.length ? ev.map(e => `<li class="${e.team === m.myTeam ? 'ours' : e.team != null && e.team >= 0 ? 'theirs' : ''} k-${e.kind}"><button data-act="rv2-seek" data-v="${e.t}"><span>${inTime(m, e.t).padStart(5, '0')}</span>${esc(e.text)}</button></li>`).join('') : '<li class="pl-note">No significant events detected.</li>'}</ul>`; }
+  if (RV.panel === 'draw') return `${head('Draw', 'On the map, for this battle only')}<div class="rv-tools">${RV_TOOLS.map(x => `<button class="btn${RV.tool === x[0] ? ' primary' : ''}" data-act="rv2-tool" data-v="${x[0]}" aria-pressed="${RV.tool === x[0]}">${x[1]}</button>`).join('')}</div>
+    <p class="rv-colors">${RV_COLORS.map(c => `<button data-act="rv2-color" data-v="${c}" aria-pressed="${RV.color === c}" aria-label="Colour ${c}" style="background:${c}"></button>`).join('')}</p>
+    <label class="rv-width">Stroke width <input type="range" id="rv-width" min="1" max="10" step="1" value="${RV.width}"></label>
+    ${sdActs(['<button class="btn quiet" data-act="rv2-undo">Undo</button>', '<button class="btn quiet" data-act="rv2-clear">Clear all</button>'])}`;
   return '';
 }
+// The Replay tab: the rosters in the left pane, the map and its controls in the middle, a panel in the
+// inspector. -> { left, leftLabel, main, side, sideKey, sideLabel }
 function rvTab(cur) {
   const m = cur.raw.meta, t = rvT(cur), mp = rpMapOf(cur), old = !cur.raw.capT;
   rvEvents(cur); gpLoad();
@@ -247,29 +253,23 @@ function rvTab(cur) {
   for (let i = 0; i < 10; i++) labels += `<text x="${i * 100 + 50}" y="22" text-anchor="middle">${i + 1}</text><text x="10" y="${i * 100 + 56}">${'ABCDEFGHIJ'[i]}</text>`;
   const b = (act, label, title, v) => `<button class="btn" type="button" data-act="${act}"${v != null ? ` data-v="${v}"` : ''} title="${title}">${label}</button>`;
   rvOverShown = rvOverlay(cur, t);
-  return `<section class="panel rpl">
-    <div class="rpl-grid${RV.opt.rosters ? '' : ' solo'}">
-      ${RV.opt.rosters ? `<div class="rpl-team" id="rpl-ours">${rpRosterShown[0]}</div>` : ''}
-      <div class="rpl-mid"><div class="rv-stage${RV.tool ? ' tool' : ''}"><svg class="rp-map rv-map" id="rv-map" viewBox="${rvView()}" role="img" aria-label="The battle on the map of ${esc(m.mapName)}">
+  const main = `<div class="rv-fit"><div class="rv-stage${RV.tool ? ' tool' : ''}"><svg class="rp-map rv-map" id="rv-map" viewBox="${rvView()}" role="img" aria-label="The battle on the map of ${esc(m.mapName)}">
           <rect class="sea" width="1000" height="1000"/>${mp ? `<image class="land" href="${mp.href}" width="1000" height="1000" preserveAspectRatio="none"/>` : ''}<g class="grid">${g}</g><g class="glab">${labels}</g>
-          <g id="rp-now">${rvNow(cur, t)}</g><g id="rv-draw"></g></svg><div class="rv-over" id="rv-over">${rvOverShown}</div></div>
-        <div class="scrub rv-scrub"><input type="range" id="rp-scrub" min="${Math.ceil(m.start)}" max="${Math.floor(m.end)}" step="1" value="${Math.round(t)}" aria-label="Battle time"><output id="rp-clock">${rvClock(m, t)}</output></div>
+          <g id="rp-now">${rvNow(cur, t)}</g><g id="rv-draw"></g></svg><div class="rv-over" id="rv-over">${rvOverShown}</div></div></div>
+        <div class="rv-under"><div class="scrub rv-scrub"><input type="range" id="rp-scrub" min="${Math.ceil(m.start)}" max="${Math.floor(m.end)}" step="1" value="${Math.round(t)}" aria-label="Battle time"><output id="rp-clock">${rvClock(m, t)}</output></div>
         <div class="rv-bar2">${b('rv2-jump', 'Start', 'Jump to start', 'start')}${b('rv2-event', '◀ Event', 'Previous event (Shift+Left)', -1)}${b('rv2-step', '−10s', 'Back 10 seconds (Left)', -10)}
           <button class="btn primary" type="button" id="rp-play" data-act="rp-play" aria-pressed="${RP.playing}" title="Play or pause (Space)">${RP.playing ? 'Pause' : 'Play'}</button>
-          ${b('rv2-step', '+10s', 'Forward 10 seconds (Right)', 10)}${b('rv2-event', 'Event ▶', 'Next event (Shift+Right)', 1)}${b('rv2-jump', 'End', 'Jump to end', 'end')}
-          <select class="ctl" id="rp-speed" aria-label="Playback speed (Up and Down)">${RV_SPEEDS.map(x => `<option value="${x}"${x === RP.speed ? ' selected' : ''}>${x}×</option>`).join('')}</select></div>
-        <div class="rv-bar2">${[['display', 'Display'], ['events', 'Event Timeline'], ['draw', 'Draw']].map(x => `<button class="btn${RV.panel === x[0] ? ' primary' : ''}" data-act="rv2-panel" data-v="${x[0]}" aria-pressed="${RV.panel === x[0]}">${x[1]}</button>`).join('')}
-          <span class="in-sp"></span><span class="count rv-zoomn">Zoom <b id="rv-zoom">${RV.zoom.toFixed(1)}×</b></span>${b('rv2-zoom', '−', 'Zoom out', -1)}${b('rv2-zoom', '+', 'Zoom in', 1)}${b('rv2-zoom', 'Reset', 'Reset the view (double-click the map)', 0)}</div>
-        ${rvPanel(cur)}
-      </div>
-      ${RV.opt.rosters ? `<div class="rpl-team" id="rpl-theirs">${rpRosterShown[1]}</div>` : ''}
-    </div>
+          ${b('rv2-step', '+10s', 'Forward 10 seconds (Right)', 10)}${b('rv2-event', 'Event ▶', 'Next event (Shift+Right)', 1)}${b('rv2-jump', 'End', 'Jump to end', 'end')}</div>
+        <div class="rv-bar2 rv-bar3"><select class="ctl" id="rp-speed" aria-label="Playback speed (Up and Down)">${RV_SPEEDS.map(x => `<option value="${x}"${x === RP.speed ? ' selected' : ''}>${x}×</option>`).join('')}</select><span class="in-links">${RV_PANELS.map(x => `<button type="button" class="bt-link" data-act="rv2-panel" data-v="${x[0]}" aria-pressed="${RV.panel === x[0]}">${x[1]}</button>`).join('')}</span>
+          <span class="in-sp"></span><span class="pl-note rv-zoomn">Zoom <b id="rv-zoom">${RV.zoom.toFixed(1)}×</b></span>${b('rv2-zoom', '−', 'Zoom out', -1)}${b('rv2-zoom', '+', 'Zoom in', 1)}${b('rv2-zoom', 'Reset', 'Reset the view (double-click the map)', 0)}</div></div>
     <p class="legend"><span><i class="lg rvk self"></i>${esc((cur.P.get(m.me) || {}).name || 'Recording player')}</span><span><i class="lg rvk mate"></i>Division</span><span><i class="lg rvk ally"></i>Allies</span><span><i class="lg rvk enemy"></i>Enemies</span>
       <span><i class="lg rvk lost"></i>Not detected: last known position</span><span><i class="lg rvt ap"></i>AP shell</span><span><i class="lg rvt he"></i>HE or SAP shell</span><span><i class="lg rvs"></i>Smoke</span></p>
-    <p class="count">Space plays and pauses, Left and Right step ten seconds, Shift with them goes to the previous or next event, Up and Down change the speed. Wheel to zoom, drag to pan, double-click to reset, right-click a ship for its menu.
+    <p class="pl-note">Space plays and pauses, Left and Right step ten seconds, Shift with them goes to the previous or next event, Up and Down change the speed. Wheel to zoom, drag to pan, double-click to reset, right-click a ship for its menu.
       The replay holds what the recorder’s client saw: an enemy that is not detected stays, dimmed, where it was last seen.${old ? ' This battle was analysed by an older version of Deck Log: the score, capture progress, smoke, aircraft and consumables appear once it has been analysed again.' : ''}${mp ? '' : ' Islands appear when the replay folder is inside a World of Warships install that has this map.'}
-      ${GP.found ? 'Radar, hydro and hydrophone circles appear while the consumable is in use; a ship’s menu adds its range circles.' : 'Radar, hydro and range circles need a World of Warships install: they appear once its ship data has been read.'}</p>
-  </section>`;
+      ${GP.found ? 'Radar, hydro and hydrophone circles appear while the consumable is in use; a ship’s menu adds its range circles.' : 'Radar, hydro and range circles need a World of Warships install: they appear once its ship data has been read.'}</p>`;
+  const side = rvPanel(cur);
+  return { main, side: side ? `<div class="rv-pop">${side}</div>` : '', sideKey: 'replay:' + RV.panel, sideLabel: (RV_PANELS.find(x => x[0] === RV.panel) || [])[1] || '',
+    left: RV.opt.rosters ? `<div class="rpl-team" id="rpl-ours">${rpRosterShown[0]}</div><div class="rpl-team" id="rpl-theirs">${rpRosterShown[1]}</div>` : '', leftLabel: 'The two teams' };
 }
 
 /* ---------- controls ---------- */
@@ -303,7 +303,8 @@ document.addEventListener('click', e => {
   else if (act === 'rv2-event') rvEvent(+v);
   else if (act === 'rv2-seek') rvSeek(+v - 1);
   else if (act === 'rv2-zoom') rvZoom(+v ? RV.zoom * (+v > 0 ? 1.5 : 1 / 1.5) : 1);
-  else if (act === 'rv2-panel') { RV.panel = RV.panel === v ? '' : v; render(); rvShowDraw(); }
+  else if (act === 'rv2-panel') { RV.panel = RV.panel === v ? '' : v; LS.set('rvPanel', RV.panel); render(); rvShowDraw(); }
+  else if (act === 'rv2-x') { RV.panel = ''; LS.set('rvPanel', ''); render(); rvShowDraw(); }
   else if (act === 'rv2-defaults') { RV.opt = Object.fromEntries(RV_OPTS.map(o => [o[0], !!o[2]])); LS.set('rvOpt', RV.opt); render(); rvShowDraw(); }
   else if (act === 'rv2-tool') { RV.tool = v; render(); rvShowDraw(); }
   else if (act === 'rv2-color') { RV.color = v; render(); rvShowDraw(); }
@@ -311,7 +312,7 @@ document.addEventListener('click', e => {
   else if (act === 'rv2-clear') { RV.shapes = []; rvShowDraw(); }
   else if (act === 'rv2-trail') { const e2 = +t.dataset.e; if (RV.trails.has(e2)) RV.trails.delete(e2); else RV.trails.add(e2); inMenuHide(); rpShowTime(); }
   else if (act === 'rv2-range') { const e2 = +t.dataset.e, set = RV.ranges.get(e2) || new Set(); if (v === 'all') { if (set.size) set.clear(); else for (const x of RV_RANGES) set.add(x[0]); } else if (set.has(v)) set.delete(v); else set.add(v); RV.ranges.set(e2, set); inMenuHide(); rpShowTime(); }
-  else if (act === 'rv2-row') { inMenuHide(); IN.open = +t.dataset.e; RP.playing = false; RP.btab = 'score'; LS.set('rpBtab', 'score'); render(); const r = $('.in-row.open'); if (r) r.scrollIntoView({ block: 'center' }); }
+  else if (act === 'rv2-row') { inMenuHide(); IN.open = +t.dataset.e; RP.playing = false; RP.btab = 'score'; LS.set('rpBtab', 'score'); IN.shut = false; IN.panel = ''; render(); const r = $('.in-row[aria-current="true"]'); if (r) r.scrollIntoView({ block: 'center' }); }
   else if (act === 'rv2-cmp') { inMenuHide(); RP.b = +t.dataset.e; RP.playing = false; RP.btab = 'compare'; LS.set('rpBtab', 'compare'); render(); }
 });
 document.addEventListener('change', e => {

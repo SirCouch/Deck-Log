@@ -8,6 +8,7 @@
 <script src="calc.js" defer></script>
 <script src="skillgrid.js" defer></script>
 <script src="app.js" defer></script>
+<script src="frame.js" defer></script>
 <script src="replays.js" defer></script>
 <script src="match.js" defer></script>
 <script src="inspect.js" defer></script>
@@ -16,44 +17,94 @@
 <script src="armor.js" defer></script>
 <script src="library.js" defer></script>
 <script src="heatmap.js" defer></script>
+<script src="home.js" defer></script>
+<script src="split.js" defer></script>
 </head>
 <body>
-<div class="wrap">
-  <header class="top">
-    <div class="brand"><span class="brand-name">Deck Log</span><span class="brand-sub">World of Warships stats</span></div>
-    <nav class="seg nav" aria-label="Sections"><button type="button" data-act="view" data-v="stats">Stats</button><button type="button" data-act="view" data-v="replays">Replays</button><button type="button" data-act="view" data-v="match">Match</button></nav>
-    <div class="top-actions">
-      <select class="ctl" id="region" aria-label="Server"><option value="na">NA</option><option value="eu">EU</option><option value="asia">Asia</option></select>
-      <button class="btn" type="button" data-act="settings">Settings</button>
-    </div>
-    <div class="search" id="search" role="search">
-      <input id="q" type="search" autocomplete="off" placeholder="Search a player" aria-label="Search a player" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="search">
+<div class="fr" id="fr">
+  <header class="fr-strip">
+    <div class="fr-brand">Deck Log</div>
+    <div class="fr-pins" id="fr-pins" role="tablist" aria-label="Pinned tabs"></div>
+    <div class="fr-open" id="fr-open" role="tablist" aria-label="Open tabs"></div>
+    <button class="fr-tool add" type="button" data-act="fr-find" aria-label="Open a player or a battle in a new tab" title="Open a player or a battle  Ctrl K">+</button>
+    <button class="fr-tool" id="fr-two" type="button" data-act="fr-two" aria-pressed="false" aria-label="Show two tabs side by side" title="Side by side  Ctrl \"><span class="fr-two"><i></i><i></i></span></button>
+    <div class="fr-find" id="search" role="search">
+      <label class="fr-qi" for="q" title="Open a player or battle  Ctrl K"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><circle cx="6.8" cy="6.8" r="4.6" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10.3 10.3 14 14" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></label>
+      <input id="q" type="search" autocomplete="off" placeholder="Open a player or battle" aria-label="Open a player or a battle" aria-controls="suggest" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="search"><kbd>Ctrl K</kbd>
       <ul class="suggest" id="suggest" hidden></ul>
     </div>
+    <button class="fr-set" type="button" data-act="settings" id="fr-set" title="Settings  Ctrl ,">Settings</button>
   </header>
-  <input type="file" id="rp-file" multiple accept=".wowsreplay,.json" hidden>
-  <div id="banner"></div>
-  <main id="app"></main>
-  <footer class="foot">
-    <p>Stats come live from the <a href="https://developers.wargaming.net/" target="_blank" rel="noopener">Wargaming public API</a>. Personal Rating uses the formula and expected values published by <a href="https://wows-numbers.com/personal/rating" target="_blank" rel="noopener">WoWS Numbers</a>. Replay files are read with the open-source <a href="https://github.com/Monstrofil/replays_unpack" target="_blank" rel="noopener">replays_unpack</a> parser, run on this device by <a href="https://pyodide.org/" target="_blank" rel="noopener">Pyodide</a>. Deck Log is a personal tool and is not affiliated with any of them. <span id="speed"></span></p>
-  </footer>
-</div>
-
-<dialog id="settings" aria-labelledby="s-title">
-  <div id="s-form">
-    <h2 id="s-title">Settings</h2>
-    <label class="field"><span>Wargaming application ID</span>
-      <input id="s-app" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="32 letters and numbers">
-      <small>Free from <a href="https://developers.wargaming.net/applications/" target="_blank" rel="noopener">developers.wargaming.net</a>: add an application, choose the Mobile type, copy its ID. It is saved on this computer only.</small>
-    </label>
-    <label class="field"><span>Appearance</span>
-      <select id="s-theme"><option value="auto">Match system</option><option value="light">Light</option><option value="dark">Dark</option></select>
-    </label>
-    <div class="dacts">
-      <button class="btn danger" type="button" id="s-clear">Clear saved stats</button>
-      <span><button class="btn quiet" type="button" id="s-close">Cancel</button> <button class="btn primary" type="button" id="s-save">Save settings</button></span>
+  <div class="fr-body">
+    <div class="fr-head" id="fr-head" hidden></div>
+    <div class="fr-panes">
+      <aside class="fr-left" id="fr-left" hidden></aside>
+      <div class="fr-main" id="fr-main" role="region" aria-label="View">
+        <div class="fr-page">
+          <input type="file" id="rp-file" multiple accept=".wowsreplay,.json" hidden>
+          <div id="banner"></div>
+          <main id="app"></main>
+          <footer class="foot">
+            <p>Stats come live from the <a href="https://developers.wargaming.net/" target="_blank" rel="noopener">Wargaming public API</a>. Personal Rating uses the formula and expected values published by <a href="https://wows-numbers.com/personal/rating" target="_blank" rel="noopener">WoWS Numbers</a>. Replay files are read with the open-source <a href="https://github.com/Monstrofil/replays_unpack" target="_blank" rel="noopener">replays_unpack</a> parser, run on this device by <a href="https://pyodide.org/" target="_blank" rel="noopener">Pyodide</a>. Deck Log is a personal tool and is not affiliated with any of them. <span id="speed"></span></p>
+          </footer>
+        </div>
+      </div>
+      <aside class="fr-side" id="fr-side" hidden></aside>
     </div>
   </div>
+  <footer class="fr-status" id="fr-status"></footer>
+</div>
+
+<dialog id="settings" class="set" aria-labelledby="s-title">
+  <div class="set-head"><h2 id="s-title">Settings</h2><button class="fr-x" type="button" id="s-x" aria-label="Close settings">✕</button></div>
+  <div class="set-body">
+    <section class="set-g">
+      <div><h3>Wargaming API</h3><p>Where the stats come from.</p></div>
+      <div>
+        <div><label class="set-l" for="s-app">Wargaming application ID</label>
+          <div class="set-row"><input class="set-in" id="s-app" type="password" autofocus autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="32 letters and numbers"><button class="btn" type="button" id="s-show" aria-pressed="false">Show</button></div>
+          <p class="set-help">Free from <a href="https://developers.wargaming.net/applications/" target="_blank" rel="noopener">developers.wargaming.net</a>: add an application, choose the Mobile type, copy its ID. It is saved on this computer only.</p></div>
+        <div class="set-line"><span class="set-l" id="s-region-l">Server</span><div class="seg" role="group" aria-labelledby="s-region-l" id="s-region"><button type="button" data-v="na">NA</button><button type="button" data-v="eu">EU</button><button type="button" data-v="asia">Asia</button></div></div>
+      </div>
+    </section>
+    <section class="set-g">
+      <div><h3>Home</h3><p>Whose account it is about.</p></div>
+      <div>
+        <div><label class="set-l" for="s-home">Your name in the game</label>
+          <input class="set-in" id="s-home" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+          <p class="set-help" id="s-home-help">Left empty, Home is about the player who recorded the newest analysed replay.</p></div>
+      </div>
+    </section>
+    <section class="set-g">
+      <div><h3>Appearance</h3><p>Follows Windows unless you choose.</p></div>
+      <div>
+        <div class="set-line"><span class="set-l" id="s-theme-l">Colours</span><div class="seg" role="group" aria-labelledby="s-theme-l" id="s-theme"><button type="button" data-v="auto">Match system</button><button type="button" data-v="light">Light</button><button type="button" data-v="dark">Dark</button></div></div>
+      </div>
+    </section>
+    <section class="set-g">
+      <div><h3>Replays</h3><p>Where finished battles are read from.</p></div>
+      <div>
+        <div><span class="set-l" id="s-folder-l">Replay folder</span>
+          <div class="set-row"><span class="set-in set-path" id="s-folder" aria-labelledby="s-folder-l"></span><button class="btn" type="button" id="s-folder-btn">Change</button></div>
+          <p class="set-help" id="s-folder-n"></p></div>
+        <label class="set-check"><input type="checkbox" id="s-auto"> Analyse each new battle when it ends</label>
+        <div class="set-line between"><span><b>Parser definitions</b> <span class="set-help" id="s-defs"></span></span><button class="btn" type="button" id="s-defs-btn">Check for new ones</button></div>
+      </div>
+    </section>
+    <section class="set-g">
+      <div><h3>Tabs</h3><p>What is on screen at the start.</p></div>
+      <div>
+        <div class="set-line"><span class="set-l" id="s-start-l">When Deck Log opens</span><div class="seg" role="group" aria-labelledby="s-start-l" id="s-start"><button type="button" data-v="home">Home only</button><button type="button" data-v="same">The tabs that were open</button></div></div>
+      </div>
+    </section>
+    <section class="set-g">
+      <div><h3>Saved data</h3><p>Kept on this computer only.</p></div>
+      <div>
+        <div class="set-line between top"><p class="set-help">Removes the saved players, sessions, trends and analysed battles from this computer, and closes their tabs. Your notes on players, the application ID and these settings stay.</p><button class="btn danger" type="button" id="s-clear">Clear saved stats</button></div>
+      </div>
+    </section>
+  </div>
+  <div class="set-foot"><span class="set-help" id="s-about"></span><span><button class="btn quiet" type="button" id="s-close">Cancel</button> <button class="btn primary" type="button" id="s-save">Save settings</button></span></div>
 </dialog>
 
 </body>

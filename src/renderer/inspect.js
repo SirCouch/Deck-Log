@@ -23,7 +23,7 @@ function inLoadCols() {
   out.find(x => x[0] === 'name')[1] = true;
   return out;
 }
-const IN = { cols: inLoadCols(), sort: LS.get('inSort', null), open: null, panel: LS.get('inPanel', ''), tlOff: new Set(LS.get('inTlOff', [])), tlQ: '', nick: LS.get('inNick', {}), tipKey: '', drag: '' };
+const IN = { cols: inLoadCols(), sort: LS.get('inSort', null), open: null, shut: false, panel: LS.get('inPanel', ''), tlOff: new Set(LS.get('inTlOff', [])), tlQ: '', nick: LS.get('inNick', {}), tipKey: '', drag: '' };
 const inCols = () => IN.cols.filter(c => c[1]).map(c => IN_COLS.find(x => x[0] === c[0]));
 const inShip = p => (state.ships.get(p.ship) || {}).n || gameName(GN.names, 'ship', p.si) || p.shipName || 'Ship ' + p.ship;
 const inNickKey = p => (p.acc ? 'a' + p.acc : 'n' + String(p.name).toLowerCase());
@@ -104,7 +104,7 @@ function inCell(cur, D, row, k) {
   if (k === 'name') {
     const cls = row.mate ? 'mate' : row.rel, note = (typeof MT !== 'undefined' && MT.notes[mtId(p.name)]) || '', left = (p.conn || []).find(c => !c[1] && c[0] > 0 && (p.died == null || c[0] < p.died));
     const nick = IN.nick[inNickKey(p)];
-    return `<td class="in-name"${tip}><span class="in-nl"><i class="caret" aria-hidden="true"></i><span class="cls ${cls}" title="${IN_CLS_NAME[p.cls] || 'Ship'}">${p.cls || '?'}</span>${row.div ? `<span class="in-div">(${row.div})</span>` : ''}${
+    return `<td class="in-name"${tip}><span class="in-nl"><span class="cls ${cls}" title="${IN_CLS_NAME[p.cls] || 'Ship'}">${p.cls || '?'}</span>${row.div ? `<span class="in-div">(${row.div})</span>` : ''}${
       p.clan ? `<span class="in-clan"${p.cc ? ` style="--cc:#${p.cc.toString(16).padStart(6, '0')}"` : ''}>[${esc(p.clan)}]</span>` : ''}<span class="nm${p.abuser ? ' abuser' : ''}"${nick ? ` title="${esc(p.name)}"` : ''}>${esc(row.v.name)}</span>${
       p.hid ? '<span class="in-flag" title="Player has a hidden profile">hidden</span>' : ''}${note ? `<span class="in-flag note" title="${esc(note)}">note</span>` : ''}${
       left ? `<span class="in-flag off" title="Disconnected at ${inTime(m, left[0])}">offline ${inTime(m, left[0])}</span>` : ''}</span></td>`;
@@ -161,71 +161,67 @@ function inTip(cur, D, row, k) {
   return '';
 }
 
-/* ---------- the row opened: achievements, ribbons, build, damage by type and by opponent ---------- */
-function inDetail(cur, D, row) {
-  const p = row.p, r = p.res, a = cur.raw, m = a.meta, b = p.build || {};
-  const part = (title, body) => body ? `<div><h3>${title}</h3>${body}</div>` : '', col = (...parts) => parts.some(Boolean) ? `<div class="sbd-col">${parts.join('')}</div>` : '';
+/* ---------- the player picked, in the inspector: figures, damage, accuracy, fate, build, then the rest ---------- */
+const inPick = (cur, D) => D.by.get(IN.open) || D.by.get(cur.raw.meta.me) || D.rows[0] || null;
+const inRelName = row => row.rel === 'self' ? 'Recording player' : row.mate ? 'Division mate' : row.rel === 'ally' ? 'Ally' : 'Enemy';
+function inPlayer(cur, D, row) {
+  const p = row.p, r = p.res, a = cur.raw, m = a.meta, b = p.build || {}, T = inTeam(D, row);
   const chips = items => items.length ? `<p class="ribs">${items.map(x => `<span class="rib"><b>${int(x[1])}</b> ${esc(x[0])}</span>`).join('')}</p>` : '';
-  let ribs = '', ach = '', events = '', dealt = '', taken = '', guns = '', vsTo = '', vsFrom = '', kills = '';
+  const ofTeam = k => T[k] > 0 && row.v[k] > 0 ? ` <small>${(row.v[k] / T[k] * 100).toFixed(0)}% of team</small>` : '';
+  const fig = k => row.v[k] != null ? int(row.v[k]) + ofTeam(k) : null, died = (a.deaths || []).find(x => x[1] === p.e);
+  const kv = sdKv([
+    ['Damage', fig('dmg') || dash], ['Base XP', row.v.bxp != null ? int(row.v.bxp) : dash], ['Kills', int(row.v.kills || 0)],
+    row.v.spot != null ? ['Spotting damage', fig('spot')] : null, row.v.pot != null ? ['Potential damage', fig('pot')] : null, row.v.recv != null ? ['Damage received', fig('recv')] : null,
+    died ? ['Sunk at', inTime(m, died[0])] : D.ended ? ['Survived', 'to the end'] : null,
+    D.rated ? [`<span data-tip="pr">PR</span>`, inChip(row.pr ? row.pr.total : null)] : null, D.full ? [`<span data-tip="mc">MC</span>`, inChip(row.mc.total != null ? row.mc.total : null)] : null]);
+  let dealt = '', taken = '', guns = '', ribs = '', ach = '', events = '', vsTo = '', vsFrom = '';
   if (r) {
     const rib = r.rib || {}, known = new Set(SB_RIBBONS.map(x => x[0]));
     ribs = chips(SB_RIBBONS.filter(x => rib[x[0]]).map(x => [x[1], rib[x[0]]]).concat(Object.keys(rib).filter(k => !known.has(k)).map(k => [tidyName(k), rib[k]])));
     ach = chips((r.ach || []).map(x => [sbAward(x[0]), x[1]]));
     const vs = r.vs || [], tot = i => sum(vs, x => x[i] || 0);
     events = r.vs || r.ev ? chips([['Fires', r.vs ? tot(3) : r.ev[0]], ['Floods', r.vs ? tot(4) : r.ev[1]], ['Citadels', r.vs ? tot(5) : r.ev[2]], ['Crits', r.vs && vs.some(x => x.length > 6) ? tot(6) : (r.ev || [])[3] || 0]].filter(x => x[1])) : '';
-    const typeTable = (obj, received) => { const lines = detailLines(obj, received), t = sum(lines, x => x[1]);
-      return lines.length ? `<table class="mini"><tbody>${lines.map(x => `<tr><td><i class="sw" style="background:${(MIX.find(c => c[0] === mixKind(x[2])) || MIX[9])[2]}"></i>${esc(x[0])}</td><td>${int(x[1])}</td><td>${(x[1] / t * 100).toFixed(0)}%</td></tr>`).join('')}<tr class="tot"><td>Total</td><td>${int(t)}</td><td></td></tr></tbody></table>` : ''; };
-    dealt = typeTable(r.dx, false); taken = typeTable(r.rx, true);
-    const acc = [r.shots ? `Main battery: ${int(r.hits)} of ${int(r.shots)} shells hit (${share(r.hits, r.shots)})` : '', r.sec && r.sec[0] ? `Secondary guns: ${int(r.sec[1])} of ${int(r.sec[0])} (${share(r.sec[1], r.sec[0])})` : '',
-      r.tp && r.tp[0] ? `Torpedoes: ${int(r.tp[1])} of ${int(r.tp[0])} hit (${share(r.tp[1], r.tp[0])})` : ''].filter(Boolean);
-    guns = acc.length ? `<ul class="plain">${acc.map(g => `<li>${g}</li>`).join('')}</ul>` : '';
-    // "ship -> amount (pct%)": the share of this player's damage that went into each ship, and of the damage taken that came from each
-    const line = (q, amount, of, x) => `<tr><td>${q ? `${esc(inShip(q))} <small>${esc(q.name)}</small>` : 'A ship outside the roster'}</td><td>${int(amount)}</td><td>${of ? (amount / of * 100).toFixed(0) + '%' : ''}</td><td>${[x[3] ? x[3] + ' fires' : '', x[4] ? x[4] + ' floods' : '', x[5] ? x[5] + ' citadels' : '', x[2] ? 'sank it' : ''].filter(Boolean).join(', ')}</td></tr>`;
+    const mix = (obj, received) => { const lines = detailLines(obj, received), t = sum(lines, x => x[1]);
+      return lines.length ? `<span class="mixbar in-mix">${damageMix(obj, received).map(x => `<i style="width:${(x.share * 100).toFixed(1)}%;background:${x.c}"></i>`).join('')}</span>
+        <dl class="sd-kv in-kv">${lines.map(x => `<div><dt><i class="sw" style="background:${(MIX.find(c => c[0] === mixKind(x[2])) || MIX[9])[2]}"></i>${esc(x[0])}</dt><dd>${int(x[1])} <small>${(x[1] / t * 100).toFixed(0)}%</small></dd></div>`).join('')}</dl>` : ''; };
+    dealt = mix(r.dx, false); taken = mix(r.rx, true);
+    const acc = (label, hit, of, what) => of ? `<div class="in-acc"><span>${label} <b>${int(hit)} of ${int(of)}</b> ${what}</span><em>${share(hit, of)}</em><i><b style="width:${Math.min(100, hit / of * 100).toFixed(1)}%"></b></i></div>` : '';
+    guns = acc('Main battery', r.hits, r.shots, 'shells hit') + (r.sec ? acc('Secondary guns', r.sec[1], r.sec[0], 'hit') : '') + (r.tp ? acc('Torpedoes', r.tp[1], r.tp[0], 'hit') : '');
+    // the share of this player's damage that went into each ship, and of the damage taken that came from each
+    const line = (q, amount, of, x) => `<tr><td>${q ? `${esc(inShip(q))} <small>${esc(q.name)}</small>` : 'A ship outside the roster'}<small class="in-what">${[x[3] ? x[3] + ' fires' : '', x[4] ? x[4] + ' floods' : '', x[5] ? x[5] + ' citadels' : '', x[2] ? 'sank it' : ''].filter(Boolean).join(', ')}</small></td><td>${int(amount)}</td><td>${of ? (amount / of * 100).toFixed(0) + '%' : ''}</td></tr>`;
     const to = vs.filter(x => x[1] > 0 || x[2]), from = a.players.filter(q => q.res && q.res.vs).map(q => [q, q.res.vs.find(x => x[0] === p.e)]).filter(x => x[1] && (x[1][1] > 0 || x[1][2])).sort((x, y) => y[1][1] - x[1][1]);
     const fromTot = sum(from, x => x[1][1]);
     vsTo = to.length ? `<table class="mini vs"><tbody>${to.map(x => line(cur.P.get(x[0]), x[1], r.dmg, x)).join('')}</tbody></table>` : '';
     vsFrom = from.length ? `<table class="mini vs"><tbody>${from.map(x => line(x[0], x[1][1], fromTot, x[1])).join('')}</tbody></table>` : '';
   }
-  const fate = (a.deaths || []).filter(x => x[1] === p.e || x[2] === p.e).map(x => { const q = cur.P.get(x[2] === p.e ? x[1] : x[2]);
-    return `<li>${inTime(m, x[0])}: ${x[2] === p.e ? 'destroyed' : 'destroyed by'} ${q ? `${esc(inShip(q))} <small>${esc(q.name)}</small>` : 'a ship outside the roster'}${x[3] ? ', ' + esc(sbCause(x[3])) : ''}</li>`; }).join('');
-  kills = fate ? `<ul class="plain">${fate}</ul>` : '';
+  const who = q => q ? `<b class="${q.team === m.myTeam ? 'al' : 'en'}">${esc(q.name)}</b> ${esc(inShip(q))}` : 'a ship outside the roster';
+  const fate = (a.deaths || []).filter(x => x[1] === p.e || x[2] === p.e).map(x => `<li><span class="t">${inTime(m, x[0])}</span>${x[2] === p.e ? 'destroyed' : 'destroyed by'} ${who(cur.P.get(x[2] === p.e ? x[1] : x[2]))}${x[3] ? ` <small>${esc(sbCause(x[3]))}</small>` : ''}</li>`).join('');
   // the build: skills by point cost, upgrades by slot, signals, consumables with what was left of them
   const grid = SKILL_GRID[p.cls] || {};
-  const skills = b.sk && b.sk.length ? `<table class="mini"><tbody>${[1, 2, 3, 4, 0].map(t => [t, b.sk.filter(s => ((grid[s] || [])[0] || 0) === t)]).filter(x => x[1].length)
-    .map(x => `<tr><td>${x[0] ? x[0] + ' pt' : ''}</td><td>${x[1].map(s => `<span class="rib">${esc(buildLabel(GN.names, 'sk', s))}</span>`).join(' ')}</td></tr>`).join('')}
-    ${row.sk ? `<tr class="tot"><td>Total</td><td class="tone-${row.sk.tone}">${row.sk.pts} points in ${row.sk.n} skills${row.sk.hover ? ', ' + esc(row.sk.hover.toLowerCase()) : ''}</td></tr>` : ''}</tbody></table>` : '';
+  const skills = b.sk && b.sk.length ? `${row.sk ? `<p class="in-pts tone-${row.sk.tone}">${row.sk.pts} skill points${row.sk.hover ? ` <small>${esc(row.sk.hover)}</small>` : ''}</p>` : ''}<p class="ribs">${b.sk.map(x => [x, (grid[x] || [])[0] || 0]).sort((x, y) => (x[1] || 9) - (y[1] || 9))
+    .map(x => `<span class="rib">${esc(buildLabel(GN.names, 'sk', x[0]))}${x[1] ? ` <b>${x[1]}</b>` : ''}</span>`).join('')}</p>` : '';
   const ups = b.up && b.up.length ? `<ol class="plain slots">${b.up.map(u => `<li>${u ? esc(buildLabel(GN.names, 'up', u)) : '<small>Empty slot</small>'}</li>`).join('')}</ol>` : '';
-  const sigs = b.sg && b.sg.length ? `<p class="ribs">${b.sg.map(s => `<span class="rib">${esc(gameName(GN.names, 'sg', s) || buildLabel(GN.names, 'sg', s).replace(/ Signal Flag$/, ''))}</span>`).join('')}</p>` : '';
+  const sigs = b.sg && b.sg.length ? `<p class="ribs">${b.sg.map(x => `<span class="rib">${esc(gameName(GN.names, 'sg', x) || buildLabel(GN.names, 'sg', x).replace(/ Signal Flag$/, ''))}</span>`).join('')}</p>` : '';
   const types = Object.keys(Object.assign({}, p.cn || {}, row.used));
   const cons = types.length ? `<table class="mini"><thead><tr><th></th><th>Used</th><th>Left</th><th>Carried</th></tr></thead><tbody>${types.map(c => { const n = (p.cn || {})[c], u = row.used[c] || 0;
-    return `<tr><td>${esc(inConsName(c))}</td><td>${u}</td><td>${n == null ? '-' : n < 0 ? 'Unlimited' : Math.max(0, n - u)}</td><td>${n == null ? '-' : n < 0 ? 'Unlimited' : n}</td></tr>`; }).join('')}</tbody></table>`
-    : b.co && b.co.length ? `<p class="ribs">${b.co.map(c => `<span class="rib">${esc(buildLabel(GN.names, 'co', c))}</span>`).join('')}</p>` : '';
-  const none = !r ? '<p class="count">No results were recorded for this player.</p>' : !r.dx ? '<p class="count">This battle was analysed by an older version of Deck Log; the full breakdown appears once it has been analysed again.</p>' : '';
-  return `${none}<div class="sbd-top">
-    ${col(part('Achievements', ach), part('Ribbons', ribs), part('Damage events', events), part('Accuracy', guns), part('Destroyed', kills))}
-    ${col(part('Captain skills', skills), part('Modules', ups), part('Signals', sigs), part('Consumables', cons), !p.build ? part('Build', '<p class="count">This ship was never spotted, so the replay does not hold its build.</p>') : '')}
-    ${col(part('Damage dealt by type', dealt), part('Damage dealt to each ship', vsTo))}
-    ${col(part('Damage received by type', taken), part('Damage received from each ship', vsFrom))}
-  </div>
-  <p class="in-acts"><button class="btn" data-act="in-menu" data-v="${p.e}">Actions</button>${p.e !== RP.a ? `<button class="btn" data-act="rp-cmp" data-v="${p.e}">Compare with ${esc((cur.P.get(RP.a) || {}).name || 'player A')}</button>` : ''}</p>`;
+    return `<tr><td>${esc(inConsName(c))}</td><td>${u}</td><td>${n == null ? '-' : n < 0 ? '∞' : Math.max(0, n - u)}</td><td>${n == null ? '-' : n < 0 ? '∞' : n}</td></tr>`; }).join('')}</tbody></table>`
+    : b.co && b.co.length ? `<p class="ribs">${b.co.map(x => `<span class="rib">${esc(buildLabel(GN.names, 'co', x))}</span>`).join('')}</p>` : '';
+  const none = !r ? '<p class="pl-note">No results were recorded for this player.</p>' : !r.dx ? '<p class="pl-note">This battle was analysed by an older version of Deck Log; the full breakdown appears once it has been analysed again.</p>' : '';
+  const A = cur.P.get(RP.a), eco = p.e === m.me ? inEcoTip(D) : '';
+  return `<div class="in-pl" data-e="${p.e}">${sdHead(`${row.div ? `<span class="in-div">(${row.div})</span> ` : ''}${esc(row.v.name)}`, `<span class="${row.rel === 'enemy' ? 'en' : 'al'}">${inRelName(row)}</span> · ${ROMAN[p.tier] || ''} ${esc(row.v.ship)} · ${IN_CLS_NAME[p.cls] || 'Ship'}`, '', 'in-x')}
+    ${none}${kv}${sdSec('Damage dealt', dealt)}${sdSec('Accuracy', guns)}${sdSec('Sank and sunk by', fate ? `<ul class="plain in-fate">${fate}</ul>` : '')}
+    ${sdSec('Captain skills', skills)}${sdSec('Upgrades, slot 1 to 6', ups)}${sdSec('Consumables', cons)}${sdSec('Signals', sigs)}${!p.build ? sdSec('Build', '<p class="pl-note">This ship was never spotted, so the replay does not hold its build.</p>') : ''}
+    ${sdSec('Ribbons', ribs)}${sdSec('Achievements', ach)}${sdSec('Damage events', events)}${sdSec('Damage received', taken)}${sdSec('Damage dealt to each ship', vsTo)}${sdSec('Damage received from each ship', vsFrom)}${sdSec('Credits and experience', eco)}
+    ${sdActs([A && p.e !== A.e ? `<button class="btn" data-act="rp-cmp" data-v="${p.e}">Compare with ${esc(A.name)}</button>` : '', `<button class="btn" data-act="in-note" data-e="${p.e}">Note</button>`,
+      p.acc && !p.bot ? `<button class="btn" data-act="in-player" data-e="${p.e}">Player card in a tab</button>` : '', `<button class="btn" data-act="in-menu" data-v="${p.e}">More…</button>`])}</div>`;
 }
 
-/* ---------- the header: outcome, tiles, team damage ---------- */
-function inHeader(cur, D) {
-  const a = cur.raw, m = a.meta, me = D.by.get(m.me), tile = (value, label, tip, band) => `<div class="stat"${tip ? ` data-tip="${tip}"` : ''}><b${band ? ` style="color:${band.c}"` : ''}>${value}</b><span>${label}</span></div>`;
-  const tiles = [];
-  if (D.eco && D.eco.credits) tiles.push(tile(int(D.eco.credits.net), 'Net Credits', 'eco'));
-  if (me) {
-    tiles.push(tile(me.v.dmg != null ? int(me.v.dmg) : dash, 'Damage', ''), tile(me.v.bxp != null ? int(me.v.bxp) : dash, 'Base XP', D.eco && D.eco.experience ? 'xp' : ''), tile(me.v.kills != null ? me.v.kills : dash, 'Kills', ''));
-    tiles.push(tile(me.pr ? me.pr.total.toFixed(0) : dash, me.pr ? 'PR - ' + PR_BANDS[bandOf(me.pr.total)].name : 'PR', 'mypr', me.pr ? PR_BANDS[bandOf(me.pr.total)] : null));
-    tiles.push(tile(me.mc.total != null ? me.mc.total.toFixed(0) : dash, me.mc.total != null ? 'MC - ' + PR_BANDS[bandOf(me.mc.total)].name : 'MC', 'mymc', me.mc.total != null ? PR_BANDS[bandOf(me.mc.total)] : null));
-  }
-  const A = D.teams.ally.dmg, E = D.teams.enemy.dmg, strip = A + E > 0 ? `<div class="in-strip" title="Team Damage: ${int(A)} against ${int(E)}"><span class="ours" style="width:${(A / (A + E) * 100).toFixed(1)}%">Allies ${int(A)}</span><span class="theirs">Enemies ${int(E)}</span></div>` : '';
-  const btn = (act, v, label, on) => `<button class="btn${on ? ' primary' : ''}" data-act="${act}" data-v="${v}"${on != null ? ` aria-pressed="${!!on}"` : ''}>${label}</button>`;
-  return `${!D.any ? '<p class="in-warnline">Incomplete Match Results: the recording stopped before the results screen, so only what the recorder’s client saw is listed.</p>' : ''}
-    ${tiles.length ? `<div class="stats in-tiles">${tiles.join('')}</div>` : ''}${strip}
-    <div class="in-bar-acts">${btn('rp-btab', 'replay', 'Render')}${btn('in-panel', 'chat', 'Chat', IN.panel === 'chat')}${btn('in-panel', 'timeline', 'Match Timeline', IN.panel === 'timeline')}
-      <span class="in-sp"></span>${btn('in-copy', 'tsv', 'Copy table')}${btn('in-copy', 'md', 'Copy as Markdown')}${btn('in-export', 'json', 'Results: JSON')}${btn('in-export', 'csv', 'Results: CSV')}</div>`;
+/* ---------- above the table: a warning when results are missing, the team damage, chat, timeline, export ---------- */
+function inTop(cur, D) {
+  const A = D.teams.ally.dmg, E = D.teams.enemy.dmg, strip = A + E > 0 ? `<div class="in-strip" title="Team damage: ${int(A)} against ${int(E)}"><span class="ours" style="width:${(A / (A + E) * 100).toFixed(1)}%">${int(A)}</span><span class="theirs">${int(E)}</span></div>` : '<span></span>';
+  const link = (act, v, label, on) => `<button type="button" class="bt-link" data-act="${act}" data-v="${v}"${on != null ? ` aria-pressed="${!!on}"` : ''}>${label}</button>`;
+  return `${!D.any ? '<p class="in-warnline">Incomplete match results: the recording stopped before the results screen, so only what the recorder’s client saw is listed.</p>' : ''}
+    <div class="in-top">${strip}<span class="in-links">${link('in-panel', 'chat', 'Chat', IN.panel === 'chat')}${link('in-panel', 'timeline', 'Timeline', IN.panel === 'timeline')}${link('in-exp', '', 'Export ▾')}</span></div>`;
 }
 function inEcoTip(D) {
   const e = D.eco, c = e && e.credits, x = e && e.experience;
@@ -251,41 +247,45 @@ function inTimelineRows(cur, D) {
   return list.length ? list.map(e => `<li class="${e.team === m.myTeam ? 'ours' : e.team != null && e.team >= 0 ? 'theirs' : ''} k-${e.kind}"><button data-act="in-seek" data-v="${e.t}" title="Show this moment on the map"><span>${inTime(m, e.t).padStart(5, '0')}</span>${esc(e.text)}</button></li>`).join('')
     : `<li class="count">${inTimeline(cur, D).length ? 'No events match the current filter.' : 'No significant events detected.'}</li>`;
 }
-function inSide(cur, D) {
-  const m = cur.raw.meta;
+// The inspector: the game chat or the match timeline when one is open, else the player picked.
+// -> { side, sideKey, sideLabel }, as rpSide (replays.js) draws it.
+function inSidePane(cur, D) {
+  const m = cur.raw.meta, close = `<button class="sd-x" data-act="in-x" aria-label="Close" title="Close">✕</button>`;
   if (IN.panel === 'chat') {
     const lines = inChatLines(cur);
-    return `<aside class="in-side"><div class="in-side-h"><h2>Game Chat</h2><button class="btn quiet" data-act="in-chatcopy">Copy</button><button class="btn quiet" data-act="in-chatsave">Save</button><button class="btn quiet" data-act="in-panel" data-v="">Close</button></div>
+    return { sideKey: 'score:chat', sideLabel: 'Game chat', side: `<div class="sd-head"><div class="sd-title"><h2>Game chat</h2><p>${plural(lines.length, 'line')}</p></div>${close}</div>
+      ${sdActs(['<button class="btn" data-act="in-chatcopy">Copy</button>', '<button class="btn" data-act="in-chatsave">Save</button>'])}
       <ul class="in-chat">${lines.length ? lines.map(c => `<li><span class="t">${inTime(m, c.t)}</span>${c.p && c.p.clan ? `<span class="in-clan"${c.p.cc ? ` style="--cc:#${c.p.cc.toString(16).padStart(6, '0')}"` : ''}>[${esc(c.p.clan)}]</span> ` : ''}<b class="${c.p ? (c.p.e === m.me ? 'self' : c.p.team === m.myTeam ? 'ours' : 'theirs') : ''}">${c.p ? esc(c.p.name) : 'Unknown'}</b> <span class="ch ch-${c.ch.toLowerCase()}">(${c.ch}): ${esc(c.text)}</span></li>`).join('')
-        : `<li class="count">${cur.raw.chat ? 'Nobody typed in chat.' : 'Chat is recorded for battles analysed from now on.'}</li>`}</ul></aside>`;
+        : `<li class="pl-note">${cur.raw.chat ? 'Nobody typed in chat.' : 'Chat is recorded for battles analysed from now on.'}</li>`}</ul>` };
   }
   if (IN.panel === 'timeline') {
-    return `<aside class="in-side"><div class="in-side-h"><h2>Match Timeline</h2><button class="btn quiet" data-act="in-tlcopy">Copy</button><button class="btn quiet" data-act="in-panel" data-v="">Close</button></div>
+    return { sideKey: 'score:timeline', sideLabel: 'Match timeline', side: `<div class="sd-head"><div class="sd-title"><h2>Match timeline</h2><p>Click an event to see it in Replay</p></div>${close}</div>
+      ${sdActs(['<button class="btn" data-act="in-tlcopy">Copy</button>'])}
       <input class="ctl" id="in-tlq" type="search" placeholder="Search ship or player" value="${esc(IN.tlQ)}" aria-label="Search ship or player">
       <p class="in-kinds"><button class="btn quiet" data-act="in-tlall" data-v="1">All</button><button class="btn quiet" data-act="in-tlall" data-v="0">None</button>${TL_KINDS.map(k => `<label class="check"><input type="checkbox" data-tlk="${k[0]}"${IN.tlOff.has(k[0]) ? '' : ' checked'}> ${k[1]}</label>`).join('')}</p>
-      <ul class="in-tl" id="in-tl">${inTimelineRows(cur, D)}</ul></aside>`;
+      <ul class="in-tl" id="in-tl">${inTimelineRows(cur, D)}</ul>` };
   }
-  return '';
+  const row = IN.shut ? null : inPick(cur, D);
+  return row ? { sideKey: 'score:' + row.p.e, sideLabel: 'Player', side: inPlayer(cur, D, row) } : { sideKey: '', side: '' };
 }
+function inSideDraw() { const cur = RP.cur; if (cur && RP.btab === 'score') rpSide(inSidePane(cur, inData(cur))); }
 
 /* ---------- the scoreboard ---------- */
+// The scoreboard: the table in the middle, the inspector on the right. -> { main, side, sideKey, sideLabel }
 function inView(cur) {
-  const D = inData(cur), cols = inCols(), s = IN.sort;
+  const D = inData(cur), cols = inCols(), s = IN.sort, pick = IN.shut ? null : inPick(cur, D);
   const th = c => `<th data-col="${c[0]}" draggable="true">${c[3] ? `<button data-act="in-sort" data-v="${c[0]}"${s && s.k === c[0] ? ` aria-sort="${s.d < 0 ? 'descending' : 'ascending'}"` : ''}>${c[1]}</button>` : c[1]}</th>`;
   const team = enemy => {
     const list = inSorted(D, enemy), T = D.teams[enemy ? 'enemy' : 'ally'];
     if (!list.length) return '';
     const won = cur.raw.meta.winner == null ? '' : cur.raw.meta.winner === list[0].p.team ? 'won' : cur.raw.meta.winner < 0 ? 'draw' : 'lost';
-    return `<tr class="in-team ${enemy ? 'enemy' : 'ally'}"><th colspan="${cols.length}"><span>${enemy ? 'Enemies' : 'Allies'}</span>${won ? ` <small>${won}</small>` : ''}${T.dmg ? ` <small title="Team Damage: ${int(T.dmg)}">Team Damage ${int(T.dmg)}</small>` : ''}</th></tr>` + list.map(row => {
-      const open = IN.open === row.p.e;
-      return `<tr class="row in-row ${row.rel}${open ? ' open' : ''}" data-act="in-open" data-v="${row.p.e}" data-e="${row.p.e}" tabindex="0" aria-expanded="${open}">${cols.map(c => inCell(cur, D, row, c[0])).join('')}</tr>${
-        open ? `<tr class="sb-detail"><td colspan="${cols.length}"><div class="in-det">${inDetail(cur, D, row)}</div></td></tr>` : ''}`; }).join('');
+    return `<tr class="in-team ${enemy ? 'enemy' : 'ally'}"><th colspan="${cols.length}"><span>${enemy ? 'Enemies' : 'Allies'}</span>${won ? ` <small>${won}</small>` : ''}${T.dmg ? ` <small title="Team damage: ${int(T.dmg)}">team damage ${int(T.dmg)}</small>` : ''}</th></tr>`
+      + list.map(row => `<tr class="row in-row ${row.rel}" data-act="in-open" data-v="${row.p.e}" data-e="${row.p.e}" tabindex="0" aria-current="${pick === row}">${cols.map(c => inCell(cur, D, row, c[0])).join('')}</tr>`).join('');
   };
-  const side = inSide(cur, D);
-  return `<div class="rpl sbw">${inHeader(cur, D)}
-    <div class="in-wrap${side ? ' with-side' : ''}"><div class="in-scroll"><table class="rp-sb sb in-sb"><thead><tr>${cols.map(th).join('')}</tr></thead><tbody>${team(false)}${team(true)}</tbody></table></div>${side}</div>
-    <p class="count">Click a row for its build, ribbons and damage by type and by opponent; right-click a row for its actions, and a heading to choose the columns. Drag a heading to move its column.
-      PR and MC use the WoWS Numbers averages; like the toolkit, PR counts the recording player’s result for everyone. Observed damage, heals and bursts hold only what the recorder’s client saw.</p></div>`;
+  const main = `${inTop(cur, D)}<div class="in-scroll"><table class="rp-sb sb in-sb"><thead><tr>${cols.map(th).join('')}</tr></thead><tbody>${team(false)}${team(true)}</tbody></table></div>
+    <p class="pl-note">Click a row for that player in the inspector; ↑ and ↓ move along the rows. Right-click a row for its actions, and a heading to choose the columns; drag a heading to move its column.
+      PR and MC use the WoWS Numbers averages; like the toolkit, PR counts the recording player’s result for everyone. Observed damage, heals and bursts hold only what the recorder’s client saw.</p>`;
+  return Object.assign({ main }, inSidePane(cur, D));
 }
 
 /* ---------- menus ---------- */
@@ -414,8 +414,8 @@ function inTipEl() {
 function inTipMove(e) {
   const cell = e.target.closest && e.target.closest('[data-tip]'), el = inTipEl(), cur = RP.cur;
     const menu = $('#in-menu');
-  if (!cell || !cur || RP.btab !== 'score' || !cell.dataset.tip || (menu && !menu.hidden)) { if (!el.hidden) { el.hidden = true; IN.tipKey = ''; } return; }
-  const tr = cell.closest('tr[data-e]'), D = inData(cur), k = cell.dataset.tip, key = k + ':' + (tr ? tr.dataset.e : '');
+  if (!cell || !cur || !spShows('score') || !cell.dataset.tip || (menu && !menu.hidden)) { if (!el.hidden) { el.hidden = true; IN.tipKey = ''; } return; }
+  const tr = cell.closest('[data-e]'), D = inData(cur), k = cell.dataset.tip, key = k + ':' + (tr ? tr.dataset.e : '');
   if (key !== IN.tipKey) {
     const row = tr ? D.by.get(+tr.dataset.e) : D.by.get(cur.raw.meta.me);
     const html = k === 'eco' ? inEcoTip(D) : k === 'xp' ? (row ? inTip(cur, D, row, 'bxp') : '') : k === 'mypr' ? (row ? inTip(cur, D, row, 'pr') : '') : k === 'mymc' ? (row ? inTip(cur, D, row, 'mc') : '') : row ? inTip(cur, D, row, k) : '';
@@ -434,7 +434,7 @@ document.addEventListener('pointermove', inTipMove);
 document.addEventListener('scroll', () => { const el = $('#in-tip'); if (el) { el.hidden = true; IN.tipKey = ''; } }, true);
 document.addEventListener('contextmenu', e => {
   const cur = RP.cur;
-  if (!cur || RP.btab !== 'score' || !e.target.closest) return;
+  if (!cur || !spShows('score') || !e.target.closest) return;
   const head = e.target.closest('.in-sb thead'), tr = e.target.closest('.in-sb tr[data-e]');
   if (!head && !tr) return;
   e.preventDefault(); inTipEl().hidden = true;
@@ -479,15 +479,17 @@ document.addEventListener('click', async e => {
   const act = t.dataset.act, v = t.dataset.v, cur = RP.cur;
   if (!cur) return;
   const D = inData(cur), row = t.dataset.e ? D.by.get(+t.dataset.e) : null, box = t.getBoundingClientRect(), inMenu = !!t.closest('#in-menu');
-  if (act === 'in-open') { if (e.target.closest('button,a,input')) return; IN.open = IN.open === +v ? null : +v; render(); return; }
+  if (act === 'in-open') { if (e.target.closest('button,a,input')) return; IN.open = +v; IN.shut = false; if (IN.panel) { IN.panel = ''; LS.set('inPanel', ''); render(); return; } plMark(act, v); inSideDraw(); return; }
+  if (act === 'in-x') { if (IN.panel) { IN.panel = ''; LS.set('inPanel', ''); render(); } else { IN.shut = true; inSideDraw(); const back = $('#app tr[data-act="in-open"][aria-current="true"]'); if (back) back.focus({ preventScroll: true }); } return; }
+  if (act === 'in-exp') return inMenuShow(`<div class="in-menu-h">Export</div><button data-act="in-copy" data-v="tsv">Copy Table</button><button data-act="in-copy" data-v="md">Copy Table as Markdown</button><hr><button data-act="in-export" data-v="json">Save Results as JSON</button><button data-act="in-export" data-v="csv">Save Results as CSV</button>`, box.left, box.bottom + 4);
   if (act === 'in-sort') { const s = IN.sort; IN.sort = !s || s.k !== v ? { k: v, d: v === 'name' || v === 'ship' ? 1 : -1 } : (s.d < 0) === (v !== 'name' && v !== 'ship') ? { k: v, d: -s.d } : null; LS.set('inSort', IN.sort); render(); return; }
   if (act === 'in-panel') { IN.panel = IN.panel === v ? '' : v; LS.set('inPanel', IN.panel); render(); return; }
   if (act === 'in-menu') { const r = D.by.get(+v); if (r) inMenuShow(inRowMenu(cur, r, ''), box.left, box.bottom + 4); return; }
   if (act === 'in-colreset') { IN.cols = IN_COLS.map(c => [c[0], !!c[2]]); IN.sort = null; inSaveCols(); LS.set('inSort', null); inMenuHide(); render(); return; }
-  if (act === 'in-tlall') { IN.tlOff = new Set(v === '1' ? [] : TL_KINDS.map(k => k[0])); LS.set('inTlOff', [...IN.tlOff]); render(); return; }
-  if (act === 'in-seek') { RP.t = Math.max(cur.raw.meta.start, +v - 2); RP.playing = false; RP.btab = 'replay'; LS.set('rpBtab', 'replay'); render(); window.scrollTo(0, 0); return; }
+  if (act === 'in-tlall') { IN.tlOff = new Set(v === '1' ? [] : TL_KINDS.map(k => k[0])); LS.set('inTlOff', [...IN.tlOff]); inSideDraw(); return; }
+  if (act === 'in-seek') { RP.t = Math.max(cur.raw.meta.start, +v - 2); RP.playing = false; RP.btab = 'replay'; LS.set('rpBtab', 'replay'); render(); frTop(); return; }
   if (act === 'in-copy') { const rows = inTableRows(cur); inMenuHide(); return inClip(v === 'md' ? toMarkdown(rows) : toTsv(rows), 'Table copied'); }
-  if (act === 'in-export') return inExport(cur, v);
+  if (act === 'in-export') { inMenuHide(); return inExport(cur, v); }
   if (act === 'in-chatcopy') return inClip(inChatText(cur), 'Chat copied');
   if (act === 'in-chatsave') return inSave(inExportName(cur, 'txt').replace(/\.txt$/, '_chat.txt'), inChatText(cur), 'text/plain');
   if (act === 'in-tlcopy') return inClip(inTimelineShown(cur, D).map(x => inTlLine(cur.raw.meta, x)).join('\n'), 'Timeline copied');

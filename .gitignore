@@ -5,3 +5,6 @@ __pycache__/
 *.tmp
 # replays_unpack checkout for the command-line engine (see README)
 tools/replay/replays_unpack/
+
+# pictures from tools/ui/shots.js
+tools/ui/out/

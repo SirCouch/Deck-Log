@@ -8,7 +8,7 @@
 
 const HOUR = 3600e3, DAY = 24 * HOUR;
 const PR_BANDS = [
-  { min: 0,    name: 'Bad',           c: '#FE0E00', ink: '#fff' },
+  { min: 0,    name: 'Bad',           c: '#FE0E00', ink: '#000' },      // black: white on this red is 4.0 to 1
   { min: 750,  name: 'Below average', c: '#FE7903', ink: '#000' },
   { min: 1100, name: 'Average',       c: '#FFC71F', ink: '#000' },
   { min: 1350, name: 'Good',          c: '#44B300', ink: '#000' },
@@ -251,6 +251,46 @@ function periodChange(s, before, min = 10) {
   return out;
 }
 
+/* ---------- the player tab's small figures ---------- */
+// Where a rating sits on the eight-band scale, 0 to 100: each band takes an eighth, whatever its width
+// in points, and the top band runs to 3000.
+function bandPos(v) {
+  if (!Number.isFinite(v)) return 0;
+  const i = bandOf(Math.max(0, v)), lo = PR_BANDS[i].min, hi = i < 7 ? PR_BANDS[i + 1].min : 3000;
+  return (i + Math.max(0, Math.min(1, (v - lo) / (hi - lo)))) / 8 * 100;
+}
+// Two players' figures side by side: each bar's length against the larger, and who leads by how much.
+// null when neither has a figure. lower says a smaller figure is the better one.
+function pairBar(a, b, lower) {
+  const ok = v => typeof v === 'number' && Number.isFinite(v);
+  if (!ok(a) && !ok(b)) return null;
+  const max = Math.max(ok(a) ? Math.abs(a) : 0, ok(b) ? Math.abs(b) : 0) || 1;
+  const lead = !ok(a) || !ok(b) || a === b ? '' : (a > b) !== !!lower ? 'a' : 'b';
+  return { a: ok(a) ? Math.abs(a) / max * 100 : 0, b: ok(b) ? Math.abs(b) / max * 100 : 0, lead, diff: lead ? Math.abs(a - b) : 0 };
+}
+// A figure against the server's average for it, as two widths in %: the average always sits at 62, so
+// one well above it still fits; the player's is cut at 100. Null without an average to set it against.
+function vsBar(mine, avg) {
+  if (!(avg > 0) || !Number.isFinite(mine)) return null;
+  return { mine: Math.max(0, Math.min(100, 62 * mine / avg)), avg: 62 };
+}
+// How much of a session one ship took, in words. rows: [{ name, b }] for every ship of the session,
+// i: the one meant. "A third of the battles, tied with Gearing for the most played."
+const SHARE_WORDS = [[3, 4, 'Three quarters of the battles'], [2, 3, 'Two thirds of the battles'], [1, 2, 'Half the battles'], [1, 3, 'A third of the battles'], [1, 4, 'A quarter of the battles']];
+function sessionShare(rows, i) {
+  const me = rows[i], all = rows.reduce((t, r) => t + r.b, 0);
+  if (!me || !(me.b > 0)) return '';
+  if (me.b === all) return all === 1 ? 'The only battle so far.' : 'Every battle so far.';
+  const w = SHARE_WORDS.find(([n, d]) => me.b * d === all * n);
+  let s = w ? w[2] : `${me.b} of the ${all} battles`;
+  const top = Math.max(...rows.map(r => r.b));
+  if (me.b === top) {
+    const tied = rows.filter((r, j) => j !== i && r.b === top).map(r => r.name);
+    s += !tied.length ? ', the most played' : `, tied with ${tied.length === 1 ? tied[0] : tied.length === 2 ? tied.join(' and ') : `${tied.length} others`} for the most played`;
+  }
+  return s + '.';
+}
+
 /* ---------- battle map ---------- */
 // land: { w, h, mask } where mask[y * w + x] is 1 for land, from the map image covering the battle
 // area of `size` world units, centred on 0. True when the straight line from world point a to b
@@ -409,18 +449,45 @@ function mapTitle(key) {
   if (parts.length && /^[A-Z]{2}$/.test(parts[0])) parts = parts.slice(1);
   return parts.map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ') || String(key || '');
 }
-// rosters: [{ d: ISO date, n: [lower-case names in that battle] }] -> Map name -> { n: battles together, last: newest date }
-function metCounts(rosters) {
+// Who was in the analysed battles. rosters: [{ id, d: ISO date, n: [lower-case names in that battle],
+// x: [those of them on the other team from the recording player] }]; x is missing from rosters kept
+// before it was. -> Map name -> { n: battles together, last: newest date, games: [{ id, d, foe }] newest
+// first }, foe true or false, or null where the roster does not say.
+function metLog(rosters) {
   const out = new Map();
   for (const r of rosters) {
     if (!r || !Array.isArray(r.n)) continue;
+    const d = String(r.d || ''), foes = Array.isArray(r.x) ? new Set(r.x) : null;
     for (const name of new Set(r.n)) {
-      const m = out.get(name) || { n: 0, last: '' };
-      m.n++; if (String(r.d || '') > m.last) m.last = String(r.d || '');
+      const m = out.get(name) || { n: 0, last: '', games: [] };
+      m.n++; if (d > m.last) m.last = d;
+      m.games.push({ id: r.id == null ? null : r.id, d, foe: foes ? foes.has(name) : null });
       out.set(name, m);
     }
   }
+  for (const m of out.values()) m.games.sort((a, b) => (a.d < b.d ? 1 : a.d > b.d ? -1 : 0));
   return out;
+}
+// Each class's mean of one figure on the two teams of a battle. rows: [{ cls, ours: bool, v }], v null where
+// a player has none; order: the classes in the order wanted. -> [{ cls, ours: { v, n }, theirs: { v, n } }]
+// for each class in order that either team has, v null when no player of the class on that side has a figure.
+function classMeans(rows, order) {
+  const at = new Map();
+  for (const r of rows) {
+    if (!r || !r.cls) continue;
+    if (!at.has(r.cls)) at.set(r.cls, { ours: [], theirs: [] });
+    if (Number.isFinite(r.v)) at.get(r.cls)[r.ours ? 'ours' : 'theirs'].push(r.v);
+  }
+  const mean = l => ({ v: l.length ? l.reduce((t, x) => t + x, 0) / l.length : null, n: l.length });
+  const keys = order.filter(c => at.has(c)).concat([...at.keys()].filter(c => !order.includes(c)));
+  return keys.map(cls => ({ cls, ours: mean(at.get(cls).ours), theirs: mean(at.get(cls).theirs) }));
+}
+// Two teams' figures as two bars: the larger fills its bar, the other is its share of that, in %.
+// diff is ours less theirs. Null unless both are numbers; zero and zero is two empty bars.
+function teamBars(ours, theirs) {
+  if (!Number.isFinite(ours) || !Number.isFinite(theirs)) return null;
+  const top = Math.max(Math.abs(ours), Math.abs(theirs));
+  return { ours: top ? Math.abs(ours) / top * 100 : 0, theirs: top ? Math.abs(theirs) / top * 100 : 0, diff: ours - theirs };
 }
 
 /* ---------- one battle rated on the Personal Rating scale ---------- */
@@ -519,11 +586,26 @@ function gameName(names, kind, id) {
 function buildLabel(names, kind, id) {
   return gameName(names, kind, id) || String(id || '').replace(/^P[A-Z]{2,3}\d+_/, '').replace(/_/g, ' ').replace(/([a-z0-9])([A-Z])/g, '$1 $2').trim() || 'Unknown';
 }
+// A short code for a build item, as the Builds view shows it: the first letter of each word of its name,
+// with a number or Roman numeral kept as digits and small words left out.
+// "Main Battery Modification 3" -> MBM3, "Main Weapon Mod I" -> MWM1, "Super-Heavy AP Shells" -> SHAS.
+const ROMAN_N = { I: 1, II: 2, III: 3, IV: 4, V: 5, VI: 6, VII: 7, VIII: 8, IX: 9, X: 10 };
+function buildCode(label) {
+  let out = '';
+  for (const w of String(label || '').split(/[\s\-\u2013/]+/)) {
+    if (/^\d+$/.test(w)) out += w;
+    else if (ROMAN_N[w]) out += ROMAN_N[w];
+    else if (w && !/^(of|and|the|for|a|an|to)$/i.test(w)) { const c = w.match(/[A-Za-z0-9]/); if (c) out += c[0].toUpperCase(); }
+  }
+  return out || '?';
+}
 // Adds up per-battle ship records ({ ps: [player rows] }, written by shRecord in replays.js) by ship.
 // A row: si/id/sn/c/t identify the ship, me marks the recording player, w is 1 won / 0 lost / null,
 // dmg, k, sh and h (main-battery shells fired and hit), ld/ln and ms/mn (median lead and miss in metres
-// with the salvos behind them), tk (hits taken bow-on, angled, broadside), b the build (up, sk, co).
-// -> one entry per ship, most battles first; ups is per slot [[name, count]], sks and cos [[name, count]].
+// with the salvos behind them), tk (hits taken bow-on, angled, broadside), b the build (up, sk, co),
+// nm the player's name and tm 1 on the recorder's team. A record's id and d are the battle's.
+// -> one entry per ship, most battles first; ups is per slot [[name, count]], sks and cos [[name, count]],
+// games each time it was sailed { id, d, nm, me, tm, w, dmg, k }, newest first.
 function shipTable(records, opt = {}) {
   const ships = new Map(), bump = (m, k) => m.set(k, (m.get(k) || 0) + 1), ranked = m => [...m].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
   for (const rec of records || []) for (const r of (rec && rec.ps) || []) {
@@ -531,8 +613,9 @@ function shipTable(records, opt = {}) {
     const key = r.si || 'id' + r.id;
     let s = ships.get(key);
     if (!s) ships.set(key, s = { key, si: r.si || '', id: r.id || 0, sn: r.sn || '', cls: r.c || '', tier: r.t || 0, n: 0, wins: 0, decided: 0, dmg: 0, dmgN: 0, kills: 0, shots: 0, hits: 0,
-      lead: 0, leadN: 0, miss: 0, missN: 0, taken: [0, 0, 0], builds: 0, upN: 0, skN: 0, up: [], sk: new Map(), co: new Map() });
+      lead: 0, leadN: 0, miss: 0, missN: 0, taken: [0, 0, 0], builds: 0, upN: 0, skN: 0, up: [], sk: new Map(), co: new Map(), games: [] });
     s.n++;
+    s.games.push({ id: rec.id || '', d: rec.d || '', nm: r.nm || '', me: !!r.me, tm: r.tm ? 1 : 0, w: r.w === 1 || r.w === 0 ? r.w : null, dmg: typeof r.dmg === 'number' ? r.dmg : null, k: r.k || 0 });
     if (r.w === 1 || r.w === 0) { s.decided++; s.wins += r.w; }
     if (typeof r.dmg === 'number') { s.dmg += r.dmg; s.dmgN++; s.kills += r.k || 0; }
     if (r.sh > 0) { s.shots += r.sh; s.hits += r.h || 0; }
@@ -551,7 +634,8 @@ function shipTable(records, opt = {}) {
     return { key: s.key, si: s.si, id: s.id, sn: s.sn, cls: s.cls, tier: s.tier, n: s.n, builds: s.builds, upN: s.upN, skN: s.skN,
       win: s.decided ? s.wins / s.decided * 100 : null, dmg: s.dmgN ? s.dmg / s.dmgN : null, kills: s.dmgN ? s.kills / s.dmgN : null,
       hit: s.shots ? s.hits / s.shots * 100 : null, shots: s.shots, lead: s.leadN >= 5 ? s.lead / s.leadN : null, leadN: s.leadN, miss: s.missN >= 5 ? s.miss / s.missN : null, missN: s.missN,
-      broad: tk >= 5 ? s.taken[2] / tk * 100 : null, takenN: tk, ups: Array.from(s.up, m => ranked(m || new Map())), sks: ranked(s.sk), cos: ranked(s.co) };
+      broad: tk >= 5 ? s.taken[2] / tk * 100 : null, takenN: tk, ups: Array.from(s.up, m => ranked(m || new Map())), sks: ranked(s.sk), cos: ranked(s.co),
+      games: s.games.sort((a, b) => (a.d < b.d ? 1 : a.d > b.d ? -1 : 0)) };
   }).sort((a, b) => b.n - a.n || (a.key < b.key ? -1 : 1));
 }
 // Ships against items for one kind ('sk' or 'up'): the share of each ship's builds that carry each item.
@@ -1204,10 +1288,185 @@ function armorGrid(armor, sh, v, d, cols) {
   return { cols, rows, u0, w1, step, right, up, cells, share, struck };
 }
 
+/* ---------- the tab strip: which tabs are open, in what order, and which one shows ---------- */
+// Home, Battles and Match are always there, in that order, and cannot be closed or moved. After them come
+// the open tabs, one for each player or battle: { id, kind: 'player' | 'battle', key, title, view, tone, t }.
+// key says which player or battle (the caller's own text), view which screen of the tab is up, tone how its
+// mark is coloured, and t when it last showed: a count, not a clock, so the tab shown longest ago is the one
+// that makes room. A tab may show two things side by side (side): a battle two of its views, side { view },
+// and a player a second player, side { key, title, view, tone }, who has no tab of their own meanwhile and
+// whose id is tabSideId(tab). A strip is { list, on, n }. Every function returns a new strip and changes nothing.
+const TAB_PINS = ['home', 'battles', 'match'];
+const TAB_KINDS = { player: 'p', battle: 'b' };
+const TAB_MAX = 12, TAB_V = 2;           // 2: a tab may have a side; a strip kept by version 1 is read too
+const TAB_WORD = /^[a-z][a-z0-9-]{0,23}$/;
+const tabId = (kind, key) => TAB_KINDS[kind] + ':' + key;
+const tabsNew = () => ({ list: [], on: 'home', n: 0 });
+const tabFind = (S, id) => S.list.find(t => t.id === id) || null;
+const tabOrder = S => TAB_PINS.concat(S.list.map(t => t.id));
+const tabWord = (v, was) => v === '' ? '' : typeof v === 'string' && TAB_WORD.test(v) ? v : was || '';
+const tabSideId = t => t && t.side && t.kind === 'player' ? tabId('player', t.side.key) : null;
+// The tab that holds id: its own, or the split tab it is the second player of. null when it is not open.
+const tabHost = (S, id) => S.list.find(t => t.id === id || tabSideId(t) === id) || null;
+const tabKey = v => (typeof v === 'string' || typeof v === 'number') && String(v).length <= 120 ? String(v) : '';
+// What a tab may say about itself, tidied: a title of at most 60 characters, a view and a tone of a few plain letters.
+function tabText(src, was) {
+  const o = was || {}, title = typeof src.title === 'string' && src.title.trim() ? src.title.trim().slice(0, 60) : o.title || '';
+  return { title, view: tabWord(src.view, o.view), tone: tabWord(src.tone, o.tone) };
+}
+// Past TAB_MAX the tab shown longest ago closes, never one of keep.
+function tabTrim(list, keep) {
+  while (list.length > TAB_MAX) {
+    const old = list.filter(t => !keep.includes(t.id)).reduce((a, t) => !a || t.t < a.t ? t : a, null);
+    if (!old) break;
+    list = list.filter(t => t !== old);
+  }
+  return list;
+}
+
+function tabShow(S, id) {
+  if (id === S.on || !tabOrder(S).includes(id)) return S;
+  const n = S.n + 1;
+  return { list: S.list.map(t => t.id === id ? Object.assign({}, t, { t: n }) : t), on: id, n };
+}
+
+// Opens a player or a battle, or goes to its tab when it has one already (a newer title or tone is kept):
+// for a player beside another one, the split tab they are in. tab: { kind, key, title, view, tone }. quiet
+// opens it without showing it. Past TAB_MAX the tab shown longest ago closes to make room, never the new
+// one nor the one showing.
+function tabOpen(S, tab, quiet) {
+  const kind = tab && Object.hasOwn(TAB_KINDS, tab.kind) ? tab.kind : '', key = tab ? tabKey(tab.key) : '';
+  if (!kind || !key) return S;
+  const id = tabId(kind, key), had = tabHost(S, id), n = S.n + 1;
+  if (had) { const T = tabSet(S, id, tab); return quiet ? T : tabShow(T, had.id); }
+  const text = tabText(tab), list = tabTrim(S.list.concat([{ id, kind, key, title: text.title || key, view: text.view, tone: text.tone, t: n }]), [id, S.on]);
+  const out = { list, on: S.on, n };
+  return quiet ? out : tabShow(out, id);
+}
+
+// Closes an open tab, and both players of a split tab. When it was the one showing, the tab to its right
+// shows, or else the one to its left, or else the pinned tab it was opened from: Battles for a battle, Home
+// for a player. The second player of a split tab closes on their own: the first stays, with no side.
+function tabClose(S, id) {
+  const host = tabHost(S, id);
+  if (host && host.id !== id) return tabEdit(S, host, tabNoSide(host));
+  const i = S.list.findIndex(t => t.id === id);
+  if (i < 0) return S;
+  const list = S.list.filter(t => t.id !== id);
+  if (S.on !== id) return { list, on: S.on, n: S.n };
+  const next = list[i] || list[i - 1];
+  return tabShow({ list, on: '', n: S.n }, next ? next.id : S.list[i].kind === 'battle' ? 'battles' : 'home');
+}
+const tabEdit = (S, was, now, on) => ({ list: S.list.map(t => t === was ? now : t), on: on || S.on, n: S.n });
+const tabNoSide = t => { const o = Object.assign({}, t); delete o.side; return o; };
+
+// Moves an open tab to place `to` among the open tabs: 0 is the first one after the pinned tabs.
+function tabMove(S, id, to) {
+  const i = S.list.findIndex(t => t.id === id);
+  if (i < 0) return S;
+  const list = S.list.slice(), tab = list.splice(i, 1)[0];
+  list.splice(Math.max(0, Math.min(list.length, Math.round(+to) || 0)), 0, tab);
+  return list.every((t, k) => t === S.list[k]) ? S : { list, on: S.on, n: S.n };
+}
+
+// A new title, view or tone for an open tab, or for the second player of a split tab: the player's name
+// once it is known, the screen that was picked.
+function tabSet(S, id, patch) {
+  const host = tabHost(S, id), was = host && (host.id === id ? host : host.side), text = was && tabText(patch || {}, was);
+  if (!host || (text.title === was.title && text.view === was.view && text.tone === was.tone)) return S;
+  return tabEdit(S, host, host.id === id ? Object.assign({}, host, text) : Object.assign({}, host, { side: Object.assign({}, host.side, text) }));
+}
+
+/* ----- side by side ----- */
+// A second view beside the one a battle's tab shows: view is one of its views, not the one it shows.
+// A battle split already takes a new second view.
+function tabTwo(S, id, view) {
+  const t = tabFind(S, id), v = tabWord(view, '');
+  if (!t || t.kind !== 'battle' || !v || v === t.view || (t.side && t.side.view === v)) return S;
+  return tabEdit(S, t, Object.assign({}, t, { side: { view: v } }));
+}
+// A second player beside the one tab id shows, who has no tab of their own: src { key, title, view, tone }.
+function tabWith(S, id, src) {
+  const t = tabFind(S, id), key = src ? tabKey(src.key) : '';
+  if (!t || t.kind !== 'player' || t.side || !key || tabHost(S, tabId('player', key))) return S;
+  const text = tabText(src);
+  return tabEdit(S, t, Object.assign({}, t, { side: { key, title: text.title || key, view: text.view, tone: text.tone } }));
+}
+// Two players side by side: the player of tab other joins tab id, on its right, and other leaves the strip
+// (when it was showing, id shows). Both must be players and neither split already.
+function tabJoin(S, id, other) {
+  const b = tabFind(S, other);
+  if (!b || b.side || b.id === id || b.kind !== 'player') return S;
+  const rest = { list: S.list.filter(t => t !== b), on: S.on === b.id ? id : S.on, n: S.n }, T = tabWith(rest, id, b);
+  return T === rest ? S : T;
+}
+// The split ends: a battle drops its second view, and a second player gets a tab of their own again, just
+// right of the first. Past TAB_MAX the tab shown longest ago makes room, never either of them.
+function tabPart(S, id) {
+  const t = tabFind(S, id);
+  if (!t || !t.side) return S;
+  const a = tabNoSide(t), list = S.list.map(x => x === t ? a : x);
+  if (t.kind === 'player') {
+    const sd = t.side, b = { id: tabSideId(t), kind: 'player', key: sd.key, title: sd.title || sd.key, view: sd.view || '', tone: sd.tone || '', t: t.t };
+    list.splice(list.indexOf(a) + 1, 0, b);
+    return { list: tabTrim(list, [a.id, b.id, S.on]), on: S.on, n: S.n };
+  }
+  return { list, on: S.on, n: S.n };
+}
+// Another open player takes one side of a split tab ('a' the left, 'b' the right), and the player who was
+// there takes their place in the strip, so no tab opens or closes. The split tab takes the id of the player
+// on its left.
+function tabTrade(S, id, which, other) {
+  const t = tabFind(S, id), o = tabFind(S, other);
+  if (!t || t.kind !== 'player' || !t.side || !o || o === t || o.kind !== 'player' || o.side || (which !== 'a' && which !== 'b')) return S;
+  const src = which === 'a' ? t : t.side, out = { id: tabId('player', src.key), kind: 'player', key: src.key, title: src.title || src.key, view: src.view || '', tone: src.tone || '', t: o.t };
+  const mine = { key: o.key, title: o.title, view: o.view, tone: o.tone }, next = which === 'a' ? Object.assign({}, t, mine, { id: o.id }) : Object.assign({}, t, { side: mine });
+  return { list: S.list.map(x => x === t ? next : x === o ? out : x), on: S.on === id ? next.id : S.on === o.id ? out.id : S.on, n: S.n };
+}
+// The two sides change places. A player's split tab takes the id of the player now on its left.
+function tabSwap(S, id) {
+  const t = tabFind(S, id), sd = t && t.side;
+  if (!sd || (t.kind === 'battle' && (!t.view || !sd.view))) return S;
+  const next = t.kind === 'battle' ? Object.assign({}, t, { view: sd.view, side: { view: t.view } })
+    : Object.assign({}, t, { id: tabSideId(t), key: sd.key, title: sd.title, view: sd.view, tone: sd.tone, side: { key: t.key, title: t.title, view: t.view, tone: t.tone } });
+  return tabEdit(S, t, next, S.on === id ? next.id : S.on);
+}
+
+// The tab d places along the strip from the one showing, round the ends: Ctrl Tab is 1, Ctrl Shift Tab -1.
+function tabStep(S, d) {
+  const ids = tabOrder(S), i = Math.max(0, ids.indexOf(S.on));
+  return tabShow(S, ids[((i + d) % ids.length + ids.length) % ids.length]);
+}
+// The tab a number key goes to: 1 to 8 count along the strip, 9 is the last tab. null when there is none.
+const tabAt = (S, k) => { const ids = tabOrder(S); return (k === 9 ? ids[ids.length - 1] : ids[k - 1]) || null; };
+// The tabs that were open in one strip and are not in the next, so what was held for them can be let go.
+// Every player and battle open, a second player included.
+const tabAll = S => S.list.flatMap(t => tabSideId(t) ? [t.id, tabSideId(t)] : [t.id]);
+const tabsGone = (was, now) => { const still = new Set(tabAll(now)); return tabAll(was).filter(id => !still.has(id)); };
+
+// What is kept between runs, and how it is read back. Anything that is not a strip of this make comes back
+// as an empty strip and a damaged entry is left out, so a bad stored value can never stop the app opening.
+const tabsSave = S => ({ v: TAB_V, on: S.on, list: S.list.map(t => Object.assign({ kind: t.kind, key: t.key, title: t.title, view: t.view, tone: t.tone },
+  t.side ? { side: t.kind === 'battle' ? { view: t.side.view } : { key: t.side.key, title: t.side.title, view: t.side.view, tone: t.side.tone } } : null)) });
+function tabsLoad(raw) {
+  let S = tabsNew();
+  if (!raw || typeof raw !== 'object' || (raw.v !== TAB_V && raw.v !== 1) || !Array.isArray(raw.list)) return S;
+  for (const t of raw.list) {
+    if (!t || typeof t !== 'object' || typeof t.key !== 'string' || S.list.length >= TAB_MAX) continue;
+    S = tabOpen(S, t, true);
+    const id = Object.hasOwn(TAB_KINDS, t.kind) ? tabId(t.kind, t.key) : '', sd = t.side;
+    if (!id || !sd || typeof sd !== 'object') continue;
+    S = t.kind === 'battle' ? tabTwo(S, id, sd.view) : tabWith(S, id, sd);
+  }
+  return typeof raw.on === 'string' ? tabShow(S, raw.on) : S;
+}
+
 if (typeof module === 'object' && module.exports) {
-  module.exports = { HOUR, DAY, PR_BANDS, WR_STEPS, CORE, Z, core, add, sub, derive, bandOf, wrBand, ymd, ymdDate, ymdLabel, parseExpected, prFrom, normDays, ymdNext, mergeHistory, defaultBase, RECENT_PERIODS, recentModel, replayModel, replayCard, periodChange, landBetween,
-    TREND_PERIODS, median, trendStats, trendPeriods, trendByDay, trendDays, localDay, dayLabel, trendSeries, trendSpan, niceStep, trendDomain, scoreValue, tidyName, mapTitle, metCounts, battlePr, groupBattles, sessionStats, replayQuery, DETAIL, detailLines, detailSum, MIX, mixKind, damageMix, relevantHits, divisionLetters, skillTone, ratedBattle, prParts, mcContext, spotScore, matchContribution, economics, toTsv, toMarkdown, toCsv, seriesAt, battleState, teamAdvantage, TL_KINDS, matchTimeline, gameName, buildLabel, shipTable, buildMatrix,
+  module.exports = { HOUR, DAY, PR_BANDS, WR_STEPS, CORE, Z, core, add, sub, derive, bandOf, wrBand, ymd, ymdDate, ymdLabel, parseExpected, prFrom, normDays, ymdNext, mergeHistory, defaultBase, RECENT_PERIODS, recentModel, replayModel, replayCard, periodChange, bandPos, vsBar, pairBar, sessionShare, landBetween,
+    TREND_PERIODS, median, trendStats, trendPeriods, trendByDay, trendDays, localDay, dayLabel, trendSeries, trendSpan, niceStep, trendDomain, scoreValue, tidyName, mapTitle, metLog, classMeans, teamBars, battlePr, groupBattles, sessionStats, replayQuery, DETAIL, detailLines, detailSum, MIX, mixKind, damageMix, relevantHits, divisionLetters, skillTone, ratedBattle, prParts, mcContext, spotScore, matchContribution, economics, toTsv, toMarkdown, toCsv, seriesAt, battleState, teamAdvantage, TL_KINDS, matchTimeline, gameName, buildLabel, buildCode, shipTable, buildMatrix,
     BAL, shellFly, shellTable, shellAt, rawPen, rayPlates, zoneInside, shellThrough, shellOutcome, shellDir, hitPlates, shellBounce, hitRun, armorAimed, armorGrid,
     HEAT_N, heatRecord, heatMaps, heatSum, heatBlur, heatTop, heatSquares, randomBattle, mcMean,
-    RATE, rate, rateBattles, sampleAdd, sampleExpected, DR_PARTS, drFrom };
+    RATE, rate, rateBattles, sampleAdd, sampleExpected, DR_PARTS, drFrom,
+    TAB_PINS, TAB_MAX, TAB_V, tabId, tabsNew, tabFind, tabOrder, tabShow, tabOpen, tabClose, tabMove, tabSet, tabStep, tabAt, tabsGone, tabsSave, tabsLoad,
+    tabSideId, tabHost, tabAll, tabTwo, tabJoin, tabPart, tabSwap, tabTrade };
 }
