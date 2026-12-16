@@ -25,7 +25,7 @@ function mtSet(a) {
     const key = a.date + '|' + a.map;
     if (key !== MT.key) { MT.arena = a; MT.key = key; MT.rows = new Map(); MT.error = null; MT.edit = null; mtLoad(); }
   }
-  if (state.view === 'match') render();
+  if (state.view === 'match') render(); else frDraw();        // the Match tab's dot says a battle is on
 }
 // 26 requests for a 12 v 12 battle: one for everyone's account, one for their totals, one per player for their ships.
 async function mtLoad() {
@@ -94,7 +94,7 @@ function mtView() {
   const a = MT.arena, top = '<section class="rp-head"><div class="rp-top"><h1>Match</h1></div>';
   if (!a) {
     return `${top}<p class="sub">When a battle loads, everyone in it is listed here with their Random battle stats, how often you have met them in your analysed replays, and your notes on them.</p>
-      <p class="count">${RP.desk.folder ? 'No battle is being played right now.' : 'Choose the replay folder in the Replays view first: the game writes the line-up of the battle being played there.'}</p></section>`;
+      <p class="count">${RP.desk.folder ? 'No battle is being played right now.' : 'Choose the replay folder in Settings first: the game writes the line-up of the battle being played there.'}</p></section>`;
   }
   const ship = MT.scope === 'ship', m = /^(\d\d)\.(\d\d)\.(\d{4}) (\d\d:\d\d)/.exec(a.date);
   const when = m ? rpDate(`${m[3]}-${m[2]}-${m[1]}T${m[4]}`) : '';

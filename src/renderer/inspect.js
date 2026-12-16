@@ -485,7 +485,7 @@ document.addEventListener('click', async e => {
   if (act === 'in-menu') { const r = D.by.get(+v); if (r) inMenuShow(inRowMenu(cur, r, ''), box.left, box.bottom + 4); return; }
   if (act === 'in-colreset') { IN.cols = IN_COLS.map(c => [c[0], !!c[2]]); IN.sort = null; inSaveCols(); LS.set('inSort', null); inMenuHide(); render(); return; }
   if (act === 'in-tlall') { IN.tlOff = new Set(v === '1' ? [] : TL_KINDS.map(k => k[0])); LS.set('inTlOff', [...IN.tlOff]); render(); return; }
-  if (act === 'in-seek') { RP.t = Math.max(cur.raw.meta.start, +v - 2); RP.playing = false; RP.btab = 'replay'; LS.set('rpBtab', 'replay'); render(); window.scrollTo(0, 0); return; }
+  if (act === 'in-seek') { RP.t = Math.max(cur.raw.meta.start, +v - 2); RP.playing = false; RP.btab = 'replay'; LS.set('rpBtab', 'replay'); render(); frTop(); return; }
   if (act === 'in-copy') { const rows = inTableRows(cur); inMenuHide(); return inClip(v === 'md' ? toMarkdown(rows) : toTsv(rows), 'Table copied'); }
   if (act === 'in-export') return inExport(cur, v);
   if (act === 'in-chatcopy') return inClip(inChatText(cur), 'Chat copied');

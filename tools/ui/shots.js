@@ -45,10 +45,11 @@ const battle = async page => {
   await page.setInputFiles('#rp-file', path.join(ROOT, 'replay', 'sample.json'));
   await on(page, act('rp-btab', 'score')).click();          // one file added: the app opens that battle
 };
+const tab = id => `[data-act="fr-show"][data-v="${id}"]`;
 const FLOWS = [
   { at: '/', shots: [
     ['start', page => on(page, act('demo')).waitFor()],
-    ['settings', async page => { await on(page, act('settings')).click(); await on(page, 'dialog#settings[open]').waitFor(); }],
+    ['settings', async page => { await page.keyboard.press('Control+,'); await on(page, 'dialog#settings[open]').waitFor(); }],
   ] },
   { at: '/', shots: [
     ['player-overview', async page => { await sample(page); await on(page, act('tab', 'overview')).click(); }],
@@ -58,7 +59,7 @@ const FLOWS = [
     ['player-session', click(act('tab', 'session'))],
   ] },
   { at: '/', shots: [
-    ['battles-empty', click(act('view', 'replays'))],
+    ['battles-empty', click(tab('battles'))],
     ['battle-scoreboard', battle],
     ['battle-replay', async page => {
       await on(page, act('rp-btab', 'replay')).click();
@@ -67,14 +68,17 @@ const FLOWS = [
     ['battle-builds', click(act('rp-btab', 'builds'))],
     ['battle-armour', click(act('rp-btab', 'armor'))],
     ['battle-compare', click(act('rp-btab', 'compare'))],
-    ['battles-list', async page => { await on(page, act('rp-back')).click(); await on(page, act('rp-tab', 'list')).click(); }],
+    ['battles-list', async page => { await on(page, tab('battles')).click(); await on(page, act('rp-tab', 'list')).click(); }],
     ['battles-ships', click(act('rp-tab', 'ships'))],
     ['battles-maps', click(act('rp-tab', 'maps'))],
     ['battles-trends', click(act('rp-tab', 'trends'))],
     ['battles-session', click(act('rp-tab', 'session'))],
+    // a second tab beside the battle's: the player who recorded it, counted from the replay alone
+    ['tabs-replay-player', async page => { await on(page, tab('home')).click(); await on(page, act('open-rp')).click(); await on(page, act('tab', 'ships')).click(); await on(page, act('ship')).waitFor(); }],
+    ['find-box', async page => { await page.keyboard.press('Control+k'); await page.keyboard.type('e'); await on(page, '#suggest button').waitFor(); }],
   ] },
-  { at: '/', shots: [['match', click(act('view', 'match'))]] },
-  // the frame's styles on a still page (tools/ui/sample.js), until the app draws the frame itself
+  { at: '/', shots: [['match', click(tab('match'))]] },
+  // the panes the tabs will be given, on a still page (tools/ui/sample.js), until the app draws them itself
   { at: '/__ui/frame.html', shots: [['frame-three-panes', null]] },
   { at: '/__ui/frame.html?tabs=12&on=2', shots: [['frame-twelve-tabs', null]] },
   { at: '/__ui/frame.html?tabs=1&on=battles&left=0', shots: [['frame-no-left-pane', null]] },
@@ -125,8 +129,9 @@ function measure() {
   const over = (el, what) => { if (el.scrollWidth > el.clientWidth + 1) found.push(`${what} is ${el.scrollWidth - el.clientWidth}px wider than its room`); };
   if (doc.scrollWidth > window.innerWidth + 1) found.push(`the page scrolls sideways by ${doc.scrollWidth - window.innerWidth}px`);
   for (const strip of document.querySelectorAll('.fr-strip')) {
-    const tops = new Set([...strip.querySelectorAll('.fr-tab')].map(t => Math.round(t.getBoundingClientRect().top)));
-    if (tops.size > 1 || strip.scrollHeight > strip.clientHeight + 1) found.push('the tab strip is on more than one line');
+    const tops = new Set([...strip.querySelectorAll('.fr-tab')].map(t => Math.round(t.getBoundingClientRect().top))), box = strip.getBoundingClientRect();
+    const out = [...strip.children].some(c => { const r = c.getBoundingClientRect(); return r.height > 0 && (r.top < box.top - 1 || r.bottom > box.bottom + 1); });      // the find list hangs below it and is not one of these
+    if (tops.size > 1 || out) found.push('the tab strip is on more than one line');
     over(strip, 'the tab strip');
   }
   for (const [sel, what] of [['.fr-left', 'the left pane'], ['.fr-main', 'the middle pane'], ['.fr-side', 'the inspector'], ['.fr-status', 'the status bar']])

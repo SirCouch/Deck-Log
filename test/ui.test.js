@@ -1,5 +1,6 @@
-// The screenshot tool (tools/ui): the stand-in for decklog://app answers as the app does, and the still
-// page that wears the frame's styles keeps to the content policy and to the classes app.css defines.
+// The screenshot tool (tools/ui): the stand-in for decklog://app answers as the app does, the still page
+// that wears the frame's styles keeps to the content policy, and the frame in the app, the sample and
+// app.css agree on class names and element ids.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
@@ -69,10 +70,29 @@ test('the frame sample keeps to the content policy: no script, no style block, n
   assert.match(page('wleft=1;color:red'), /--fr-left:264px/, 'a width that is not a number is not written into the page');
 });
 
-test('the frame sample and the frame rules in app.css use the same class names', () => {
-  const used = new Set([...page('tabs=3').matchAll(/class="([^"]+)"/g)].flatMap(m => m[1].split(/\s+/)).filter(c => /^fr(-|$)/.test(c)));
+// The app's own frame (index.html, frame.js) and the sample together use every frame class app.css
+// defines, and no frame class that it does not define.
+test('the frame, its sample and the frame rules in app.css use the same class names', () => {
+  const dir = path.join(__dirname, '..', 'src', 'renderer');
+  const classes = text => new Set([...text.matchAll(/class="([^"]*)"/g)].flatMap(m => m[1].match(/(?<![\w-])fr(?:-[a-z0-9]+)*(?![\w-])/g) || []));
+  const app = classes(fs.readFileSync(path.join(dir, 'index.html'), 'utf8') + fs.readFileSync(path.join(dir, 'frame.js'), 'utf8')), sample = classes(page('tabs=3'));
   const defined = new Set([...css.matchAll(/\.(fr(?:-[a-z0-9]+)*)(?![\w-])/g)].map(m => m[1]));
   assert.ok(defined.size >= 15);
-  for (const c of used) assert.ok(defined.has(c), `the sample uses .${c}, which app.css does not define`);
-  for (const c of defined) assert.ok(used.has(c), `app.css defines .${c}, which the sample does not show`);
+  for (const c of ['fr', 'fr-strip', 'fr-pins', 'fr-open', 'fr-tab', 'fr-find', 'fr-set', 'fr-body', 'fr-panes', 'fr-main', 'fr-status']) assert.ok(app.has(c) && sample.has(c), `.${c} is in the app's frame and in the sample`);
+  for (const c of new Set([...app, ...sample])) assert.ok(defined.has(c), `.${c} is used, and app.css does not define it`);
+  for (const c of defined) assert.ok(app.has(c) || sample.has(c), `app.css defines .${c}, which neither the app nor the sample shows`);
+});
+
+test('frame.js only reaches for elements index.html has', () => {
+  const dir = path.join(__dirname, '..', 'src', 'renderer'), html = fs.readFileSync(path.join(dir, 'index.html'), 'utf8'), js = fs.readFileSync(path.join(dir, 'frame.js'), 'utf8');
+  const ids = new Set([...js.matchAll(/\$\('#([\w-]+)/g)].map(m => m[1]).concat([...js.matchAll(/frPut\('([\w-]+)'/g)].map(m => m[1]), [...js.matchAll(/'(s-[a-z]+)':/g)].map(m => m[1])));
+  assert.ok(ids.size >= 20, 'found the ids frame.js uses');
+  for (const id of ids) assert.match(html, new RegExp(`\\sid="${id}"`), `#${id}`);
+  assert.match(html, /<script src="app\.js" defer><\/script>\s*<script src="frame\.js" defer><\/script>\s*<script src="replays\.js" defer>/, 'frame.js loads after app.js and before the views');
+});
+
+test('every step of the walk has a name of its own', () => {
+  const { STEPS } = require('../tools/ui/walk.js');
+  assert.equal(new Set(STEPS).size, STEPS.length);
+  assert.ok(STEPS.length >= 8);
 });

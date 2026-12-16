@@ -140,6 +140,7 @@ function libRemove(id) {
   if (SH.recs) SH.recs.delete(id); if (HM.recs) HM.recs.delete(id); if (typeof MT !== 'undefined') MT.met = null; if (RP.trends) RP.trends.delete(id);
   LIB.ses.ids = LIB.ses.ids.filter(x => x !== id); libSaveSes();
   if (gone) rpDismiss(gone.file, true);
+  frClose(tabId('battle', id));
 }
 function libRowMenu(id, x, y) {
   const r = RP.list.find(q => q.id === id); if (!r) return;
@@ -161,7 +162,7 @@ document.addEventListener('click', e => {
   if (act === 'lib-fold') { if (LIB.shut.has(v)) LIB.shut.delete(v); else LIB.shut.add(v); }
   else if (act === 'lib-group') { LIB.group = v; LS.set('libGroup', v); LIB.shut.clear(); }
   else if (act === 'lib-opts') LIB.opts = !LIB.opts;
-  else if (act === 'lib-open') { const [id, tab] = v.split('|'); inMenuHide(); RP.btab = tab; LS.set('rpBtab', tab); rpOpenId(id); return; }
+  else if (act === 'lib-open') { const [id, tab] = v.split('|'); inMenuHide(); LS.set('rpBtab', tab); rpOpenId(id, tab); return; }
   else if (act === 'lib-sset') { LIB.ses.ids = [v]; libSaveSes(); inToast('Session set to this battle'); }
   else if (act === 'lib-sadd') { if (!LIB.ses.ids.includes(v)) LIB.ses.ids.push(v); libSaveSes(); inToast('Added to the session'); }
   else if (act === 'lib-srem') { LIB.ses.ids = LIB.ses.ids.filter(x => x !== v); libSaveSes(); }

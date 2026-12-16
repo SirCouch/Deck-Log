@@ -97,6 +97,7 @@ async function rpDeskImport(entries, live, again) {            // again: battles
   const todo = entries.filter(f => (again || !known.has(f.name)) && !queued.has(f.name));
   if (!todo.length) return;
   todo.forEach(f => queued.add(f.name));
+  const by = new Set();                  // who recorded the battles that have just finished
   RP.errors = []; RP.pending += todo.length; RP.status = 'Starting'; rpShowProgress();
   for (const f of todo) {
     if (RP.desk.stop) { queued.delete(f.name); RP.pending--; continue; }       // Stop: the rest stay waiting in the folder
@@ -104,7 +105,7 @@ async function rpDeskImport(entries, live, again) {            // again: battles
       const bytes = await DESK.readReplay(f.rel);
       const a = await rpAnalyze({ name: f.name, arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) });
       await rpStore(a);
-      if (live) RP.desk.note = `New battle analysed: ${a.meta.mapName}, ${rpDate(a.meta.date)}`;
+      if (live) { RP.desk.note = `New battle analysed: ${a.meta.mapName}, ${rpDate(a.meta.date)}`; const me = (a.players || []).find(p => p.e === a.meta.me); if (me && me.name) by.add(String(me.name).toLowerCase()); }
     } catch (e) {
       RP.errors.push(`${f.name}: ${e.message}`);
       const was = again && RP.list.find(x => x.file === f.name);
@@ -117,11 +118,12 @@ async function rpDeskImport(entries, live, again) {            // again: battles
   if (!RP.pending) RP.status = '';
   if (live) rpDeskRefresh();
   rpShowProgress();
-  // a finished battle also means new stats: refresh the open player once Wargaming has caught up
-  if (live && state.player && !state.player.pending && !state.demo) setTimeout(() => { const p = state.player; if (p && !p.pending && !state.loading) reopenPlayer(p, true); }, state.player.replay ? 0 : 45000);
+  // a finished battle also means new stats for the player who recorded it: their tab, if they have one,
+  // is refreshed where it is, once Wargaming has caught up
+  if (!state.demo) for (const c of frPlayers()) if (by.has(String(c.player.nick).toLowerCase())) setTimeout(() => { if (frHas(c) && !c.loading && !state.demo) reopenPlayer(c.player, true); }, c.player.replay ? 0 : 45000);
 }
 // The library redraws as each battle is added, so the list and the folder bar's counts stay current.
-function rpShowProgress() { if ((state.view === 'replays' && !RP.cur) || (state.view === 'stats' && !state.player && !state.loading)) render(); else rpStatus(); }
+function rpShowProgress() { if ((state.view === 'replays' && !RP.cur && !frWaiting()) || (state.view === 'stats' && !state.player && !state.loading)) render(); else rpStatus(); }
 function rpDeskBar() {
   const d = RP.desk, known = new Set(RP.list.map(x => x.file)), waiting = rpDeskWaiting();
   if (!d.folder) {
@@ -204,7 +206,7 @@ async function rpAddFiles(files) {
     RP.pending--; rpStatus();
   }
   if (!RP.pending) RP.status = '';
-  if (state.player && state.player.replay && !state.player.pending) reopenPlayer(state.player, true);      // a card counted from replays gains the new battles
+  for (const c of frPlayers()) if (c.player.replay && !c.loading) reopenPlayer(c.player, true);      // a card counted from replays gains the new battles
   if (list.length === 1 && lastOk) rpOpen(lastOk); else render();
 }
 async function rpStore(a) {
@@ -283,14 +285,49 @@ function rpLoadMap(key) {
 const rpMapUsable = (mp, m) => mp && mp.key === m.map && (mp.size || m.sizeKnown) ? mp : null;
 const rpMapOf = cur => rpMapUsable(RP.map, cur.raw.meta);
 const rpSize = cur => { const mp = rpMapOf(cur); return (mp && mp.size) || cur.raw.meta.size; };
-let rpOpenSeq = 0;
-async function rpOpen(a) {
-  const seq = ++rpOpenSeq, map = await rpLoadMap(a.meta && a.meta.map);
-  if (seq !== rpOpenSeq) return;                             // another replay was opened meanwhile
-  const cur = rpHydrate(a), m = a.meta;
-  RP.playing = false; RP.cur = cur; RP.map = map; RP.a = m.me || (a.players[0] && a.players[0].e); RP.b = rpSuggest(cur, RP.a); RP.t = null;
-  RP.rv = { who: 'a', filter: 'all', i: 0 }; RP.shot = null; if (typeof IN !== 'undefined') IN.open = null;
-  state.view = 'replays'; render(); window.scrollTo(0, 0);
+// A battle opens in a tab of its own (frame.js). FR.bt holds, for each battle tab, what comes back when
+// the tab shows again: the battle as rpHydrate built it, its map, the two players picked, the moment on
+// the map, the salvo under review and the screen it was on. view opens it on that screen. quiet fills a
+// tab that is open already and leaves the tab showing where it is.
+async function rpOpen(a, view, quiet) {
+  const m = a.meta || {}, id = frOpen({ kind: 'battle', key: a.id, title: m.mapName || 'Battle', tone: m.result === 'win' || m.result === 'loss' ? m.result : '' }, quiet);
+  if (!id) return;
+  let b = FR.bt.get(id);
+  // not open yet, or analysed again by a newer engine since (the same battle read back from storage is another object, not another analysis)
+  if (!b || (b.raw !== a && b.raw.v !== a.v)) { b = { raw: a, cur: null }; FR.bt.set(id, b); if (FR.strip.on === id) RP.cur = null; }
+  if (RP_VIEWS.includes(view)) b.btab = view;
+  const fresh = !b.cur;
+  if (fresh) {
+    if (FR.strip.on === id) render();                        // the tab says it is opening
+    const map = await rpLoadMap(m.map);
+    if (FR.bt.get(id) !== b) return;                         // closed, or opened afresh, meanwhile
+    if (!b.cur) {
+      const cur = rpHydrate(a), me = m.me || (a.players[0] && a.players[0].e);
+      Object.assign(b, { cur, map, a: me, b: rpSuggest(cur, me), t: null, rv: { who: 'a', filter: 'all', i: 0 }, shot: null, open: null, btab: b.btab || RP.btab });
+    }
+  }
+  if (FR.strip.on !== id) return;
+  if (RP.cur !== b.cur) rpTabEnter(id);                      // else it is on screen already: what was picked there stays
+  else if (RP_VIEWS.includes(view)) RP.btab = view;
+  render();
+  if (fresh) frTop();
+}
+// The frame's two calls: this battle's tab is showing now (wake: read the battle if the tab has none yet,
+// as a tab brought back from the last run has), and it is about to stop showing.
+function rpTabEnter(id, t, wake) {
+  const b = FR.bt.get(id);
+  RP.playing = false;
+  if (b && b.cur) {
+    RP.cur = b.cur; RP.map = b.map; RP.a = b.a; RP.b = b.b; RP.t = b.t; RP.rv = b.rv; RP.shot = b.shot; RP.btab = b.btab;
+    if (typeof IN !== 'undefined') IN.open = b.open;
+    return;
+  }
+  RP.cur = null;
+  if (!b && wake && t) rpOpenId(t.key, t.view, true);
+}
+function rpTabLeave(id) {
+  const b = FR.bt.get(id);
+  if (b && b.cur && RP.cur === b.cur) Object.assign(b, { a: RP.a, b: RP.b, t: RP.t, rv: RP.rv, shot: RP.shot, btab: RP.btab, open: typeof IN !== 'undefined' ? IN.open : null });
 }
 function rpSuggest(cur, a) {            // the strongest player in the same class, else the strongest overall
   const me = cur.P.get(a), others = cur.raw.players.filter(p => p.e !== a && !p.bot);
@@ -396,6 +433,7 @@ function rpAngle(cur, e) {
 
 /* ---------- library ---------- */
 function rpStatus() {
+  frDraw();                              // the Battles count and the status bar follow the same work
   const el = $('#rp-status');
   if (!el) return;
   el.innerHTML = (RP.pending ? `<p><i class="spin"></i>${esc(RP.status || 'Working')}${RP.pending > 1 ? `, ${RP.pending} files left` : ''}</p>` : '')
@@ -488,7 +526,7 @@ const RP_TREND_METRICS = {
   winRate: rpShare('Win rate'),
 };
 const RP_RANGES = { 30: '30 days', 90: '90 days', all: 'All' };
-const rpTop = () => `<div class="rp-top"><h1>Replays</h1><div class="seg" role="group" aria-label="Replays view">
+const rpTop = () => `<div class="rp-top"><h1>Battles</h1><div class="seg" role="group" aria-label="Battles view">
   <button data-act="rp-tab" data-v="list" aria-pressed="${RP.tab === 'list'}">Battles</button><button data-act="rp-tab" data-v="trends" aria-pressed="${RP.tab === 'trends'}">Trends</button><button data-act="rp-tab" data-v="ships" aria-pressed="${RP.tab === 'ships'}">Ships</button><button data-act="rp-tab" data-v="maps" aria-pressed="${RP.tab === 'maps'}">Maps</button><button data-act="rp-tab" data-v="session" aria-pressed="${RP.tab === 'session'}">Session</button></div></div>`;
 function rpTrendsView() {
   if (rpTrendsNeedWork()) rpTrendsPrepare();
@@ -564,8 +602,7 @@ function rpView() {
     .replace(`value="${sel}"`, `value="${sel}" selected`);
   const meP = cur.P.get(m.me), badge = m.result ? `<span class="in-badge ${m.result}">${m.result === 'win' ? 'Victory' : m.result === 'loss' ? 'Defeat' : 'Draw'}</span>` : '';
   const kind = /^random|^pvp$/i.test(m.gameType || m.mode) ? 'Random battle' : tidyName(String(m.gameType || m.mode || 'Battle').replace(/([a-z])([A-Z])/g, '$1 $2'));
-  const top = `<p><button class="btn quiet" data-act="rp-back">All replays</button></p>
-    <div class="who"><div><h1>${badge}${esc(m.mapName)}</h1>
+  const top = `<div class="who"><div><h1>${badge}${esc(m.mapName)}</h1>
       <p class="who-meta">${meP ? `<span>${esc(pname(meP))}, ${esc(pship(meP))}</span>` : ''}<span>${esc(kind)}</span>${m.common && m.common.scenario_name ? `<span>${esc(tidyName(m.common.scenario_name))}</span>` : ''}<span>Game ${esc(m.ver)}</span><span>${esc(rpDate(m.date))}</span></p></div>
       <div class="seg" role="group" aria-label="Battle view">${[['score', 'Scoreboard'], ['replay', 'Replay'], ['builds', 'Builds'], ['armor', 'Armour'], ['compare', 'Compare two players']].map(x => `<button data-act="rp-btab" data-v="${x[0]}" aria-pressed="${RP.btab === x[0]}">${x[1]}</button>`).join('')}</div></div>`;
   if (RP.btab === 'replay') return top + rvTab(cur);
@@ -1197,10 +1234,12 @@ function shView() {
 }
 
 /* ---------- wiring ---------- */
-async function rpOpenId(id) {
+async function rpOpenId(id, view, quiet) {
   const a = await DB.get('rp:' + id);
-  if (rpKnown(a)) rpOpen(a); else { RP.list = RP.list.filter(x => x.id !== id); await DB.set('rp:index', RP.list); render(); }
+  if (rpKnown(a)) rpOpen(a, view, quiet);
+  else { RP.list = RP.list.filter(x => x.id !== id); await DB.set('rp:index', RP.list); frClose(tabId('battle', id)); render(); }      // its summary is gone: so is its row and its tab
 }
+function rpChooseFolder() { return DESK.chooseFolder().then(async s => { RP.desk.folder = s.folder; RP.desk.note = ''; await rpDeskRefresh(); rpDeskUpgrade(); frDraw(); }); }
 async function rpSample() {
   RP.errors = []; RP.pending = 1; RP.status = 'Loading the sample battle'; rpStatus();
   try {
@@ -1212,20 +1251,18 @@ async function rpSample() {
   } catch (e) { RP.pending = 0; RP.errors = ['The sample battle (replay/sample.json) is missing from this installation.']; rpStatus(); }
 }
 document.addEventListener('click', e => {
-  const t = e.target.closest('[data-act^="rp-"],[data-act^="rv-"],[data-act^="sh-"],[data-act="view"]');
+  const t = e.target.closest('[data-act^="rp-"],[data-act^="rv-"],[data-act^="sh-"]');
   if (!t) return;
   const act = t.dataset.act, v = t.dataset.v;
-  if (act === 'view') setView(v);
-  else if (act === 'rp-add') $('#rp-file').click();
+  if (act === 'rp-add') $('#rp-file').click();
   else if (act === 'rp-sample') rpSample();
-  else if (act === 'rp-folder') DESK.chooseFolder().then(async s => { RP.desk.folder = s.folder; RP.desk.note = ''; await rpDeskRefresh(); rpDeskUpgrade(); });
+  else if (act === 'rp-folder') rpChooseFolder();
   else if (act === 'rp-import') rpDeskImport(rpDeskWaiting().slice(0, v === 'all' ? Infinity : 10), false);
   else if (act === 'rp-stop') { if (RP.desk.queued.size) { RP.desk.stop = true; render(); } }
   else if (act === 'rp-tab') { RP.tab = ['trends', 'ships', 'maps', 'session'].includes(v) ? v : 'list'; LS.set('rpTab', RP.tab); render(); }
   else if (act === 'rp-trange') { RP.trend.range = v; LS.set('rpRange', v); render(); }
-  else if (act === 'rp-back') { RP.playing = false; RP.cur = null; render(); }
   else if (act === 'rp-btab') { RP.playing = false; RP.btab = ['replay', 'builds', 'armor', 'compare'].includes(v) ? v : 'score'; LS.set('rpBtab', RP.btab); render(); }
-  else if (act === 'rp-cmp') { RP.b = +v; RP.btab = 'compare'; LS.set('rpBtab', 'compare'); render(); window.scrollTo(0, 0); }
+  else if (act === 'rp-cmp') { RP.b = +v; RP.btab = 'compare'; LS.set('rpBtab', 'compare'); render(); frTop(); }
   else if (act === 'rp-play') rpPlay(!RP.playing);
   else if (act === 'sh-view') { SH.view = v === 'matrix' ? 'matrix' : 'stats'; LS.set('shView', SH.view); render(); }
   else if (act === 'sh-sort') { SH.sort = SH.sort.k === v ? { k: v, d: -SH.sort.d } : { k: v, d: v === 'name' ? 1 : -1 }; render(); }
@@ -1237,6 +1274,7 @@ document.addEventListener('click', e => {
     RP.list = RP.list.filter(x => x.id !== v); DB.set('rp:index', RP.list); DB.del('rp:' + v); DB.del('rp:tr:' + v); DB.del('rp:ros:' + v); DB.del('rp:sh:' + v); DB.del('rp:hm:' + v); if (SH.recs) SH.recs.delete(v); if (HM.recs) HM.recs.delete(v); if (typeof MT !== 'undefined') MT.met = null;
     if (RP.trends) RP.trends.delete(v);
     if (gone) rpDismiss(gone.file, true);
+    frClose(tabId('battle', v));
     render();
   }
   else if (act === 'rv-who') { RP.rv.who = v; RP.rv.i = 0; render(); $('#rp-review').scrollIntoView({ block: 'start' }); }
@@ -1286,9 +1324,5 @@ document.addEventListener('pointerdown', e => { const svg = e.target.closest && 
 document.addEventListener('dragover', e => { if (state.view === 'replays') e.preventDefault(); });
 document.addEventListener('drop', e => {
   if (state.view !== 'replays' || !e.dataTransfer || !e.dataTransfer.files.length) return;
-  e.preventDefault(); RP.cur = null; render(); rpAddFiles(e.dataTransfer.files);
+  e.preventDefault(); frShow('battles'); rpAddFiles(e.dataTransfer.files);
 });
-function setView(v) {
-  state.view = v === 'replays' || v === 'match' ? v : 'stats';
-  if (state.view !== 'stats') rpBoot().then(render); else render();
-}

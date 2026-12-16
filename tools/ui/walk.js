@@ -1,0 +1,298 @@
+#!/usr/bin/env node
+// A walk through the frame, done by a script: what each phase's by-hand list asks for, with the page
+// served as shots.js serves it and Wargaming's API answered from here, so no application ID, no game
+// and no network are needed.
+//
+//   node tools/ui/walk.js            every step
+//   node tools/ui/walk.js restart    the steps with "restart" in their name
+//   node tools/ui/walk.js --list     the step names
+//   node tools/ui/walk.js --out dir  also saves a picture of where each step ended
+//
+// Each step starts from a freshly opened page with nothing stored. Exits with 1 when a step does not
+// hold, or the page logs an error. Needs Playwright, like shots.js.
+'use strict';
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { serve, bridge } = require('./shots');
+
+const ROOT = path.join(__dirname, '..', '..');
+const SAMPLE = JSON.parse(fs.readFileSync(path.join(ROOT, 'replay', 'sample.json'), 'utf8'));
+const SHIPS = Array.from({ length: 60 }, (_, i) => 4000000000 + i * 1048576);
+const NAMES = ['Alpha', 'Bravo', 'Charlie'].concat(Array.from({ length: 13 }, (_, i) => 'Player_' + String(i + 1).padStart(2, '0')));
+const ACCOUNTS = new Map(NAMES.map((nick, i) => [1001 + i, { nick, battles: 100 + i * 10 }]));
+const idOf = nick => [...ACCOUNTS].find(([, a]) => a.nick.toLowerCase() === String(nick).toLowerCase());
+
+/* ---------- Wargaming, answered from here ---------- */
+// slow: account ids whose stats take a while. broken: ids Wargaming refuses. asked: every request, as 'path id'.
+function api(world) {
+  return async route => {
+    const url = new URL(route.request().url()), q = url.searchParams, what = url.pathname.replace(/^\/wows\/|\/$/g, ''), id = +q.get('account_id');
+    const send = body => route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(body) });
+    const ok = data => send({ status: 'ok', meta: { count: 1, page_total: 1 }, data });
+    world.asked.push(`${what} ${id || q.get('search') || ''}`.trim());
+    world.hosts.add(url.hostname);
+    if (what === 'encyclopedia/ships') return ok(Object.fromEntries(SHIPS.map((s, i) => [s, { name: 'Ship ' + (i + 1), tier: 5 + i % 6, type: ['Destroyer', 'Cruiser', 'Battleship'][i % 3], nation: 'usa' }])));
+    if (what === 'account/list') {
+      const text = String(q.get('search') || '').toLowerCase(), exact = q.get('type') === 'exact';
+      return ok([...ACCOUNTS].filter(([, a]) => exact ? text.split(',').includes(a.nick.toLowerCase()) : a.nick.toLowerCase().startsWith(text)).map(([k, a]) => ({ account_id: k, nickname: a.nick })));
+    }
+    const a = ACCOUNTS.get(id);
+    if (!a || world.broken.has(id)) return send({ status: 'error', error: { code: 407, message: 'ACCOUNT_NOT_AVAILABLE', field: 'account_id' } });
+    const n = a.battles, pvp = { battles: n, wins: Math.round(n * 0.55), damage_dealt: n * 60000, frags: n, xp: n * 1500, survived_battles: Math.round(n * 0.4), max_damage_dealt: 200000, max_frags_battle: 5, max_xp: 3000, planes_killed: 0 };
+    if (what === 'account/info') return ok({ [id]: { account_id: id, nickname: a.nick, created_at: 1500000000, last_battle_time: 1780000000, hidden_profile: false, statistics: { pvp } } });
+    if (what === 'ships/stats') {
+      if (world.slow.has(id)) await new Promise(r => setTimeout(r, 1200));
+      return ok({ [id]: [{ ship_id: SHIPS[id % 50], last_battle_time: 1780000000, pvp, pvp_solo: pvp, pvp_div2: {}, pvp_div3: {} }] });
+    }
+    if (what === 'clans/accountinfo') return ok({ [id]: { clan: { tag: 'WALK', name: 'Walk clan' } } });
+    return ok({ [id]: null });                       // account/statsbydate: no daily history
+  };
+}
+
+/* ---------- reading the page ---------- */
+const tabs = page => page.$$eval('#fr-open .fr-tab', els => els.map(e => (e.getAttribute('aria-selected') === 'true' ? '*' : '') + e.querySelector('.nm').textContent));
+const showing = page => page.$eval('.fr-strip .fr-tab[aria-selected="true"]', e => e.dataset.v);
+const title = page => page.$eval('#app h1', e => e.textContent).catch(() => '');
+const loaded = (page, nick) => page.waitForFunction(n => { const h = document.querySelector('#app h1'); return h && h.textContent.includes(n) && document.querySelector('[data-act="tab"]'); }, nick);
+const tabOf = id => `#fr-open .fr-tab[data-v="${id}"]`;
+const pin = id => `#fr-pins .fr-tab[data-v="${id}"]`;
+const find = async (page, text) => { await page.keyboard.press('Control+k'); await page.keyboard.type(text); await page.keyboard.press('Enter'); };
+const player = async (page, nick) => { await find(page, nick); await loaded(page, nick); };
+// A battle that has just finished: the watcher's message, with the analysis answered by the sample battle.
+const finished = (page, recorder) => page.evaluate(([sample, name]) => {
+  const a = JSON.parse(sample);
+  a.id = 'walk|' + name; a.file = 'walk.wowsreplay';
+  a.players.find(p => p.e === a.meta.me).name = name;
+  window.rpAnalyze = async () => a;
+  window.walkNew({ name: 'walk.wowsreplay', rel: 'walk.wowsreplay', mtime: Date.now(), size: 5000 });
+}, [JSON.stringify(SAMPLE), recorder]);
+const battle = async page => { await page.setInputFiles('#rp-file', path.join(ROOT, 'replay', 'sample.json')); await page.locator('[data-act="rp-btab"][data-v="score"]').first().waitFor(); };
+const same = (got, want, what) => { if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error(`${what}: ${JSON.stringify(got)}, not ${JSON.stringify(want)}`); };
+
+/* ---------- the steps ---------- */
+const STEPS = [
+  ['two players loading at once', async (page, world) => {
+    world.slow.add(idOf('Alpha')[0]);
+    await find(page, 'Alpha');
+    await page.locator(tabOf('p:na:1001')).waitFor();
+    await player(page, 'Bravo');                                   // opened while Alpha is still on its way
+    same(await tabs(page), ['Alpha', '*Bravo'], 'tabs with the second player open');
+    await page.waitForTimeout(1800);                               // Alpha's answer arrives now
+    same(await title(page), '[WALK]Bravo', 'the tab showing when the slow answer came');
+    await page.locator(tabOf('p:na:1001')).click();
+    await loaded(page, 'Alpha');
+    same(await page.$eval('.stat b', e => e.textContent.trim()), '100', 'Alpha\'s battles in Alpha\'s tab');
+    await page.locator(tabOf('p:na:1002')).click();
+    same(await page.$eval('.stat b', e => e.textContent.trim()), '110', 'Bravo\'s battles in Bravo\'s tab');
+  }],
+  ['a battle finishing while a player tab shows', async (page, world) => {
+    await player(page, 'Alpha'); await player(page, 'Bravo');
+    await page.locator(tabOf('p:na:1001')).click(); await loaded(page, 'Alpha');
+    await page.clock.install();
+    const before = world.asked.filter(x => x === 'account/info 1002').length;
+    await finished(page, 'Bravo');
+    await page.locator(pin('battles') + ' .n').waitFor();
+    same(await page.$eval(pin('battles') + ' .n', e => e.textContent), '1', 'the Battles count');
+    same([await showing(page), await title(page)], ['p:na:1001', '[WALK]Alpha'], 'the tab showing after the battle was added');
+    await page.clock.fastForward(50000);                           // Wargaming has caught up: the recorder's tab refreshes where it is
+    await page.waitForTimeout(600);
+    same(world.asked.filter(x => x === 'account/info 1002').length, before + 1, 'refreshes of the player who recorded it');
+    same(world.asked.filter(x => x === 'account/info 1001').length, 1, 'refreshes of the other player');
+    same([await showing(page), await tabs(page)], ['p:na:1001', ['*Alpha', 'Bravo']], 'tabs after the refresh');
+  }],
+  ['closing tabs', async page => {
+    await player(page, 'Alpha'); await player(page, 'Bravo'); await player(page, 'Charlie');
+    await page.locator(tabOf('p:na:1002')).click();
+    await page.locator(tabOf('p:na:1002') + ' .fr-x').click();
+    same(await tabs(page), ['Alpha', '*Charlie'], 'the tab to the right shows');
+    await page.keyboard.press('Control+w');
+    same(await tabs(page), ['*Alpha'], 'then the one to the left');
+    await page.locator(tabOf('p:na:1001')).click({ button: 'middle' });
+    same([await tabs(page), await showing(page)], [[], 'home'], 'the last player closed leaves Home');
+    await page.keyboard.press('Control+w');
+    same(await showing(page), 'home', 'a pinned tab does not close');
+  }],
+  ['restart brings the tabs back', async page => {
+    await player(page, 'Alpha'); await battle(page);
+    await page.locator('[data-act="rp-btab"][data-v="replay"]').first().click();
+    await player(page, 'Bravo');
+    same(await tabs(page), ['Alpha', 'Two Brothers', '*Bravo'], 'tabs before the restart');
+    await page.reload();
+    await loaded(page, 'Bravo');
+    same(await tabs(page), ['Alpha', 'Two Brothers', '*Bravo'], 'tabs after the restart');
+    await page.locator('#fr-open .fr-tab', { hasText: 'Two Brothers' }).click();
+    await page.locator('[data-act="rp-btab"][data-v="replay"][aria-pressed="true"]').first().waitFor();       // on the screen it was left on
+    await page.locator(tabOf('p:na:1001')).click();
+    await loaded(page, 'Alpha');
+    await page.keyboard.press('Control+,');
+    await page.locator('#s-start button[data-v="home"]').click();
+    await page.locator('#s-save').click();
+    await page.reload();
+    await page.locator('[data-act="open"]').first().waitFor();                                                 // Home's list of players opened before
+    same([await tabs(page), await showing(page)], [[], 'home'], 'with "Home only" chosen');
+  }],
+  ['a player that does not load keeps its tab', async (page, world) => {
+    world.broken.add(idOf('Charlie')[0]);
+    await find(page, 'Charlie');
+    await page.locator('[data-act="refresh"]', { hasText: 'Try again' }).waitFor();
+    same([await tabs(page), await page.locator('.banner.err').count()], [['*Charlie'], 1], 'the tab and its error');
+    await player(page, 'Alpha');
+    same(await page.locator('.banner.err').count(), 0, 'no error in the other player\'s tab');
+    world.broken.clear();
+    await page.locator(tabOf('p:na:1003')).click();                 // going back to it tries again
+    await loaded(page, 'Charlie');
+    same(await page.locator('.banner.err').count(), 0, 'the error once it loaded');
+    await find(page, 'Nobody_Here');
+    await page.locator('#suggest .hint', { hasText: 'No player with that name' }).waitFor();
+    same(await tabs(page), ['*Charlie', 'Alpha'], 'a name nobody has opens no tab');
+  }],
+  ['twelve tabs at most', async page => {
+    for (let i = 1; i <= 13; i++) await player(page, 'Player_' + String(i).padStart(2, '0'));
+    const open = await tabs(page);
+    same([open.length, open[0], open[11]], [12, 'Player_02', '*Player_13'], 'the tab shown longest ago made room');
+    same(await page.evaluate(() => { const s = document.querySelector('.fr-strip'); return s.scrollWidth <= s.clientWidth + 1 && s.getBoundingClientRect().height < 45; }), true, 'the strip stays on one line');
+  }],
+  ['shortcuts', async page => {
+    await player(page, 'Alpha'); await player(page, 'Bravo');
+    const go = async (keys, want) => { await page.keyboard.press(keys); same(await showing(page), want, keys); };
+    await go('Control+1', 'home'); await go('Control+2', 'battles'); await go('Control+3', 'match'); await go('Control+4', 'p:na:1001'); await go('Control+9', 'p:na:1002');
+    await go('Control+Tab', 'home'); await go('Control+Shift+Tab', 'p:na:1002');
+    await page.keyboard.press('Control+k');
+    same(await page.evaluate(() => document.activeElement.id), 'q', 'Ctrl K puts the cursor in the find box');
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Control+,');
+    same(await page.$eval('#settings', d => d.open), true, 'Ctrl comma opens Settings');
+    await page.keyboard.press('Control+2');
+    same(await showing(page), 'p:na:1002', 'no tab changes behind Settings');
+    await page.keyboard.press('Control+,');
+    same(await page.$eval('#settings', d => d.open), false, 'Ctrl comma closes Settings');
+  }],
+  ['a tab comes back as it was left', async page => {
+    await battle(page);
+    await page.locator('[data-act="rp-btab"][data-v="compare"]').first().click();
+    await page.$eval('#fr-main', el => { el.scrollTop = 400; });
+    const picked = await page.$eval('#rp-b', el => { el.selectedIndex = (el.selectedIndex + 3) % el.options.length; el.dispatchEvent(new Event('change', { bubbles: true })); return el.value; });
+    await page.$eval('#fr-main', el => { el.scrollTop = 400; });
+    await page.locator(pin('battles')).click();
+    await page.locator('.lib-row').first().waitFor();
+    same(await page.$eval('#fr-main', el => el.scrollTop), 0, 'the list starts at its top');
+    await page.locator('.lib-row').first().click();
+    await page.locator('#rp-b').waitFor();
+    same([await page.$eval('#rp-b', el => el.value), await page.$eval('#fr-main', el => el.scrollTop)], [picked, 400], 'the player picked and the place in the pane');
+    same(await tabs(page), ['*Two Brothers'], 'the battle has one tab however often it is opened');
+  }],
+  ['the sample player', async page => {
+    await battle(page);
+    await page.evaluate(() => window.loadDemo());
+    same([await tabs(page), await page.locator('#fr-status', { hasText: 'Sample data' }).count()], [['Two Brothers', '*Sample_Captain'], 1], 'the sample in a tab of its own');
+    await page.reload();
+    await page.locator('#fr-open .fr-tab').first().waitFor();
+    same(await tabs(page), ['Two Brothers'], 'the sample is not kept for the next start');
+    await page.evaluate(() => window.loadDemo());
+    await player(page, 'Alpha');
+    same([await tabs(page), await page.locator('#fr-status', { hasText: 'Sample data' }).count()], [['Two Brothers', '*Alpha'], 0], 'a real player closes the sample');
+    same(await page.$eval(tabOf('p:na:1001') + ' .fr-sq', e => !!e.getAttribute('style')), true, 'the real averages are back: the tab has its rating colour');
+  }],
+  ['the find box', async (page, world) => {
+    await battle(page);
+    await page.keyboard.press('Control+k'); await page.keyboard.type('alp');
+    await page.locator('#suggest button[data-act="pick"]').waitFor();
+    await page.keyboard.press('ArrowDown'); await page.keyboard.press('Enter');             // down into the list, and open what is there
+    await loaded(page, 'Alpha');
+    same([await page.$eval('#q', e => e.value), await page.$eval('#suggest', e => e.hidden)], ['', true], 'the box once something was opened');
+    await page.keyboard.press('Control+k'); await page.keyboard.type('two b');
+    await page.locator('#suggest button[data-act="rp-open"]').click();
+    await page.locator('#fr-open .fr-tab[aria-selected="true"]', { hasText: 'Two Brothers' }).waitFor();
+    await page.keyboard.press('Control+k'); await page.keyboard.type('recorder');
+    await page.locator('#suggest button[data-act="open-rp"]').click();
+    await loaded(page, 'Recorder');
+    same(await tabs(page), ['Two Brothers', 'Alpha', '*Recorder'], 'a battle, a player from Wargaming and one counted from replays');
+    same(world.asked.filter(x => x.startsWith('account/list')), ['account/list alp'], 'what Wargaming was asked for names');
+  }],
+  ['Settings', async (page, world) => {
+    await page.keyboard.press('Control+,');
+    same(await page.evaluate(() => [document.activeElement.id, document.querySelector('#s-app').type]), ['s-app', 'password'], 'the application ID field at first');
+    await page.locator('#s-show').click();
+    same(await page.$eval('#s-app', e => e.type), 'text', 'after Show');
+    await page.locator('#s-region button[data-v="eu"]').click(); await page.locator('#s-theme button[data-v="light"]').click();
+    same(await page.$eval('#fr-set', e => e.textContent), 'NA · Settings', 'nothing changes before Save');
+    await page.locator('#s-save').click();
+    await page.locator('#fr-set', { hasText: 'EU' }).waitFor();
+    same(await page.evaluate(() => document.documentElement.dataset.theme), 'light', 'the colours chosen');
+    await page.keyboard.press('Control+,');
+    await page.locator('#s-region button[data-v="asia"]').click(); await page.locator('#s-close').click();
+    await page.reload();
+    await page.locator('#fr-set', { hasText: 'EU' }).waitFor();                           // Cancel dropped Asia; EU and the colours were kept
+    same(await page.evaluate(() => document.documentElement.dataset.theme), 'light', 'the colours after a restart');
+    await player(page, 'Alpha');
+    same([...world.hosts], ['api.worldofwarships.eu'], 'the server asked');
+    same(await showing(page), 'p:eu:1001', 'the player\'s tab');
+  }],
+  ['Clear saved stats', async page => {
+    await player(page, 'Alpha'); await battle(page);
+    await page.keyboard.press('Control+,');
+    await page.locator('#s-clear').click();
+    await page.locator('#s-clear', { hasText: 'Cleared' }).waitFor();
+    await page.locator('#s-close').click();
+    same([await tabs(page), await showing(page), await page.locator('#fr-pins .fr-tab').count(), await page.locator(pin('battles') + ' .n').count()], [[], 'home', 3, 0], 'after Clear');
+    await page.reload();
+    await page.locator(pin('home')).waitFor();
+    same(await tabs(page), [], 'and after the next start');
+  }],
+];
+
+async function main() {
+  const args = process.argv.slice(2), at = args.indexOf('--out'), out = at < 0 ? '' : path.resolve(args.splice(at, 2)[1] || '.');
+  if (args.includes('--list')) { console.log(STEPS.map(s => s[0]).join('\n')); return 0; }
+  const steps = STEPS.filter(s => s[0].includes(args[0] || ''));
+  if (!steps.length) throw new Error(`no step has "${args[0]}" in its name; --list shows them`);
+  if (out) fs.mkdirSync(out, { recursive: true });
+  let chromium;
+  try { ({ chromium } = require('playwright')); }
+  catch (e) { throw new Error('Playwright is not installed. Run: npm install --no-save playwright && npx playwright install chromium'); }
+
+  const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'decklog-walk-'));
+  fs.writeFileSync(path.join(userData, 'expected.json'), JSON.stringify({ time: Math.round(Date.now() / 1000),
+    data: Object.fromEntries(SHIPS.map(s => [s, { average_damage_dealt: 50000, average_frags: 0.8, win_rate: 50 }])) }));
+  const server = await serve(userData), base = `http://127.0.0.1:${server.address().port}`;
+  const browser = await chromium.launch();
+  let failed = 0;
+  try {
+    for (const [name, step] of steps) {
+      const context = await browser.newContext({ viewport: { width: 1320, height: 900 }, locale: 'en-US' });
+      const page = await context.newPage(), world = { slow: new Set(), broken: new Set(), asked: [], hosts: new Set() }, heard = [];
+      page.on('console', m => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) heard.push('console: ' + m.text()); });
+      page.on('pageerror', e => heard.push('error: ' + e.message));
+      page.setDefaultTimeout(10000);
+      await context.route(/^https:\/\/api\.worldofwarships\.(com|eu|asia)\//, api(world));
+      await page.addInitScript(bridge, { folder: 'C:\\Games\\World_of_Warships\\replays', version: 'walk' });
+      await page.addInitScript(() => {
+        const desk = window.decklogDesktop;
+        desk.onNewReplay = fn => { window.walkNew = fn; };
+        desk.readReplay = async () => new Uint8Array(2048);
+        if (!localStorage.getItem('decklog:appId')) localStorage.setItem('decklog:appId', JSON.stringify('0'.repeat(32)));
+      });
+      let why = '';
+      try {
+        await page.goto(base + '/');
+        await page.locator(pin('home')).waitFor();
+        await step(page, world);
+        if (heard.length) why = heard.join('; ');
+      } catch (e) { why = String(e.message).split('\n')[0]; }
+      if (out) await page.screenshot({ path: path.join(out, name.toLowerCase().replace(/[^a-z0-9]+/g, '-') + '.png') }).catch(() => {});
+      console.log(`${why ? 'FAILED' : 'ok    '}  ${name}${why ? '\n        ' + why : ''}`);
+      if (why) failed++;
+      await context.close();
+    }
+  } finally {
+    await browser.close();
+    server.close();
+    fs.rmSync(userData, { recursive: true, force: true });
+  }
+  return failed ? 1 : 0;
+}
+
+if (require.main === module) main().then(code => { process.exitCode = code; }, e => { console.error(e.message); process.exitCode = 2; });
+module.exports = { STEPS: STEPS.map(s => s[0]) };

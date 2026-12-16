@@ -3,8 +3,8 @@
    Talks straight to Wargaming's public API; nothing sits in between,
    which is why it is quick. Personal Rating uses the formula and expected
    values published by WoWS Numbers (wows-numbers.com), which the desktop
-   shell downloads. Loaded after calc.js and before replays.js; the three
-   files share one global scope.
+   shell downloads. Loaded after calc.js and before frame.js and replays.js;
+   the files share one global scope.
    ===================================================================== */
 'use strict';
 
@@ -121,9 +121,7 @@ const state = {
   appId: LS.get('appId', ''),
   theme: LS.get('theme', 'auto'),
   region: LS.get('region', 'na'),
-  view: 'stats',         // 'stats', 'replays' or 'match'
-  mode: 'all',
-  tab: LS.get('tab', 'overview'),
+  view: 'stats',         // 'stats', 'replays' or 'match': what the tab showing draws (set by frame.js)
   auto: LS.get('auto', false),
   ships: new Map(),      // ship_id -> {n, t, y, c}
   shipsAt: 0,
@@ -132,25 +130,32 @@ const state = {
   sample: new Map(),     // Map ship_id -> [accounts, battles, spotting, potential, objectives]: what Deck Rating's extra averages are made from
   seen: new Set(),       // 'region:account id' of every account already in the sample
   extra: new Map(),      // Map ship_id -> [spotting, potential, objectives] per battle, from the sample
-  player: null,
-  stale: false,
-  loading: false,
-  error: null,
-  demo: false,
-  snaps: [],
-  baseT: null,
-  sort: { k: 'b', d: -1 },
-  filter: { q: '', type: '', tier: '', min: 1 },
-  open: null,
-  dayPick: null,
+  demo: false,           // the sample player is open: ships and expected are made up until its tab closes
   trendMetric: LS.get('trendMetric', 'wr'),
   trendRange: String(LS.get('trendRange', '27')),
   trendSrc: LS.get('trendSrc', 'wg'),      // 'wg': Wargaming's daily history, 'rp': this player's own replays
-  sess: null,            // { t: snapshot the session counts from, at: when it was started by hand }, or null for automatic
-  ms: null,
+  ctx: null,             // what the tab showing holds; the fields below read and write it
 };
 if (!REGIONS[state.region]) state.region = 'na';
-if (!TABS[state.tab]) state.tab = 'overview';
+// Every player tab has a context of its own: the player, how far its load has got, and what was picked
+// on its screens. Home has one too, with no player in it. state.ctx is the one whose tab shows, and
+// state.player, state.loading and the rest are that context's fields, so code that draws the tab showing
+// reads them as before. Code that loads a player writes to the player's own context, which may not be
+// the one showing by the time an answer arrives.
+const CTX = ['player', 'stale', 'loading', 'error', 'snaps', 'baseT', 'open', 'dayPick', 'sess', 'ms', 'mode', 'tab', 'sort', 'filter'];
+function ctxNew(tab) {
+  return {
+    id: '', seq: 0,        // its tab, and a count of the loads started for it: an answer to an older load is dropped
+    player: null, stale: false, loading: false, error: null,
+    snaps: [], baseT: null,
+    sess: null,            // { t: snapshot the session counts from, at: when it was started by hand }, or null for automatic
+    ms: null,
+    mode: 'all', tab: TABS[tab] ? tab : TABS[LS.get('tab')] ? LS.get('tab') : 'overview',
+    sort: { k: 'b', d: -1 }, filter: { q: '', type: '', tier: '', min: 1 }, open: null, dayPick: null,
+  };
+}
+state.ctx = ctxNew();
+for (const k of CTX) Object.defineProperty(state, k, { enumerable: true, get() { return state.ctx[k]; }, set(v) { state.ctx[k] = v; } });
 
 class AppError extends Error {
   constructor(code, detail) { super(code); this.code = code; this.detail = detail; }
@@ -208,7 +213,7 @@ function explain(e) {
   if (c === 'SOURCE_NOT_AVAILABLE') return 'Wargaming’s API is not responding right now. Try again in a minute.';
   if (c === 'NETWORK') return 'Could not reach Wargaming’s API. Check the internet connection.';
   if (c === 'NOT_FOUND') return 'No player with that name on this server.';
-  if (c === 'NO_REPLAYS') return 'No analysed Random battles recorded by that player. Analyse some replays in the Replays view first.';
+  if (c === 'NO_REPLAYS') return 'No analysed Random battles recorded by that player. Analyse some of their replays in the Battles tab first.';
   if (c === 'NOT_ENOUGH_SEARCH_LENGTH') return 'Type at least 3 characters to search.';
   return 'Wargaming returned an error' + (c ? ` (${c})` : '') + '.';
 }
@@ -331,42 +336,58 @@ async function fetchPlayer(region, id) {
   };
 }
 
-let loadSeq = 0;
+// A player loads into its own tab and context (frPlayer, frame.js), which need not be the tab showing:
+// a second player can be opened while the first is still loading, and each answer lands where it belongs.
+// quiet refreshes a player that has a tab, without bringing that tab forward.
+const DEMO_KEY = 'demo';                // the sample player's tab
+// The sample player brings made-up ships and averages, so it and a real player are never open together.
+async function demoEnd() {
+  if (!state.demo) return;
+  state.demo = false; state.expected = null;
+  frClose(tabId('player', DEMO_KEY));
+  await bootShips(state.region);
+  await loadExpected();
+}
+// What a load needs to know about its context: is this still the newest load for it and its tab still open,
+// and a redraw that happens only while its tab is the one showing.
+const loadOf = c => { const seq = ++c.seq; return { live: () => seq === c.seq && frHas(c), draw: () => { if (frOn(c)) render(); } }; };
 async function openPlayer(region, id, nick, quiet) {
-  const seq = ++loadSeq;
-  if (!quiet) state.view = 'stats';
-  const sameShip = !state.demo && state.player && !state.player.pending && state.player.id === id && state.player.region === region;
-  if (state.demo) { state.demo = false; state.expected = null; state.player = null; await bootShips(region); loadExpected(); }
-  if (region !== state.region) { state.region = region; LS.set('region', region); $('#region').value = region; await bootShips(region); }
-  state.error = null;
-  if (!sameShip) {
-    state.open = null; state.dayPick = null; state.baseT = null; state.snaps = [];
-    state.sess = LS.get(`sess:${region}:${id}`, null);
+  if (state.demo) await demoEnd();
+  const c = frPlayer(`${region}:${id}`, nick, quiet);
+  if (!c) return;                          // quiet, and this player has no tab to refresh
+  const { live, draw } = loadOf(c), fresh = !c.player || c.player.pending;
+  if (!c.player) c.player = { region, id, nick, pending: true };
+  c.error = null; c.loading = true;
+  if (!quiet || fresh) draw(); else if (frOn(c)) renderStatus();
+  if (region !== state.region) { state.region = region; LS.set('region', region); await bootShips(region); if (!live()) return; }
+  if (fresh) {
+    c.sess = LS.get(`sess:${region}:${id}`, null);
     const cached = await DB.get(`player:${region}:${id}`);
-    if (seq !== loadSeq) return;
-    if (cached) { state.player = cached; state.stale = true; state.snaps = (await DB.get(`snaps:${region}:${id}`)) || []; }
-    else { state.player = { region, id, nick, pending: true }; }
+    if (!live()) return;
+    if (cached) {
+      c.player = cached; c.stale = true; c.snaps = (await DB.get(`snaps:${region}:${id}`)) || [];
+      if (!live()) return;
+      frName(c); draw();
+    }
   }
-  state.loading = true;
-  if (!quiet || !sameShip) render(); else renderStatus();
   try {
     const needShips = !state.ships.size ? refreshShips(region).catch(() => null) : null;
     const [p] = await Promise.all([fetchPlayer(region, id).then(keepHistory), needShips]);
-    if (seq !== loadSeq) return;
-    state.player = p; state.stale = false; state.ms = p.ms;
+    if (!live()) return;
+    c.player = p; c.stale = false; c.ms = p.ms;
     if (!p.hidden) drLearn(region, id, p.ships.map(s => ({ id: s.id, s: s.all, r: s.r.all })));
     DB.set(`player:${region}:${id}`, p);
     remember(p);
-    await recordSnapshot(p);
+    await recordSnapshot(c, p);
+    if (!live()) return;
     const unknown = p.ships.some(s => !state.ships.has(s.id));
-    if ((unknown && Date.now() - state.shipsAt > HOUR) || Date.now() - state.shipsAt > 7 * DAY) refreshShips(region).then(() => { if (seq === loadSeq) render(); }, () => {});
+    if ((unknown && Date.now() - state.shipsAt > HOUR) || Date.now() - state.shipsAt > 7 * DAY) refreshShips(region).then(() => { if (live()) draw(); }, () => {});
   } catch (e) {
-    if (seq !== loadSeq) return;
-    state.error = e;
-    if (state.player && state.player.pending) state.player = null;
+    if (!live()) return;
+    c.error = e;                           // a player that never loaded keeps its tab, with the reason and a way to try again
   }
-  state.loading = false;
-  if (!(quiet && state.view === 'replays')) render();
+  c.loading = false;
+  frName(c); draw();
 }
 /* ---------- a player counted from their own replays: no Wargaming request ---------- */
 // The same card as fetchPlayer builds, from the Random battles this player recorded and Deck Log has
@@ -378,24 +399,19 @@ const replayNames = () => {          // who recorded the analysed replays, most 
 };
 const reopenPlayer = (p, quiet) => p.replay ? openReplayPlayer(p.nick, quiet) : openPlayer(p.region, p.id, p.nick, quiet);
 async function openReplayPlayer(nick, quiet) {
-  const seq = ++loadSeq, region = state.region, id = 'rp:' + String(nick).toLowerCase();
-  if (!quiet) state.view = 'stats';
-  const same = !state.demo && state.player && !state.player.pending && state.player.id === id;
-  if (state.demo) { state.demo = false; state.expected = null; state.player = null; await bootShips(region); loadExpected(); }
-  state.error = null;
-  if (!same) {
-    state.open = null; state.dayPick = null; state.baseT = null;
-    state.sess = LS.get(`sess:${region}:${id}`, null);
-    state.snaps = (await DB.get(`snaps:${region}:${id}`)) || [];
-    if (seq !== loadSeq) return;
-    state.player = { region, id, nick, replay: true, pending: true };
-  }
-  state.loading = true;
-  if (!quiet || !same) render(); else renderStatus();
+  if (state.demo) await demoEnd();
+  const region = state.region, id = 'rp:' + String(nick).toLowerCase();
+  const c = frPlayer(id, nick, quiet);
+  if (!c) return;
+  const { live, draw } = loadOf(c), fresh = !c.player || c.player.pending;
+  if (!c.player) c.player = { region, id, nick, replay: true, pending: true };
+  c.error = null; c.loading = true;
+  if (!quiet || fresh) draw(); else if (frOn(c)) renderStatus();
   try {
+    if (fresh) { c.sess = LS.get(`sess:${region}:${id}`, null); c.snaps = (await DB.get(`snaps:${region}:${id}`)) || []; }
     await rpBoot();
     for (let i = 0; i < 3 && rpTrendsNeedWork(); i++) await rpTrendsPrepare();
-    if (seq !== loadSeq) return;
+    if (!live()) return;
     const got = replayBattles(nick);
     if (!got.recs.length) throw new AppError('NO_REPLAYS');
     const newest = got.recs.reduce((a, b) => (a.date > b.date ? a : b));
@@ -403,32 +419,35 @@ async function openReplayPlayer(nick, quiet) {
       region, id, nick: newest.name || nick, replay: true, clan: newest.clan ? { tag: newest.clan, name: newest.clan } : null,
       created: 0, hidden: false, days: [], left: { other: got.other, open: got.open }, at: Date.now(), ms: 0,
     });
-    state.player = p; state.stale = false; state.ms = null;
+    c.player = p; c.stale = false; c.ms = null;
     remember(p);
-    await recordSnapshot(p);
+    await recordSnapshot(c, p);
+    if (!live()) return;
   } catch (e) {
-    if (seq !== loadSeq) return;
-    state.error = e;
-    if (state.player && state.player.pending) state.player = null;
+    if (!live()) return;
+    c.error = e;
   }
-  state.loading = false;
-  if (!(quiet && state.view === 'replays')) render();
+  c.loading = false;
+  frName(c); draw();
 }
 function remember(p) {
   const list = LS.get('recent', []).filter(r => !(r.id === p.id && r.region === p.region));
   list.unshift(Object.assign({ region: p.region, id: p.id, nick: p.nick, tag: p.clan ? p.clan.tag : '' }, p.replay ? { replay: true } : null));
   LS.set('recent', list.slice(0, 8));
 }
+// A name typed in full: looked up before any tab opens, so a name nobody has leaves no tab behind.
+// What happens meanwhile, and what went wrong, is said under the find box.
 async function openByName(region, name) {
   const known = LS.get('recent', []).find(r => !r.replay && r.region === region && r.nick.toLowerCase() === name.toLowerCase());
-  if (known) return openPlayer(region, known.id, known.nick);
-  state.error = null; state.loading = true; state.player = { region, nick: name, pending: true }; render();
+  if (known) { findDone(); return openPlayer(region, known.id, known.nick); }
+  findSay(`<i class="spin"></i>Looking for ${esc(name)} on ${REGIONS[region].label}`);
   try {
     const r = await wg('account/list', { search: name, type: 'exact' }, region);
     const hit = r.data && r.data[0];
     if (!hit) throw new AppError('NOT_FOUND');
+    findDone();
     return openPlayer(region, hit.account_id, hit.nickname);
-  } catch (e) { state.loading = false; state.error = e; state.player = null; render(); }
+  } catch (e) { findSay(esc(explain(e))); }
 }
 
 /* ---------- daily history, kept on this device ---------- */
@@ -445,8 +464,8 @@ async function keepHistory(p) {
 }
 
 /* ---------- session tracking: local snapshots of per-ship totals ---------- */
-async function recordSnapshot(p) {
-  if (p.hidden) { state.snaps = []; return; }
+async function recordSnapshot(c, p) {
+  if (p.hidden) { c.snaps = []; return; }
   const key = `snaps:${p.region}:${p.id}`;
   let list = (await DB.get(key)) || [];
   const tot = p.ships.reduce((t, s) => add(t, s.all), Z());
@@ -458,12 +477,12 @@ async function recordSnapshot(p) {
     if (list.length > 60) {         // keep the newest 40, then one a day
       const old = list.slice(0, -40), keep = [];
       let day = '';
-      for (const s of old) { const d = new Date(s.t).toDateString(); if (d !== day || (state.sess && s.t === state.sess.t)) { keep.push(s); day = d; } }
+      for (const s of old) { const d = new Date(s.t).toDateString(); if (d !== day || (c.sess && s.t === c.sess.t)) { keep.push(s); day = d; } }
       list = keep.slice(-80).concat(list.slice(-40));
     }
     await DB.set(key, list);
   }
-  state.snaps = list;
+  c.snaps = list;
 }
 // A session started by hand counts from the totals on screen at that moment.
 function startSession(p) {
@@ -488,9 +507,10 @@ function sessionBases(p) {       // earlier snapshots that differ from what is o
 const app = $('#app');
 function modeShips(p) { return p.ships.filter(s => s[state.mode][0] > 0).map(s => ({ id: s.id, s: s[state.mode], r: s.r ? s.r[state.mode] : null, src: s })); }
 
-function render() {
-  document.querySelectorAll('.nav button').forEach(b => { if (b.dataset.v === state.view) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
-  $('#search').hidden = state.view !== 'stats';
+// The tab strip and status bar first (frame.js), then the tab showing, then the frame puts the pane's
+// scroll back where this tab had it.
+function render() { frDraw(); renderView(); frAfter(); }
+function renderView() {
   if (state.view === 'match') {
     $('#banner').innerHTML = ''; renderFoot();
     document.title = 'Match - Deck Log';
@@ -499,9 +519,10 @@ function render() {
   }
   if (state.view === 'replays') {
     $('#banner').innerHTML = ''; renderFoot();
-    document.title = RP.cur ? `${RP.cur.raw.meta.mapName} replay - Deck Log` : 'Replays - Deck Log';
+    const wait = RP.cur ? '' : frWaiting();          // a battle tab whose battle is still being read
+    document.title = RP.cur ? `${RP.cur.raw.meta.mapName} replay - Deck Log` : wait ? `${wait} - Deck Log` : 'Battles - Deck Log';
     RP.charts = {};
-    app.innerHTML = rpView();
+    app.innerHTML = wait ? `<div class="who"><div><h1>${esc(wait)}</h1><p class="who-meta"><span><i class="spin"></i>Opening the battle</span></p></div></div>` : rpView();
     rpStatus();
     return;
   }
@@ -509,7 +530,11 @@ function render() {
   const p = state.player;
   document.title = p && p.nick && !p.pending ? `${p.nick} - Deck Log` : 'Deck Log';
   if (!p) { app.innerHTML = emptyView(); return; }
-  if (p.pending) { app.innerHTML = state.error ? '' : `<div class="who"><div><h1>${esc(p.nick || 'Loading')}</h1><p class="who-meta"><span><i class="spin"></i>${p.replay ? 'Reading your replays' : 'Loading from Wargaming'}</span></p></div></div>`; return; }
+  if (p.pending) {
+    app.innerHTML = `<div class="who"><div><h1>${esc(p.nick || 'Loading')}</h1><p class="who-meta">${state.loading ? `<span><i class="spin"></i>${p.replay ? 'Reading your replays' : 'Loading from Wargaming'}</span>` : `<span>Not loaded</span><span>${p.replay ? 'From your replays' : REGIONS[p.region].label + ' server'}</span>`}</p></div>
+      ${state.loading ? '' : '<button class="btn" data-act="refresh">Try again</button>'}</div>`;
+    return;
+  }
   const items = p.hidden ? [] : modeShips(p);
   const tot = items.reduce((t, it) => add(t, it.s), Z());
   const d = derive(tot);
@@ -562,7 +587,7 @@ function renderStatus() {
 function renderBanner() {
   const el = $('#banner');
   let h = '';
-  if (state.demo) h += `<div class="banner"><p><b>Sample data.</b> These numbers are made up so you can look around.</p><button class="btn" data-act="settings">Add your application ID</button></div>`;
+  if (state.demo && state.player) h += `<div class="banner"><p><b>Sample data.</b> These numbers are made up so you can look around.</p><button class="btn" data-act="settings">Add your application ID</button></div>`;
   if (state.error) h += `<div class="banner err"><p>${esc(explain(state.error))}</p>${['NO_APP_ID', 'INVALID_APPLICATION_ID', 'INVALID_IP_ADDRESS', 'APPLICATION_IS_BLOCKED'].includes(state.error.code) ? '<button class="btn" data-act="settings">Open Settings</button>' : ''}</div>`;
   el.innerHTML = h;
 }
@@ -620,7 +645,7 @@ function emptyView() {
   const recent = LS.get('recent', []), names = replayNames().slice(0, 6);
   const mine = `<section class="empty"><h2>Stats from your replays</h2>${names.length
     ? `<p>No application ID needed: these cards are counted from the replays Deck Log has analysed.</p><div class="recent">${names.map(x => `<button class="btn" data-act="open-rp" data-nick="${esc(x.nick)}">${esc(x.nick)} <small>${plural(x.n, 'replay')}</small></button>`).join('')}</div>`
-    : '<p>Once some of your battles are analysed in the Replays view, your stats can be counted from them here with no application ID.</p>'}</section>`;
+    : '<p>Once some of your battles are analysed in the Battles tab, your stats can be counted from them here with no application ID.</p>'}</section>`;
   if (!state.appId) {
     return mine + `<section class="empty"><h2>Three steps to your full stats</h2>
       <p>Deck Log reads straight from Wargaming’s public API, so it needs a free application ID. It takes about two minutes.</p>
@@ -629,7 +654,7 @@ function emptyView() {
       <li>Copy the application ID into Settings here. It is saved on this computer only.</li></ol>
       <div class="acts"><button class="btn primary" data-act="settings">Open Settings</button><button class="btn" data-act="demo">Look around with sample data</button></div></section>`;
   }
-  return `<section class="empty"><h2>Find a player</h2><p>Type at least three letters of a name above. The last player you open loads automatically next time.</p>
+  return `<section class="empty"><h2>Find a player</h2><p>Type at least three letters of a name in the box at the top right, or press Ctrl K first. Each player opens in a tab of its own, and the tabs are there again next time.</p>
     ${recent.some(r => !r.replay) ? `<p style="margin-bottom:4px">Opened before</p><div class="recent">${recent.filter(r => !r.replay).map(r => `<button class="btn" data-act="open" data-region="${r.region}" data-id="${r.id}" data-nick="${esc(r.nick)}">${r.tag ? '[' + esc(r.tag) + '] ' : ''}${esc(r.nick)}</button>`).join('')}</div>` : ''}</section>` + (names.length ? mine : '');
 }
 
@@ -984,22 +1009,19 @@ function loadDemo() {
     if (rnd() < 0.62) { const n = 1 + Math.round(rnd() * 11), w = Math.round(n * (0.42 + rnd() * 0.3)); run = sub(run, [n, w, n * Math.round(60000 + rnd() * 45000), Math.round(n * (0.7 + rnd() * 0.8)), n * 1800, Math.round(n * 0.4)]); }
   }
   const big = list.slice().sort((a, b) => b.x[1] - a.x[1])[0];
-  state.demo = true; state.error = null; state.loading = false; state.stale = false;
+  state.demo = true;
   state.ships = ships; state.expected = expected;
-  state.player = { region: 'na', id: 1, nick: 'Sample_Captain', clan: { tag: 'DEMO', name: 'Sample clan' }, created: 1503000000, last: Math.round(Date.now() / 1000 - 1500),
+  const c = frPlayer(DEMO_KEY, 'Sample_Captain');
+  c.seq++; c.error = null; c.loading = false; c.stale = false;
+  c.player = { region: 'na', id: 1, nick: 'Sample_Captain', clan: { tag: 'DEMO', name: 'Sample clan' }, created: 1503000000, last: Math.round(Date.now() / 1000 - 1500),
     hidden: false, totals, ships: list, days, at: Date.now(), ms: 0,
     records: [['Most damage', big.x[1], big.id], ['Most kills', 7, list[3].id], ['Most base XP', 4410, list[0].id], ['Most planes shot down', 41, list[7].id]] };
-  state.snaps = [{ t: Date.now() - 2 * HOUR, tot: base.tot, ships: base.ships }];
-  state.sess = null; state.baseT = null; state.open = null; state.dayPick = null; state.ms = null;
-  render(); renderFoot();
+  c.snaps = [{ t: Date.now() - 2 * HOUR, tot: base.tot, ships: base.ships }];
+  c.sess = null; c.baseT = null; c.open = null; c.dayPick = null; c.ms = null;
+  frName(c); render(); renderFoot();
 }
 
 /* ---------- events ---------- */
-function openSettings() {
-  const d = $('#settings');
-  $('#s-app').value = state.appId; $('#s-theme').value = state.theme; $('#s-clear').textContent = 'Clear saved stats';
-  if (d.showModal) d.showModal(); else d.setAttribute('open', '');
-}
 function applyTheme() { if (state.theme === 'auto') document.documentElement.removeAttribute('data-theme'); else document.documentElement.setAttribute('data-theme', state.theme); }
 function renderFoot() { $('#speed').textContent = state.ms ? `Last refresh took ${state.ms} ms.` : ''; }
 
@@ -1008,12 +1030,12 @@ document.addEventListener('click', e => {
   if (!t) return;
   const act = t.dataset.act, v = t.dataset.v, p = state.player;
   if (act === 'settings') openSettings();
-  else if (act === 'demo') { $('#settings').close && $('#settings').open && $('#settings').close(); loadDemo(); }
+  else if (act === 'demo') loadDemo();
   else if (act === 'open') openPlayer(t.dataset.region, +t.dataset.id, t.dataset.nick);
   else if (act === 'open-rp') openReplayPlayer(t.dataset.nick);
   else if (act === 'refresh') { if (state.demo) return; if (p && !state.loading) reopenPlayer(p); }
   else if (act === 'mode') { state.mode = v; state.open = null; render(); }
-  else if (act === 'tab') { state.tab = v; LS.set('tab', v); document.querySelectorAll('.tab').forEach(b => b.setAttribute('aria-selected', b.dataset.v === v)); renderTab(); }
+  else if (act === 'tab') { state.tab = v; LS.set('tab', v); document.querySelectorAll('.tab').forEach(b => b.setAttribute('aria-selected', b.dataset.v === v)); renderTab(); frKeep(); }
   else if (act === 'sort') { state.sort = state.sort.k === v ? { k: v, d: -state.sort.d } : { k: v, d: v === 'name' ? 1 : -1 }; renderShipRows(); }
   else if (act === 'ship') { state.open = state.open === +v ? null : +v; renderShipRows(); }
   else if (act === 'day') { state.dayPick = v; renderTab(); }
@@ -1022,7 +1044,6 @@ document.addEventListener('click', e => {
   else if (act === 'trange') { state.trendRange = v; LS.set('trendRange', v); renderTab(); }
   else if (act === 'sess-new') { if (p && !p.pending && !p.hidden) { startSession(p); renderTab(); } }
   else if (act === 'sess-auto') { state.sess = null; state.baseT = null; if (p && !state.demo) LS.set(`sess:${p.region}:${p.id}`, null); renderTab(); }
-  else if (act === 'pick') { hideSuggest(); $('#q').value = ''; $('#q').blur(); openPlayer(state.region, +t.dataset.id, t.dataset.nick); }
 });
 document.addEventListener('keydown', e => {
   if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('tr.row')) { e.preventDefault(); e.target.click(); }
@@ -1038,77 +1059,7 @@ document.addEventListener('change', e => {
   else if (id === 'f-min') { state.filter.min = +v; renderShipRows(); }
   else if (id === 'base') { state.baseT = +v; renderTab(); }
   else if (id === 'auto') { state.auto = e.target.checked; LS.set('auto', state.auto); }
-  else if (id === 'region') { state.region = v; LS.set('region', v); bootShips(v); hideSuggest(); }
 });
-
-/* search box */
-const qEl = $('#q'), sugEl = $('#suggest');
-let sugTimer = null, sugSeq = 0, sugList = [];
-function hideSuggest() { sugEl.hidden = true; sugEl.innerHTML = ''; sugList = []; }
-qEl.addEventListener('input', () => {
-  clearTimeout(sugTimer);
-  const q = qEl.value.trim();
-  if (q.length < 3 || !state.appId) { hideSuggest(); return; }
-  sugTimer = setTimeout(async () => {
-    const seq = ++sugSeq;
-    try {
-      const r = await wg('account/list', { search: q, limit: 8 });
-      if (seq !== sugSeq || qEl.value.trim() !== q) return;
-      sugList = r.data || [];
-      sugEl.innerHTML = sugList.length ? sugList.map(x => `<li><button type="button" data-act="pick" data-id="${x.account_id}" data-nick="${esc(x.nickname)}">${esc(x.nickname)}</button></li>`).join('') : `<li class="hint">No player starts with “${esc(q)}” on ${REGIONS[state.region].label}.</li>`;
-      sugEl.hidden = false;
-    } catch (err) { if (seq === sugSeq) { sugEl.innerHTML = `<li class="hint">${esc(explain(err))}</li>`; sugEl.hidden = false; } }
-  }, 220);
-});
-qEl.addEventListener('keydown', e => {
-  if (e.key !== 'Enter') return;
-  e.preventDefault();
-  const q = qEl.value.trim();
-  if (!q) return;
-  if (!state.appId) {                 // no Wargaming search: a name that recorded analysed replays still opens
-    const own = replayNames().find(x => x.nick.toLowerCase() === q.toLowerCase());
-    if (own) { qEl.value = ''; qEl.blur(); openReplayPlayer(own.nick); } else { state.error = new AppError('NO_APP_ID'); renderBanner(); }
-    return;
-  }
-  const hit = sugList.find(x => x.nickname.toLowerCase() === q.toLowerCase()) || sugList[0] || null;
-  hideSuggest(); qEl.value = ''; qEl.blur();
-  (hit ? openPlayer(state.region, hit.account_id, hit.nickname) : openByName(state.region, q));
-});
-document.addEventListener('click', e => { if (!e.target.closest('#search')) hideSuggest(); });
-
-/* settings dialog */
-function saveSettings() {
-  const had = state.appId;
-  state.appId = $('#s-app').value.trim(); state.theme = $('#s-theme').value;
-  LS.set('appId', state.appId); LS.set('theme', state.theme);
-  applyTheme();
-  const d = $('#settings'); if (d.close) d.close(); else d.removeAttribute('open');
-  state.error = null;
-  if (state.appId && state.appId !== had) {
-    const last = LS.get('recent', [])[0], p = state.demo ? null : state.player;
-    const lastWg = LS.get('recent', []).find(r => !r.replay);
-    if (p && p.replay) render();                 // stays on the replay card; search to load the same player from Wargaming
-    else if (p && p.id) openPlayer(p.region, p.id, p.nick);
-    else if (lastWg) openPlayer(lastWg.region, lastWg.id, lastWg.nick);
-    else if (state.demo) { state.demo = false; state.player = null; state.expected = null; bootShips(state.region).then(() => { loadExpected(); render(); }); }
-    else { state.player = null; render(); }
-  } else render();
-}
-$('#s-save').addEventListener('click', saveSettings);
-$('#s-app').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); saveSettings(); } });
-$('#s-close').addEventListener('click', () => { const d = $('#settings'); if (d.close) d.close(); else d.removeAttribute('open'); });
-$('#s-clear').addEventListener('click', async () => {
-  await DB.clear();
-  if (typeof MT !== 'undefined') { await DB.set('notes', MT.notes); MT.met = null; }      // notes are written by hand: they stay
-  try { Object.keys(localStorage).filter(k => k.startsWith('decklog:') && k !== 'decklog:appId' && k !== 'decklog:theme').forEach(k => localStorage.removeItem(k)); } catch (e) { /* ignore */ }
-  $('#s-clear').textContent = 'Cleared';
-  state.player = null; state.snaps = []; state.sess = null; state.demo = false; state.error = null; state.ships = new Map(); state.shipsAt = 0;
-  state.expected = null; state.expectedAt = null;
-  RP.list = []; RP.cur = null; RP.desk.dismissed = new Set(); RP.trends = null;
-  render();
-  loadExpected().then(render);
-});
-
 
 setInterval(() => {
   const p = state.player;
@@ -1118,7 +1069,7 @@ setInterval(() => {
 /* ---------- start (after replays.js has loaded too) ---------- */
 document.addEventListener('DOMContentLoaded', async function start() {
   applyTheme();
-  $('#region').value = state.region;
+  frDraw();                              // the pinned tabs at once; what was open comes back below, when storage has been read
   let desk = {};
   try { desk = await DESK.state(); } catch (e) { /* the replay folder stays unset */ }
   apiOverride = desk.apiBase || '';
@@ -1129,8 +1080,5 @@ document.addEventListener('DOMContentLoaded', async function start() {
   await rpBoot().catch(() => {});
   rpDeskBoot(desk);
   mtBoot().catch(() => {});
-  const last = LS.get('recent', [])[0];
-  if (last && last.replay) openReplayPlayer(last.nick);
-  else if (last && state.appId) openPlayer(last.region, last.id, last.nick);
-  else render();
+  frBoot(desk);
 });

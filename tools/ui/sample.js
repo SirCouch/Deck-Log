@@ -1,6 +1,8 @@
-// A still page that wears the frame's styles (the .fr rules in app.css): the tab strip, three panes
-// and the status bar, as the markup frame.js will write. shots.js serves it under the app's content
-// policy, so it has no script and no style block. It goes once the app draws the frame itself.
+// A still page that wears the frame's styles (the .fr rules in app.css) with all three panes: the
+// app draws the tab strip and the status bar itself now (index.html, frame.js) but gives every tab
+// one pane so far, so the left pane, the inspector and the narrow-window layout are shown here.
+// shots.js serves it under the app's content policy, so it has no script and no style block. It
+// goes once the app's own tabs have their panes.
 'use strict';
 
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));

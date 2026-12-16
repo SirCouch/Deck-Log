@@ -33,15 +33,7 @@ a{color:var(--accent)}
 h1,h2,h3,p{margin:0}
 [hidden]{display:none!important}
 
-/* a desktop window: the page fills it, and layouts follow its width */
-.wrap{margin:0 auto;padding:22px 28px 60px}
-
-/* ---------- top bar ---------- */
-.top{display:grid;grid-template-columns:1fr auto;gap:10px 12px;align-items:center;padding-bottom:14px;border-bottom:1px solid var(--line)}
-.brand{display:flex;flex-direction:column;gap:1px;min-width:0}
-.brand-name{font:600 30px/1 var(--display);letter-spacing:.01em;white-space:nowrap}
-.brand-sub{color:var(--muted);font-size:12px;white-space:nowrap}
-.top-actions{display:flex;gap:8px;align-items:center}
+/* ---------- controls ---------- */
 .ctl{height:36px;padding:0 10px;background:var(--surface);border:1px solid var(--line);border-radius:6px}
 select.ctl{padding-right:6px}
 .btn{height:36px;padding:0 14px;background:var(--surface);border:1px solid var(--line);border-radius:6px;font-weight:600}
@@ -50,13 +42,14 @@ select.ctl{padding-right:6px}
 .btn.danger{color:var(--danger)}
 .btn:disabled{opacity:.5;cursor:default}
 
-.search{grid-column:1/-1;position:relative}
-.search input{width:100%;height:44px;padding:0 14px;font-size:16px;background:var(--raise);border:1px solid var(--line);border-radius:8px}
-.search input::placeholder{color:var(--muted)}
-.suggest{position:absolute;z-index:5;left:0;right:0;top:48px;margin:0;padding:4px;list-style:none;background:var(--raise);border:1px solid var(--line);border-radius:8px;box-shadow:0 10px 30px rgb(0 0 0 / .22)}
-.suggest button{display:block;width:100%;padding:10px;text-align:left;background:none;border:0;border-radius:5px;font-size:16px}
+/* what the find box in the tab strip offers */
+.suggest{position:absolute;z-index:20;right:0;top:32px;width:max(100%,340px);max-height:min(70vh,520px);overflow:auto;margin:0;padding:4px;list-style:none;white-space:normal;background:var(--raise);border:1px solid var(--line);border-radius:8px;box-shadow:0 10px 30px rgb(0 0 0 / .22)}
+.suggest button{display:block;width:100%;padding:7px 10px;text-align:left;background:none;border:0;border-radius:5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .suggest button:hover,.suggest button:focus-visible{background:var(--surface)}
-.suggest .hint{padding:10px;color:var(--muted)}
+.suggest button small{color:var(--muted);font-size:12px;margin-left:4px}
+.suggest .fr-sq{display:inline-block;margin-right:8px}
+.suggest .head{padding:8px 10px 3px;color:var(--muted);font-size:11.5px;font-weight:600}
+.suggest .hint{padding:8px 10px;color:var(--muted)}
 
 .banner{margin-top:12px;padding:10px 12px;border:1px solid var(--line);border-left:4px solid var(--bar);border-radius:6px;background:var(--surface);display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}
 .banner.err{border-left-color:var(--danger)}
@@ -110,11 +103,6 @@ select.ctl{padding-right:6px}
 .seg button{padding:5px 9px;background:none;border:0;font-size:13px;color:var(--muted)}
 .seg button+button{border-left:1px solid var(--line)}
 .seg button[aria-pressed="true"],.seg button[aria-current="page"]{background:var(--text);color:var(--bg);font-weight:600}
-.brand{grid-area:1/1}
-.top-actions{grid-area:1/2}
-.nav{grid-column:1/-1;grid-row:2;justify-self:start}
-.search{grid-row:3}
-.nav button{padding:7px 14px;font-size:14px}
 .modeline{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:14px;font-size:13px;color:var(--muted)}
 
 /* ---------- tables ---------- */
@@ -211,14 +199,38 @@ small.chg{display:block;font-size:11.5px;line-height:1.3}
 
 .foot{margin-top:36px;padding-top:12px;border-top:1px solid var(--line);color:var(--muted);font-size:12.5px;line-height:1.6}
 
-dialog{width:min(92vw,460px);padding:20px;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:10px}
-dialog::backdrop{background:rgb(0 0 0 / .5)}
-dialog h2{font:600 26px/1 var(--display);margin-bottom:14px}
-.field{display:block;margin-bottom:14px}
-.field>span{display:block;font-weight:600;margin-bottom:5px}
-.field input,.field select{width:100%;height:42px;padding:0 10px;font-size:16px;background:var(--raise);border:1px solid var(--line);border-radius:6px}
-.field small{display:block;margin-top:5px;color:var(--muted);line-height:1.4}
-.dacts{display:flex;gap:8px;flex-wrap:wrap;justify-content:space-between;margin-top:18px}
+/* ---------- Settings: one dialog over whatever is open ---------- */
+dialog{background:var(--surface);color:var(--text);border:1px solid var(--line);border-radius:10px}
+dialog::backdrop{background:rgb(5 11 15 / .66)}
+.set{width:700px;max-width:calc(100vw - 32px);max-height:calc(100vh - 32px);padding:0;font-size:13px;line-height:1.4;box-shadow:0 18px 50px rgb(0 0 0 / .5)}
+.set[open]{display:flex;flex-direction:column}
+.set-head,.set-foot{flex:none;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 20px}
+.set-head{border-bottom:1px solid var(--line-soft)}
+.set-head h2{font:600 26px/1 var(--display)}
+.set-foot{border-top:1px solid var(--line-soft)}
+.set-body{min-height:0;overflow:auto;padding:0 20px}
+.set-g{display:grid;grid-template-columns:168px minmax(0,1fr);gap:4px 24px;padding:14px 0;border-bottom:1px solid var(--line-soft)}
+.set-g:last-child{border-bottom:0}
+.set-g h3{font-size:13px}
+.set-g>div:first-child p{margin-top:3px;font-size:12px;color:var(--muted)}
+.set-g>div:last-child{min-width:0;display:flex;flex-direction:column;gap:10px}
+.set-l{display:block;font-size:12.5px;font-weight:600}
+label.set-l,.set-l[id$="folder-l"]{margin-bottom:4px}
+.set-row{display:flex;gap:8px}
+.set-in{flex:1;min-width:0;height:30px;padding:0 10px;background:var(--bg);border:1px solid var(--line);border-radius:6px}
+.set-path{display:flex;align-items:center;color:var(--muted);overflow:hidden;white-space:nowrap}
+.set-help{font-size:12px;color:var(--muted)}
+p.set-help{margin-top:4px}
+.set-line{display:flex;align-items:center;gap:12px}
+.set-line.between{justify-content:space-between}
+.set-line.top{align-items:flex-start}
+.set-line.top p{margin:0}
+.set-check{display:flex;align-items:center;gap:8px}
+.set-check input{margin:0;accent-color:var(--accent)}
+.set .btn{flex:none;height:30px;padding:0 12px;white-space:nowrap}
+.set .btn.danger{border-color:var(--danger);background:none}
+.set .seg button{padding:5px 11px;font-size:12.5px}
+@media (max-width:640px){.set-g{grid-template-columns:1fr}}
 
 /* ---------- replays ---------- */
 .rp-head h1{font:600 34px/1.05 var(--display);margin-top:18px}
@@ -458,14 +470,7 @@ svg.lc{display:block;width:100%;height:auto;touch-action:pan-y}
 
 /* phones: ship tables become two-line rows so names are never squeezed */
 .rp-pick{grid-template-columns:1fr 1fr}
-.brand{flex-direction:row;align-items:baseline;gap:10px}
-.brand-sub{font-size:13px}
 .readout{min-height:21px}
-.top{grid-template-columns:auto auto 1fr auto;align-items:center}
-.brand{grid-area:1/1}
-.nav{grid-area:1/2}
-.search{grid-area:1/3}
-.top-actions{grid-area:1/4}
 .stats{grid-template-columns:repeat(6,1fr)}
 .stat:nth-child(3n+1){padding-left:12px}
 .stat:first-child{padding-left:0}
@@ -747,9 +752,10 @@ th,td{padding:9px 10px}
 
 /* ---------- the frame: tab strip, panes and status bar ----------
    A desktop window that does not scroll as a whole: tabs across the top, up to three panes that each
-   scroll on their own, a status bar along the bottom. Nothing in the page uses these yet; frame.js
-   draws them. Width rules ask the tab's own body, not the window, so half a window lays out like a
-   small one. --fr-left and --fr-side set the pane widths, by style attribute on .fr-panes. */
+   scroll on their own, a status bar along the bottom. index.html holds the frame and frame.js draws
+   the tabs and the status bar; so far every tab has the one middle pane. Width rules ask the tab's
+   own body, not the window, so half a window lays out like a small one. --fr-left and --fr-side set
+   the pane widths, by style attribute on .fr-panes. */
 .fr{display:flex;flex-direction:column;height:100vh;overflow:hidden;font-size:13px;line-height:1.4}
 .fr *{scrollbar-width:thin;scrollbar-color:var(--line) transparent}
 .fr-strip{flex:none;display:flex;align-items:center;height:39px;background:var(--deep);border-bottom:1px solid var(--line-soft);white-space:nowrap}
@@ -775,9 +781,10 @@ th,td{padding:9px 10px}
 .fr-tool.add{font-size:18px;line-height:1}
 .fr-two{display:inline-flex;gap:2px}
 .fr-two i{width:6px;height:11px;border:1.5px solid currentColor;border-radius:1.5px}
-.fr-find{flex:none;display:flex;align-items:center;gap:6px;width:clamp(150px,19vw,250px);height:28px;margin-left:auto;padding:0 8px 0 10px;background:var(--surface);border:1px solid var(--line);border-radius:6px}
+.fr-find{flex:none;position:relative;display:flex;align-items:center;gap:6px;width:clamp(150px,19vw,250px);height:28px;margin-left:auto;padding:0 8px 0 10px;background:var(--surface);border:1px solid var(--line);border-radius:6px}
 .fr-find:focus-within{border-color:var(--accent)}
 .fr-find input{flex:1;min-width:0;padding:0;background:none;border:0;outline:0}
+.fr-find input::-webkit-search-cancel-button{display:none}
 .fr-find input::placeholder{color:var(--muted)}
 .fr-find kbd{flex:none;padding:0 5px;border:1px solid var(--line);border-radius:4px;color:var(--muted);font:11px var(--body)}
 .fr-set{flex:none;height:38px;padding:0 16px;background:none;border:0;color:var(--muted)}
@@ -791,6 +798,9 @@ th,td{padding:9px 10px}
 .fr-left,.fr-main,.fr-side{min-width:0;min-height:0;overflow:auto}
 .fr-left{grid-area:left;display:flex;flex-direction:column;gap:16px;padding:16px;border-right:1px solid var(--line-soft)}
 .fr-main{grid-area:main}
+/* the views drawn before the frame keep their own type size and margins, until each is laid out for its panes */
+.fr-page{padding:4px 24px 40px;font-size:15px;line-height:1.45}
+.fr-page .in-side{max-height:calc(100vh - 92px)}
 .fr-side{grid-area:side;display:flex;flex-direction:column;gap:16px;padding:16px;background:var(--surface);border-left:1px solid var(--line-soft)}
 /* too narrow for three columns: the left pane lies down as a strip over the other two */
 @container fr (max-width:1179px){
