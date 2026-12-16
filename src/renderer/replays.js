@@ -632,7 +632,7 @@ function rpTrendsView() {
     <p class="pl-sub">Each dot is one day’s analysed battles, over the last ${range === 'all' ? plural(N, 'day') : RP_RANGES[range]}. The line adds up the ${span} days up to each day, the same way as the tables below, so one odd day moves it less; it needs three battles, and typical values need five salvos. Days off the scale are arrows at the edge.</p>
     ${dom ? trendChart('rt', Object.assign({}, M, { pts, dom, span, ref: ref != null ? { v: ref, name: 'All analysed battles' } : null, when: dayLabel, today })) : `<p class="pl-note">No battle in these ${int(N)} days has this measure.</p>`}
     ${dom && M.signs ? `<p class="pl-note">Above zero is ${M.signs[0]}, below zero ${M.signs[1]}.</p>` : ''}</section>`;
-  let h = head + plot
+  let h = head + plot + '<div class="wd-grid">'
     + tbl('Battles', '', [['Battles', s => int(s.n)], ['Win rate', s => v(s.winRate, wrCell)], ['Avg damage', s => v(s.damage, int)], ['Survived', s => pc(s.survived)]])
     + tbl('Aim', 'Main battery. Typical values are the median over every salvo in the period, and need at least five salvos.', [
       ['Salvos', s => int(s.salvos)], ['Shell hits', s => pc(s.hitRate)],
@@ -644,7 +644,8 @@ function rpTrendsView() {
     + tbl('Angling', 'Main-battery shells that hit you, by the direction they came from.', [
       ['Hits taken per battle', s => v(s.takenPer, x => dec(x, 1))], ['Angled, within 30°', s => pc(s.angled)], ['Broadside, 60° to 90°', s => pc(s.broad)],
       ['Enemy salvos fired while broadside', s => pc(s.incBroad), true], ['AP hits that did damage', s => pc(s.apDamaging), true]])
-    + tbl('Positioning', '', [['Nearest spotted enemy', s => v(s.near, x => km(x))], ['Island between you and it', s => pc(s.cover)], ['Push toward the enemy spawn', s => pc(s.push)]]);
+    + tbl('Positioning', '', [['Nearest spotted enemy', s => v(s.near, x => km(x))], ['Island between you and it', s => pc(s.cover)], ['Push toward the enemy spawn', s => pc(s.push)]])
+    + '</div>';
 
   const rows = [...trendDays(recs)].slice(0, 60).map(([d, s]) => `<tr><td>${dayLabel(d, true)}</td><td>${int(s.n)}</td><td>${pc(s.hitRate)}</td>
     <td>${v(s.lead, x => rpSigned(x, 'ahead', 'behind'))}</td><td class="wn">${mt(s.turning)}</td><td>${pc(s.broad)}</td><td class="wn">${pc(s.cover)}</td><td>${v(s.damage, int)}</td></tr>`).join('');
@@ -1247,12 +1248,12 @@ function rpBuildsTab(cur) {
     const rows = list.map(p => { const row = D.by.get(p.e), b = p.build || {}, rel = row ? (row.mate ? 'mate' : row.rel) : enemy ? 'enemy' : 'ally';
       return `<tr class="row bd-row ${rel}" data-act="bd-pick" data-v="${p.e}" tabindex="0" aria-current="${!!pick && pick.p === p}"><td class="bd-who"><span class="in-nl"><span class="cls ${rel}">${p.cls || '?'}</span><span class="nm">${esc(row ? row.v.name : pname(p))}</span></span><small>${esc(pship(p))}</small></td>
         <td>${p.build ? ups(b) : '<small>Never spotted</small>'}</td><td>${p.build ? skills(p, row) : ''}</td><td>${p.build || p.cn ? cons(p) : ''}</td></tr>`; }).join('');
-    return `<h3 class="bd-h ${enemy ? 'en' : 'al'}">${label}</h3><table class="pl-t bd-t${full ? ' full' : ''}"><thead><tr><th>Player</th><th>Upgrades, slot 1 to 6</th><th>Captain skills</th><th>Consumables</th></tr></thead><tbody>${rows}</tbody></table>`;
+    return `<div class="bd-team"><h3 class="bd-h ${enemy ? 'en' : 'al'}">${label}</h3><table class="pl-t bd-t${full ? ' full' : ''}"><thead><tr><th>Player</th><th>Upgrades, slot 1 to 6</th><th>Captain skills</th><th>Consumables</th></tr></thead><tbody>${rows}</tbody></table></div>`;
   };
   const main = `<div class="bd-top"><p class="pl-note">What each ship carried into this battle. ${GN.found ? '' : 'Names are the game’s internal ones because no World of Warships install was found beside the replay folder. '}Every battle’s builds are added up by ship in the Battles tab, under Ships.</p>
       <span class="seg" role="group" aria-label="Show"><button type="button" data-act="bd-names" data-v="0" aria-pressed="${!full}">Codes</button><button type="button" data-act="bd-names" data-v="1" aria-pressed="${full}">Full names</button></span>
       <button class="btn" data-act="bd-copy">Copy</button></div>
-    ${team('Allies', false)}${team('Enemies', true)}`;
+    <div class="wd-pair bd-pair">${team('Allies', false)}${team('Enemies', true)}</div>`;
   return Object.assign({ main }, bdSide(cur, D));
 }
 function bdSide(cur, D) {

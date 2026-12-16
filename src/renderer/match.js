@@ -178,8 +178,8 @@ function mtMain(a, rows) {
       ${state.appId ? `<button class="btn" data-act="mt-refresh"${MT.busy ? ' disabled' : ''}>Refresh</button>` : ''}</div>
     ${!state.appId ? '<p class="pl-note">Add a Wargaming application ID in Settings to see each player’s stats. Times met and notes work without one.</p>' : ''}
     ${MT.error ? `<p class="rp-err">${esc(explain(MT.error))}</p>` : ''}
-    <section class="pl-sec">${mtTeam('Your team', rows.filter(x => x.ours), true, pick)}</section>
-    <section class="pl-sec">${mtTeam('Enemy team', rows.filter(x => !x.ours), false, pick)}</section>
+    <div class="wd-pair"><section class="pl-sec">${mtTeam('Your team', rows.filter(x => x.ours), true, pick)}</section>
+    <section class="pl-sec">${mtTeam('Enemy team', rows.filter(x => !x.ours), false, pick)}</section></div>
     <p class="pl-note">${a.mode === 'pvp' ? '' : 'These are Random battle statistics, whatever kind of battle this is. '}Personal Rating needs the ship’s server averages, so a ship too new to have them shows none. Looking in ${esc(REGIONS[state.region].label)}; change the server in Settings if this battle is on another one. Double-click a player to open them in a tab.</p>`;
 }
 // With no battle: what Match is for, and what it needs.

@@ -657,7 +657,7 @@ th,td{padding:9px 10px}
    the tabs and the status bar. A player's tab has a left pane and an inspector beside the middle one;
    the other tabs have the middle pane only, so far. Width rules ask the tab's
    own body, not the window, so half a window lays out like a small one. --fr-left and --fr-side set
-   the pane widths, by style attribute on .fr-panes. */
+   the side panes' widths; past about 1900 px they grow with the window (cqi is a hundredth of the body). */
 .fr{display:flex;flex-direction:column;height:100vh;overflow:hidden;font-size:13px;line-height:1.4}
 .fr *{scrollbar-width:thin;scrollbar-color:var(--line) transparent}
 .fr-strip{flex:none;display:flex;align-items:center;height:39px;background:var(--deep);border-bottom:1px solid var(--line-soft);white-space:nowrap}
@@ -717,7 +717,7 @@ body.fr-dragging,body.fr-dragging *{cursor:grabbing!important;user-select:none}
 }
 
 .fr-body{flex:1;min-height:0;display:flex;flex-direction:column;container:fr / inline-size}
-.fr-panes{flex:1;min-height:0;display:grid;grid-template:"left main side" minmax(0,1fr) / var(--fr-left,264px) minmax(0,1fr) var(--fr-side,340px)}
+.fr-panes{--fr-left:clamp(264px,12.5cqi,320px);--fr-side:clamp(340px,18cqi,460px);flex:1;min-height:0;display:grid;grid-template:"left main side" minmax(0,1fr) / var(--fr-left,264px) minmax(0,1fr) var(--fr-side,340px)}
 .fr-panes:not(:has(>.fr-left:not([hidden]))){grid-template:"main side" minmax(0,1fr) / minmax(0,1fr) var(--fr-side,340px)}
 .fr-panes:not(:has(>.fr-side:not([hidden]))){grid-template:"left main" minmax(0,1fr) / var(--fr-left,264px) minmax(0,1fr)}
 .fr-panes:not(:has(>.fr-left:not([hidden]))):not(:has(>.fr-side:not([hidden]))){grid-template:"main" minmax(0,1fr) / minmax(0,1fr)}
@@ -902,7 +902,7 @@ th.pl-sh,td.pl-sh{width:26%;text-align:left}
 /* ---------- the Battles tab: the views and their lists in the left pane (bl-), the inspector ----------
    The left pane scrolls as a whole, so the frame keeps its place per tab; its top (the views, the
    search and the grouping) stays put over the list. */
-.fr-panes:has(>.fr-left:not([hidden])>.bl-pane){--fr-left:300px;--fr-side:320px}
+.fr-panes:has(>.fr-left:not([hidden])>.bl-pane){--fr-left:clamp(300px,13.25cqi,340px);--fr-side:clamp(320px,18cqi,460px)}
 .fr-left:has(>.bl-pane){display:block;padding:0}
 .bl-pane{display:flex;flex-direction:column;min-height:100%}
 .bl-top{position:sticky;top:0;z-index:3;background:var(--bg);border-bottom:1px solid var(--line-soft)}
@@ -1037,7 +1037,7 @@ th.pl-sh,td.pl-sh{width:26%;text-align:left}
 .bt-in{display:grid;grid-template-columns:220px minmax(0,1fr);gap:16px;align-items:start}
 .bt-l{display:flex;flex-direction:column;gap:12px;min-width:0}
 .bt-m{min-width:0}
-.fr-head:not([hidden])+.fr-panes{--fr-left:270px;--fr-side:330px}
+.fr-head:not([hidden])+.fr-panes{--fr-left:clamp(270px,12.5cqi,320px);--fr-side:clamp(330px,18cqi,460px)}
 .fr-left:has(>.bt-pane){display:block;padding:0}
 .bt-pane{display:flex;flex-direction:column;gap:12px;min-height:100%;padding:14px}
 @container fr (max-width:1179px){
@@ -1181,7 +1181,7 @@ th.pl-sh,td.pl-sh{width:26%;text-align:left}
 }
 
 /* ---------- Match: the battle on the left (mt-l), both teams in the middle, the player picked in the inspector ---------- */
-.fr-panes:has(>.fr-left:not([hidden])>.mt-l){--fr-left:264px;--fr-side:320px}
+.fr-panes:has(>.fr-left:not([hidden])>.mt-l){--fr-left:clamp(264px,12.5cqi,320px);--fr-side:clamp(320px,18cqi,460px)}
 @container fr (max-width:1179px){
   .fr-panes:has(>.fr-left:not([hidden])>.mt-l){grid-template:"left main side" minmax(0,1fr) / 210px minmax(0,1fr) 260px}
   .fr-panes:has(>.fr-left:not([hidden])>.mt-l):not(:has(>.fr-side:not([hidden]))){grid-template:"left main" minmax(0,1fr) / 210px minmax(0,1fr)}
@@ -1406,3 +1406,33 @@ th.pl-sh,td.pl-sh{width:26%;text-align:left}
 }
 .fr-open .fr-tab:has(>.fr-two){max-width:300px}
 .fr-tab>.fr-two{flex:none;color:var(--accent)}
+
+/* ---------- a wide window: the room goes to the side panes, to pairs side by side, and to a measure ----------
+   The side panes grow from a body of about 1900 px (the clamps in the pane rules). A view that reads
+   as a page keeps to a measure, centred, once the middle is wider than it, so a table's columns stay
+   together; the maps, the replay, the armour model, Compare, a split and Home use the whole middle.
+   From a middle of 1440 px, sections that pair up go side by side, each column a main container of
+   its own, so a table there hides the columns it would hide in a middle that narrow. Their wrappers
+   (wd-pair, wd-grid, bd-team, ho-part) take no part in the layout until then. */
+.wd-pair,.wd-grid,.bd-team,.ho-part{display:contents}
+.foot p{max-width:1300px}                        /* the line under every view, never one line across a wide window */
+.fr-page.fit{--measure:1360px}
+.fr-page.fit:has(>#app .in-scroll){--measure:1680px}
+.fr-page.fit:has(>#app :is(.wd-pair,.wd-grid)){--measure:1760px}
+.fr-page.fit:not(:has(>#app>:is(.ho,.ho-welcome,.sp,.rv-fit,.rp-two,.cmp-top,.bt-top,.bt-in,.hm-stage,.ar)))>:is(#banner,#app,.foot){max-width:var(--measure);margin-inline:auto}
+@container main (min-width:1440px){
+  .wd-pair,.wd-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 28px;align-items:start}
+  .wd-pair>*,.wd-grid>*{min-width:0;container:main / inline-size}
+  .wd-pair.bd-pair{display:contents}
+}
+/* Builds: a team's row needs about 800 px for its codes, skill grid and consumables */
+@container main (min-width:1800px){
+  .wd-pair.bd-pair{display:grid}
+  .bd-team{display:block}
+}
+/* Home: three columns, the session, the four weeks and the rest */
+@container main (min-width:2000px){
+  .ho{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .ho>.ho-col:first-child{display:contents}
+  .ho-part{display:flex;flex-direction:column;gap:16px;min-width:0}
+}

@@ -183,7 +183,7 @@ function hoDraw() {
   const p = HO.player, items = hoSessionItems(name), S = sessionStats(items, state.expected);
   if (p && !p.replay && !p.hidden && recentMine(p).length) libBackfill();
   app.innerHTML = `<div class="ho">
-    <div class="ho-col">${hoSession(name, items, S)}${hoShips(items, S)}${hoTrend(p)}</div>
+    <div class="ho-col"><div class="ho-part">${hoSession(name, items, S)}${hoShips(items, S)}</div><div class="ho-part">${hoTrend(p)}</div></div>
     <div class="ho-col">${hoMatch()}${hoCareer(p, name)}${hoLatest(name)}${hoOpened()}</div></div>`;
 }
 
