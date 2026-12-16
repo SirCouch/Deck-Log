@@ -433,6 +433,20 @@ test('gameName finds the game text for ships, upgrades, consumables, skills and 
   assert.equal(C.buildLabel({}, 'sk', ''), 'Unknown');
 });
 
+test('buildCode makes a short code from the initials of an item name', () => {
+  assert.equal(C.buildCode('Main Battery Modification 3'), 'MBM3');
+  assert.equal(C.buildCode('Main Weapon Mod I'), 'MWM1');
+  assert.equal(C.buildCode('Damage Control System Modification 1'), 'DCSM1');
+  assert.equal(C.buildCode('Super-Heavy AP Shells'), 'SHAS');
+  assert.equal(C.buildCode('Concealment System Modification 1'), 'CSM1');
+  assert.equal(C.buildCode('Adrenaline Rush'), 'AR');
+  assert.equal(C.buildCode('Gun Fire Control System Modification 2'), 'GFCSM2');
+  assert.equal(C.buildCode('Repair of the Steering Gears'), 'RSG');
+  assert.equal(C.buildCode('Engine Room Protection IX'), 'ERP9');
+  assert.equal(C.buildCode(''), '?');
+  assert.equal(C.buildCode(null), '?');
+});
+
 test('shipTable adds battles up by ship and counts what was fitted', () => {
   const row = (o = {}) => Object.assign({ si: 'PBSB110', id: 1, sn: 'Conqueror', c: 'BB', t: 10, me: 0, w: 1, dmg: 100000, k: 1, sh: 100, h: 30, ld: 10, ln: 5, ms: 40, mn: 5, tk: [2, 2, 1],
     b: { up: ['A', 'B'], sk: ['S1', 'S2'], co: ['C1'] } }, o);

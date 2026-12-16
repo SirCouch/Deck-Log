@@ -32,6 +32,24 @@ const THEMES = ['dark', 'light'];
 const NOW = '2026-06-06T20:00:00';                 // the page's clock, in the page's time zone
 const FOLDER = 'C:\\Games\\World_of_Warships\\replays';
 
+// A copy of the sample battle with a build for every ship, written into dir: six upgrades, 21 skill points
+// in 7 skills from the class's grid, and the class's usual consumables. Made up, but shaped as a summary
+// of format 7 holds them, so that Builds has something to lay out.
+function sampleBuilds(dir) {
+  const { SKILL_GRID } = require('../../src/renderer/skillgrid.js'), a = JSON.parse(fs.readFileSync(SAMPLE, 'utf8'));
+  const UP = ['PCM030_MainWeapon_Mod_I', 'PCM020_DamageControl_Mod_I', 'PCM013_MainGun_Mod_III', 'PCM035_SteeringGear_Mod_II', 'PCM072_AbilityWorktimeBoost_Mod_I', 'PCM015_FireControl_Mod_II'];
+  const CN = { DD: { crashCrew: 3, smokeGenerator: 4, speedBoosters: 3 }, BB: { crashCrew: -1, regenCrew: 4, scout: 3 }, CA: { crashCrew: -1, regenCrew: 3, sonar: 3, rls: 2 }, CV: { crashCrew: -1, fighter: -1 }, SS: { crashCrew: -1, submarineLocator: 2 } };
+  a.players.forEach((p, i) => {
+    const grid = Object.entries(SKILL_GRID[p.cls] || {}), at = (cost, col) => (grid.find(([, g]) => g[0] === cost && g[1] === (col % 6) + 1) || [])[0];
+    const sk = [at(1, i), at(2, i + 1), at(3, i), at(3, i + 3), at(4, i), at(4, i + 2), at(4, i + 4)].filter(Boolean);
+    p.build = { up: UP.map((u, k) => k === 5 && i % 5 === 4 ? '' : u), sk, co: [], sg: [] };
+    p.cn = CN[p.cls] || { crashCrew: -1 };
+  });
+  const file = path.join(dir, 'sample.json');
+  fs.writeFileSync(file, JSON.stringify(a));
+  return file;
+}
+
 /* ---------- the screens ---------- */
 // Each flow starts from a freshly opened page with nothing stored; its steps run in order and each one
 // ends in a picture. A step is what a person would do to get there.
@@ -40,9 +58,11 @@ const on = (page, sel) => page.locator(sel).first();
 const click = sel => page => on(page, sel).click();
 const sample = async page => { await on(page, act('demo')).click(); await on(page, act('tab', 'ships')).waitFor(); };
 // The sample battle goes in through "Add replay files", as a summary file, so that it is kept in the list
-// the way an analysed replay is; "Open the sample battle" shows it without keeping it.
+// the way an analysed replay is; "Open the sample battle" shows it without keeping it. It was analysed
+// before builds were read, so the copy that goes in is given a made-up build for every ship (sampleBuilds).
+let SAMPLE = path.join(ROOT, 'replay', 'sample.json');
 const battle = async page => {
-  await page.setInputFiles('#rp-file', path.join(ROOT, 'replay', 'sample.json'));
+  await page.setInputFiles('#rp-file', SAMPLE);
   await on(page, act('rp-btab', 'score')).click();          // one file added: the app opens that battle
 };
 const tab = id => `[data-act="fr-show"][data-v="${id}"]`;
@@ -65,13 +85,20 @@ const FLOWS = [
   { at: '/', shots: [
     ['battles-empty', click(tab('battles'))],
     ['battle-scoreboard', battle],
+    ['battle-scoreboard-pick', click('#app tr.in-row.enemy')],
+    ['battle-scoreboard-chat', click(act('in-panel', 'chat'))],
     ['battle-replay', async page => {
+      await on(page, '#fr-side [data-act="in-x"]').click();          // the chat closed again, so later pictures show a player
       await on(page, act('rp-btab', 'replay')).click();
       await on(page, '#rp-scrub').evaluate(el => { el.value = String(Math.round(+el.min + (+el.max - +el.min) * 0.42)); el.dispatchEvent(new Event('input', { bubbles: true })); });
     }],
     ['battle-builds', click(act('rp-btab', 'builds'))],
-    ['battle-armour', click(act('rp-btab', 'armor'))],
+    ['battle-builds-names', async page => { await on(page, '#app tr.bd-row.enemy').click(); await on(page, act('bd-names', '1')).click(); }],
+    ['battle-armour', async page => { await on(page, act('bd-names', '0')).click(); await on(page, act('rp-btab', 'armor')).click(); }],
     ['battle-compare', click(act('rp-btab', 'compare'))],
+    ['battle-compare-aim', click(`#app ${act('rp-sec', 'aim')}`)],
+    ['battle-compare-review', click(`#app ${act('rp-sec', 'review')}`)],
+    ['battle-compare-angling', click(`#app ${act('rp-sec', 'angle')}`)],
     ['battles-list', async page => { await on(page, tab('battles')).click(); await on(page, act('rp-tab', 'list')).click(); }],
     ['battles-picked', async page => { await on(page, '#fr-left .bl-row').click(); await on(page, act('rp-tabopen')).waitFor(); }],
     ['battles-ships', async page => { await on(page, act('rp-tab', 'ships')).click(); await on(page, act('sh-pick')).waitFor(); }],
@@ -186,6 +213,7 @@ async function main() {
 
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'decklog-shots-'));
   fs.writeFileSync(path.join(userData, 'expected.json'), JSON.stringify({ time: Math.round(Date.parse(NOW) / 1000), data: {} }));     // an install that has fetched its averages
+  SAMPLE = sampleBuilds(userData);
   const server = await serve(userData), base = `http://127.0.0.1:${server.address().port}`;
   const browser = await chromium.launch();
   const problems = [];

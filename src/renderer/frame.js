@@ -144,20 +144,21 @@ function frAfter() {
 }
 // The left pane and the inspector of the tab showing. o.left and o.side are their HTML, each with a
 // label for screen readers (o.leftLabel, o.sideLabel); a pane with none is left out and the centre
-// pane takes its room. o.fit says the centre pane holds a view laid out for the panes, in the frame's
-// type size.
+// pane takes its room. o.head is a bar across all three (a battle's name and its views). o.fit says
+// the centre pane holds a view laid out for the panes, in the frame's type size.
 function frPanes(o) {
   o = o || {};
+  frPane('fr-head', o.head, o.headLabel);
   frPane('fr-left', o.left, o.leftLabel);
   frPane('fr-side', o.side, o.sideLabel);
   $('.fr-page').classList.toggle('fit', !!o.fit);
 }
-// One side pane, 'fr-left' or 'fr-side', drawn on its own. It is rewritten only when its HTML changes,
+// One side pane, 'fr-left' or 'fr-side' (or the bar 'fr-head'), drawn on its own. It is rewritten only when its HTML changes,
 // so its scroll stays put; when it is, the control that had the focus in it has it again.
 function frPane(id, html, label) {
   const el = $('#' + id);
   el.hidden = !html;
-  if (!html) return;
+  if (!html) { frPut(id, ''); return; }             // a hidden pane keeps nothing: no stale controls to find or focus
   el.setAttribute('aria-label', label || '');
   const f = document.activeElement, had = f && el.contains(f) && f.dataset.act ? [f.dataset.act, f.dataset.v] : null;
   if (!frPut(id, html) || !had) return;

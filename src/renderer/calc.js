@@ -550,6 +550,19 @@ function gameName(names, kind, id) {
 function buildLabel(names, kind, id) {
   return gameName(names, kind, id) || String(id || '').replace(/^P[A-Z]{2,3}\d+_/, '').replace(/_/g, ' ').replace(/([a-z0-9])([A-Z])/g, '$1 $2').trim() || 'Unknown';
 }
+// A short code for a build item, as the Builds view shows it: the first letter of each word of its name,
+// with a number or Roman numeral kept as digits and small words left out.
+// "Main Battery Modification 3" -> MBM3, "Main Weapon Mod I" -> MWM1, "Super-Heavy AP Shells" -> SHAS.
+const ROMAN_N = { I: 1, II: 2, III: 3, IV: 4, V: 5, VI: 6, VII: 7, VIII: 8, IX: 9, X: 10 };
+function buildCode(label) {
+  let out = '';
+  for (const w of String(label || '').split(/[\s\-\u2013/]+/)) {
+    if (/^\d+$/.test(w)) out += w;
+    else if (ROMAN_N[w]) out += ROMAN_N[w];
+    else if (w && !/^(of|and|the|for|a|an|to)$/i.test(w)) { const c = w.match(/[A-Za-z0-9]/); if (c) out += c[0].toUpperCase(); }
+  }
+  return out || '?';
+}
 // Adds up per-battle ship records ({ ps: [player rows] }, written by shRecord in replays.js) by ship.
 // A row: si/id/sn/c/t identify the ship, me marks the recording player, w is 1 won / 0 lost / null,
 // dmg, k, sh and h (main-battery shells fired and hit), ld/ln and ms/mn (median lead and miss in metres
@@ -1336,7 +1349,7 @@ function tabsLoad(raw) {
 
 if (typeof module === 'object' && module.exports) {
   module.exports = { HOUR, DAY, PR_BANDS, WR_STEPS, CORE, Z, core, add, sub, derive, bandOf, wrBand, ymd, ymdDate, ymdLabel, parseExpected, prFrom, normDays, ymdNext, mergeHistory, defaultBase, RECENT_PERIODS, recentModel, replayModel, replayCard, periodChange, bandPos, vsBar, sessionShare, landBetween,
-    TREND_PERIODS, median, trendStats, trendPeriods, trendByDay, trendDays, localDay, dayLabel, trendSeries, trendSpan, niceStep, trendDomain, scoreValue, tidyName, mapTitle, metCounts, battlePr, groupBattles, sessionStats, replayQuery, DETAIL, detailLines, detailSum, MIX, mixKind, damageMix, relevantHits, divisionLetters, skillTone, ratedBattle, prParts, mcContext, spotScore, matchContribution, economics, toTsv, toMarkdown, toCsv, seriesAt, battleState, teamAdvantage, TL_KINDS, matchTimeline, gameName, buildLabel, shipTable, buildMatrix,
+    TREND_PERIODS, median, trendStats, trendPeriods, trendByDay, trendDays, localDay, dayLabel, trendSeries, trendSpan, niceStep, trendDomain, scoreValue, tidyName, mapTitle, metCounts, battlePr, groupBattles, sessionStats, replayQuery, DETAIL, detailLines, detailSum, MIX, mixKind, damageMix, relevantHits, divisionLetters, skillTone, ratedBattle, prParts, mcContext, spotScore, matchContribution, economics, toTsv, toMarkdown, toCsv, seriesAt, battleState, teamAdvantage, TL_KINDS, matchTimeline, gameName, buildLabel, buildCode, shipTable, buildMatrix,
     BAL, shellFly, shellTable, shellAt, rawPen, rayPlates, zoneInside, shellThrough, shellOutcome, shellDir, hitPlates, shellBounce, hitRun, armorAimed, armorGrid,
     HEAT_N, heatRecord, heatMaps, heatSum, heatBlur, heatTop, heatSquares, randomBattle, mcMean,
     RATE, rate, rateBattles, sampleAdd, sampleExpected, DR_PARTS, drFrom,

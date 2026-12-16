@@ -112,12 +112,13 @@ const LIB_VIEWS = [['list', 'Battles'], ['ships', 'Ships'], ['maps', 'Maps'], ['
 // The whole tab: the view in the middle first, as the left pane and the inspector show what it worked out.
 function libDraw() {
   const v = RP.tab, picked = v === 'list' && RP.pick ? RP.list.find(x => x.id === RP.pick) : null;
+  let bt = null;                                     // the battle picked, laid out for the middle and the inspector (replays.js)
   const main = v === 'ships' ? shView() : v === 'maps' ? hmView() : v === 'trends' ? rpTrendsView() : v === 'session' ? libSessionView()
-    : RP.cur ? rpView() : picked ? rpOpening(picked.mapName || 'Battle') : libHome();
+    : RP.cur ? (bt = rpBattle()).main : picked ? rpOpening(picked.mapName || 'Battle') : libHome();
   libLeftDraw();
   app.innerHTML = main;
-  $('.fr-page').classList.toggle('fit', !(v === 'list' && (RP.cur || picked)));         // a battle keeps its own layout until phase 4 lays it out for the panes
-  libSide(v === 'ships' ? shSide() : v === 'maps' ? hmSide() : null);
+  $('.fr-page').classList.add('fit');
+  libSide(v === 'ships' ? shSide() : v === 'maps' ? hmSide() : bt && bt.side ? { key: bt.sideKey, html: bt.side, label: bt.sideLabel } : null);
   document.title = RP.cur ? `${RP.cur.raw.meta.mapName} replay - Deck Log` : 'Battles - Deck Log';
 }
 // The inspector of the view showing, { key, html, label } or null; another key starts it at the top.

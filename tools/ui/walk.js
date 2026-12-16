@@ -54,8 +54,8 @@ function api(world) {
 /* ---------- reading the page ---------- */
 const tabs = page => page.$$eval('#fr-open .fr-tab', els => els.map(e => (e.getAttribute('aria-selected') === 'true' ? '*' : '') + e.querySelector('.nm').textContent));
 const showing = page => page.$eval('.fr-strip .fr-tab[aria-selected="true"]', e => e.dataset.v);
-// a player's name is in the rail; a battle's, and a player's still loading, in the middle pane
-const title = page => page.evaluate(() => { const h = document.querySelector('#fr-left:not([hidden]) h1') || document.querySelector('#app h1'); return h ? h.textContent : ''; });
+// a player's name is in the rail; a battle's in the bar across its tab, or in the middle of the Battles tab; a player's still loading in the middle
+const title = page => page.evaluate(() => { const h = document.querySelector('#fr-left:not([hidden]) h1') || document.querySelector('#fr-head:not([hidden]) h1') || document.querySelector('#app h1'); return h ? h.textContent : ''; });
 const loaded = (page, nick) => page.waitForFunction(n => { const h = document.querySelector('#fr-left:not([hidden]) h1'); return h && h.textContent.includes(n) && document.querySelector('[data-act="tab"]'); }, nick);
 const side = page => page.evaluate(() => { const s = document.querySelector('#fr-side'); return s.hidden ? '' : s.querySelector('h2').textContent; });
 const current = (page, act) => page.$eval(`#app tr[data-act="${act}"][aria-current="true"]`, e => e.textContent.replace(/\s+/g, ' ').trim()).catch(() => '');
@@ -126,7 +126,7 @@ const STEPS = [
     await loaded(page, 'Bravo');
     same(await tabs(page), ['Alpha', 'Two Brothers', '*Bravo'], 'tabs after the restart');
     await page.locator('#fr-open .fr-tab', { hasText: 'Two Brothers' }).click();
-    await page.locator('[data-act="rp-btab"][data-v="replay"][aria-pressed="true"]').first().waitFor();       // on the screen it was left on
+    await page.locator('[data-act="rp-btab"][data-v="replay"][aria-current="page"]').first().waitFor();       // on the screen it was left on
     await page.locator(tabOf('p:na:1001')).click();
     await loaded(page, 'Alpha');
     await page.keyboard.press('Control+,');
@@ -259,7 +259,7 @@ const STEPS = [
     await page.locator(opener).waitFor();
     same(await picked(), ['battles', [], 'true', 1], 'still picked after Ships, and after Home');
     await page.locator(opener).click();
-    await page.locator('#rp-b, #app [data-act="rp-btab"]').first().waitFor();
+    await page.locator('#fr-head [data-act="rp-btab"]').first().waitFor();          // the battle's own tab, with its bar
     same([(await showing(page)) === 'battles', await tabs(page)], [false, ['*Two Brothers']], 'Open in a tab');
     await page.locator(pin('battles')).click();
     await page.locator(opener).waitFor();
@@ -274,6 +274,50 @@ const STEPS = [
     await page.locator('[data-act="lib-del"]').click();
     await page.waitForFunction(() => !document.querySelector('#fr-left .bl-row'));
     same([await showing(page), await tabs(page), await page.locator(opener).count()], ['battles', [], 0], 'Remove from Library: no pick and no tab left');
+  }],
+  ['the scoreboard picks a player for the inspector', async page => {
+    await battle(page);
+    const rows = page.locator('#app tr[data-act="in-open"]'), shown = () => page.$eval('#fr-side .in-pl', e => e.dataset.e).catch(() => '');
+    const me = await page.$eval('#app tr.in-row.self', e => e.dataset.v);
+    same([await shown(), await page.$eval('#app tr[data-act="in-open"][aria-current="true"]', e => e.dataset.v)], [me, me], 'the recording player until another is picked');
+    const second = await rows.nth(1).getAttribute('data-v'), third = await rows.nth(2).getAttribute('data-v');
+    await rows.nth(1).click();
+    same([await shown(), await page.$eval('#app tr[data-act="in-open"][aria-current="true"]', e => e.dataset.v)], [second, second], 'a row picked: that player');
+    await page.keyboard.press('ArrowDown');
+    same([await shown(), await page.evaluate(() => document.activeElement.dataset.v)], [third, third], '↓ moves the pick and the focus');
+    await page.locator('#app [data-act="in-panel"][data-v="chat"]').click();
+    same(await side(page), 'Game chat', 'Chat in the inspector');
+    await page.locator('#fr-side [data-act="in-x"]').click();
+    same(await shown(), third, '✕ on the chat: the player again');
+    await page.locator('#fr-side [data-act="in-x"]').click();
+    same(await side(page), '', '✕ on the player: the inspector closes');
+    await rows.nth(0).click();
+    same(await shown(), await rows.nth(0).getAttribute('data-v'), 'a pick opens it again');
+  }],
+  ['Compare shows one section at a time', async page => {
+    await battle(page);
+    await page.locator('#fr-head [data-act="rp-btab"][data-v="compare"]').click();
+    const ab = async () => [await page.$eval('#rp-a', e => e.value), await page.$eval('#rp-b', e => e.value)];
+    same([await side(page), await page.locator('#app .rp-map').count()], ['Positioning', 1], 'Positioning first, with its map');
+    await page.locator('#app [data-act="rp-sec"][data-v="aim"]').click();
+    same([await side(page), await page.locator('#app .scats').count(), await page.locator('#app .rp-map').count()], ['Aim', 1, 0], 'Aim: its own figures, and no map');
+    const [a, b] = await ab();
+    await page.locator('#fr-left [data-act="rp-swap"]').click();
+    same(await ab(), [b, a], 'Swap A and B');
+    const other = await page.$$eval('#fr-left .cmp-p', (els, x) => els.map(e => e.dataset.v).find(v => !x.includes(v)), [a, b]);
+    await page.locator(`#fr-left .cmp-p[data-v="${other}"]`).click();
+    same(await ab(), [b, other], 'a player in the list becomes B');
+    await page.locator('#fr-side [data-act="rp-sec"][data-v="review"]').click();
+    const salvo = () => page.$eval('#fr-side .rv-sub', e => e.textContent);
+    const first = await salvo();
+    await page.locator('#app [data-act="rv-step"][data-v="1"]').click();
+    same([await side(page), (await salvo()) !== first], ['Salvo review', true], 'opened from the glance; the next salvo’s figures in the inspector');
+    await page.locator('#app [data-act="rv-map"]').click();
+    same([await side(page), await page.locator('#app .rp-map').count()], ['Positioning', 1], 'Show this moment on the map');
+    await page.locator('#app [data-act="rp-sec"][data-v="angle"]').click();
+    await page.locator(pin('home')).click();
+    await page.locator('#fr-open .fr-tab').first().click();
+    same(await side(page), 'Angling', 'the battle’s tab comes back on its section');
   }],
   ['the first start with tabs, and a start without an application ID', async page => {
     await player(page, 'Alpha');

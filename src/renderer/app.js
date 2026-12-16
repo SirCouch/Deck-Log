@@ -517,6 +517,7 @@ const lossWord = n => `${int(n)} loss${n === 1 ? '' : 'es'}`;
 // scroll back where this tab had them.
 function render() { frDraw(); renderView(); frAfter(); }
 function renderView() {
+  frPane('fr-head', '');                             // only a battle's tab has the bar across its panes
   if (state.view === 'match') {
     frPanes();
     $('#banner').innerHTML = ''; renderFoot();
@@ -528,10 +529,15 @@ function renderView() {
     $('#banner').innerHTML = ''; renderFoot();
     RP.charts = {};
     if (rpHost()) { libDraw(); rpStatus(); return; }     // the Battles tab: its list, its views and the battle picked (library.js)
-    frPanes();
     const wait = RP.cur ? '' : frWaiting();          // a battle tab whose battle is still being read
     document.title = RP.cur ? `${RP.cur.raw.meta.mapName} replay - Deck Log` : `${wait} - Deck Log`;
-    app.innerHTML = wait ? rpOpening(wait) : rpView();
+    if (wait) { frPanes(); app.innerHTML = rpOpening(wait); }
+    else {                                           // its name and views across the tab, then the view in the panes (replays.js)
+      const v = rpBattle();
+      frPanes({ head: v.head, headLabel: 'Battle', left: v.left ? `<div class="bt-pane">${v.left}</div>` : '', leftLabel: v.leftLabel, fit: true });
+      rpSide(v);
+      app.innerHTML = v.main;
+    }
     rpStatus();
     return;
   }
@@ -1215,7 +1221,7 @@ document.addEventListener('click', e => {
   else if (act === 'sess-auto') { state.sess = null; state.baseT = null; if (p && !state.demo) LS.set(`sess:${p.region}:${p.id}`, null); render(); }
 });
 // ↑ and ↓ move the pick along the rows of a view or of the inspector, across the tables of one view.
-const PICKS = ['ship', 'ov-pick', 'sess-pick', 'day', 'sh-pick'];
+const PICKS = ['ship', 'ov-pick', 'sess-pick', 'day', 'sh-pick', 'in-open', 'bd-pick'];
 document.addEventListener('keydown', e => {
   const el = e.target;
   if ((e.key === 'Enter' || e.key === ' ') && el.matches && el.matches('tr.row')) { e.preventDefault(); el.click(); }

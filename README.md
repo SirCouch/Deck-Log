@@ -22,6 +22,12 @@ analysed as soon as it ends.
   or chart picked there; on the right an inspector where the view has one. A battle picked in the
   list shows in the middle without a tab of its own; double-click it, or press **Open in a tab**,
   to give it one.
+- A battle's own tab: a bar across the top with the result, the map, what the battle was and its
+  five views, and under it the panes each view needs. The Scoreboard and Builds show the player
+  picked in the inspector; Replay has the two teams on the left and its events, display options or
+  drawing tools on the right; Armour has the ship and its salvos on the left and the salvo's
+  figures on the right; Compare has the two players and everyone in the battle on the left, one
+  section in the middle and that section's figures on the right.
 - Every ship: battles, win rate, damage, kills, PR and DR, filtered by name, class, tier and
   battles; its inspector sets win rate, damage and kills against the server average for that ship
   and lists the ship's records, and opens the analysed battles you had in it
@@ -137,21 +143,24 @@ PR and MC, the kills, the skills by point cost. Click a heading to sort (descend
 then back to ship class), drag a heading to move its column, and right-click a heading to choose
 the columns.
 
-Click a row for the player's achievements, ribbons, fires, floods and citadels, accuracy, the
-build (captain skills by point cost, upgrades, signals, consumables used and left), damage dealt
-and received by type, and the damage to and from each ship with its share. Right-click a row to
+Click a row, or move along the rows with ↑ and ↓, for that player in the inspector on the right:
+damage, spotting and potential damage with their share of the team, base XP, kills, when the ship
+was sunk, PR and MC, damage dealt by type, accuracy, what it sank and what sank it, the build
+(captain skills by point cost, upgrades, consumables used and left, signals), ribbons,
+achievements, fires, floods and citadels, damage received by type, and the damage to and from each
+ship with its share. The recording player shows until another is picked, and for them the credits
+and experience of the battle as well (premium, bonuses, service, ammunition, signals, and ship,
+free and commander XP). ✕ closes the inspector until the next pick. Right-click a row to
 open the build in ShipTool or WoWs ShipBuilder, copy a build link, open the player's WoWS Numbers
 page or their Deck Log card, set a nickname or a note (the same notes as the Match view), and copy
 the cell, the row or the table as text or Markdown.
 
-Above the table are the outcome, the recording player's net credits (hover for the whole sum:
-premium, bonuses, service, ammunition, signals, and ship, free and commander XP), damage, base XP,
-kills, PR and MC, and the two teams' damage. **Chat** and **Match Timeline** open beside the
-table. The timeline lists heavy damage (more than a quarter of a ship's health inside three
+Above the table are the two teams' damage, **Chat**, **Timeline** and **Export**. Chat and the
+timeline open in the inspector in place of the player, and ✕ goes back to the player. The timeline lists heavy damage (more than a quarter of a ship's health inside three
 seconds), sinkings, capture areas contested, being captured and captured, radar, changes of team
 advantage and disconnections; filter it by kind or search it, and click an event to see that
-moment on the map. **Results: JSON** and **Results: CSV** save the battle in the toolkit's export
-shapes.
+moment on the map. **Export** copies the table as text or Markdown, or saves the results as JSON
+or CSV in the toolkit's export shapes.
 
 **MC** is the toolkit's Match Contribution (version 6): damage with destroyer and submarine
 damage counted 1.2 times, kills, share of the team's damage, fire drawn, spotting, objective
@@ -193,9 +202,10 @@ seen; a cross marks a wreck.
 Under the map: a time slider, start and end, previous and next event, ten seconds back and
 forward, play, and speeds from 1 to 60 times. Space plays and pauses, Left and Right step ten
 seconds (with Shift, to the previous or next event), Up and Down change the speed. The wheel
-zooms on the pointer, dragging pans and a double-click resets. **Display** switches each layer
-on or off (also ship names, heat trails, speed trails, sightlines and the team rosters),
-**Event Timeline** lists the battle's events to jump to, and **Draw** has an arrow, freehand,
+zooms on the pointer, dragging pans and a double-click resets. The two teams, with each ship's
+health as the battle plays, are in the left pane. **Events**, **Display** and **Draw** open in the
+inspector: Events lists the battle's events to jump to, Display switches each layer on or off
+(also ship names, heat trails, speed trails, sightlines and the team rosters), and Draw has an arrow, freehand,
 line, circle, rectangle, triangle, a ruler in kilometres, a ship marker and an eraser, in six
 colours. Right-click a ship to show its trail, open it on the scoreboard or compare it.
 
@@ -207,20 +217,26 @@ the install's `GameParams.data`, read once per game update (a few seconds) and k
 file in the app's data folder. Torpedo range is the longest of the ship's torpedo options, as
 in the toolkit. There is no video export and no merged view of several players' replays.
 
-**Builds** lists what every ship in the battle was fitted with: the upgrade in each slot, the
-captain's skills and the consumables. Names come from your World of Warships install; without
-one the game's internal names are shown.
+**Builds** lists what every ship in the battle was fitted with: the upgrade in each slot as a short
+code made from the initials of its name (Main Battery Modification 3 is MBM3; **Full names**
+spells them out), the captain's skills as a small grid of the class's skills with those taken lit
+and the points spent, and the consumables. Click a player for the whole build in the inspector:
+each upgrade with its code and name, the skill grid with every skill taken and its cost, the
+consumables and signals, and links to every build of that ship in the Battles tab, ShipTool and
+ShipBuilder. **Copy** copies every build in the battle as text. Names come from your World of
+Warships install; without one the game's internal names are shown.
 
 **Armour** sends every recorded shell hit again through the struck ship's real armour, after the
-armour viewer of WoWs Toolkit. Pick a ship and whether to see the hits it took or dealt; each salvo
-shows the range the shells really flew, their flight time, angle of fall, arrival speed and the
+armour viewer of WoWs Toolkit. Pick a ship in the left pane and whether to see the hits it took or
+dealt, then a salvo from the list under it; the salvo fills the middle, and the inspector shows the range the shells really flew, their flight time, angle of fall, arrival speed and the
 penetration left at that range (from the firing ship's own shell in the game files), and the angle
 the target really presented. A picture of the target as the shell saw it is coloured by what a shell
 landing on each spot does (citadel, penetration, overpenetration, ricochet, no penetration), which
 gives the chance of each result for a shell that hits; dots mark where the salvo's shells really
 struck, and a cross the area where they would have done most. Below, each shell is followed plate
 by plate (thickness, angle to the plate, armour to defeat against what the shell brings, ricochet
-chance, where the fuse fired) and set beside the result the server reported.
+chance, where the fuse fired) and set beside the result the server reported. **Show in Replay**
+in the inspector goes to that moment on the map; times are on the battle clock, as in Replay.
 
 The salvo opens with a 3D armour model you can turn (drag), zoom (wheel) and move (right drag):
 the ship's hull, superstructure, turrets and secondary mounts read from the game files, coloured
@@ -283,8 +299,11 @@ and `damage`, `kills`, `hit`, `pr`, `mc` and `tier` compare with `>=`, `<=`, `>`
 (`damage>=100k`). The line under it gives the win rate and the average damage, PR and MC of
 what is listed.
 
-**Compare two players** has the detailed measures, with its own map. What it measures, for every ship the recording player's
-client could see:
+**Compare two players** has the detailed measures, with its own map. Players A and B, and everyone in
+the battle by damage, are in the left pane: click a player to make them B, or swap A and B. Its four
+sections, Positioning, Aim, Salvo review and Angling, show one at a time in the middle, with that
+section's figures for both players in the inspector beside a glance at the other three. What it
+measures, for every ship the recording player's client could see:
 
 - **Positioning.** Track on the map with a time slider, distance to the nearest
   spotted enemy over time, how far the ship pushed toward the enemy spawn,
