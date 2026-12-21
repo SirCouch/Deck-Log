@@ -6,8 +6,10 @@ const { app, BrowserWindow, protocol, ipcMain, dialog, shell, net, Menu, screen 
 const path = require('path');
 const fs = require('fs');
 const fsp = fs.promises;
-const { replayPath, assetPath, readJson, writeAtomic, versionsIn, listReplays, guessReplayFolder, ARENA_FILE, readArena, TYPES, contentPolicy } = require('./files');
+const { replayPath, assetPath, readJson, writeAtomic, listReplays, guessReplayFolder, ARENA_FILE, readArena, TYPES, contentPolicy } = require('./files');
 const { findGameRoot, gameMaps, gameNames, latestIdxDir } = require('./gamefiles');
+const { backup } = require('./backup');
+const defs = require('./defs');
 const { Worker } = require('worker_threads');
 
 const pkg = require('../../package.json');
@@ -29,7 +31,7 @@ let win = null;
 let settings = { replayFolder: '', autoImport: true };
 let watcher = null, poll = null;
 const settling = new Map();
-const seen = new Set();
+const seen = new Map();          // replay file -> its size when it was announced, or when the folder was first looked at
 
 /* ---------- settings ---------- */
 function loadSettings() {
@@ -40,11 +42,6 @@ function loadSettings() {
 function saveSettings() { writeAtomic(userFile('settings.json'), JSON.stringify(settings, null, 2)); }
 
 /* ---------- serving the page ---------- */
-function knownVersions() {
-  const idx = readJson(path.join(REPLAY_DIR, 'defs', 'index.json'), { versions: [] });
-  idx.versions = [...new Set((idx.versions || []).concat(versionsIn(userFile('defs'))))];
-  return idx;
-}
 // Map images come from the game install that holds the replay folder (DECKLOG_GAME_DIR for tests).
 let maps = null, mapsRoot = null, texts = null;
 function gameRoot() {
@@ -104,9 +101,8 @@ async function serve(request) {
   try {
     const url = new URL(request.url);
     if (url.host !== 'app') throw new Error('other host');
-    if (url.pathname === '/replay/defs/index.json') {          // waits for the network only when a replay's version is missing
-      if (url.searchParams.has('recheck')) await checkDefs(true);
-      return new Response(JSON.stringify(knownVersions()), { headers: { 'content-type': TYPES['.json'], 'cache-control': 'no-cache' } });
+    if (url.pathname === '/replay/defs/index.json') {          // waits for the network only when asked to
+      return new Response(JSON.stringify(await defsIndex(url.searchParams)), { headers: { 'content-type': TYPES['.json'], 'cache-control': 'no-cache' } });
     }
     if (url.pathname === '/game/names.json') {          // the game's own names for ships, upgrades, skills; always answers
       gameRoot();
@@ -129,7 +125,7 @@ async function serve(request) {
       if (!info) throw new Error('no map');
       return new Response(info.png, { headers: { 'content-type': TYPES['.png'], 'cache-control': 'max-age=3600' } });
     }
-    const file = assetPath(url.pathname, { page: PAGE_DIR, replay: REPLAY_DIR, userData: app.getPath('userData') });
+    const file = assetPath(url.pathname, dirs());
     if (!file || !(await fsp.stat(file)).isFile()) throw new Error('missing');
     const ext = path.extname(file).toLowerCase();
     const headers = { 'content-type': TYPES[ext] || 'application/octet-stream', 'cache-control': 'no-cache' };
@@ -140,7 +136,9 @@ async function serve(request) {
 
 /* ---------- replay folder ---------- */
 // A replay is announced once it has stopped growing: the game writes temp.wowsreplay during the
-// battle and the finished, named file appears when the battle is over.
+// battle and the finished, named file appears when the battle is over. It is announced again when it
+// changes after that: when the player leaves before the end, the game writes the replay then and adds
+// the results to the same file when the battle ends, minutes later (the page reads it again, rpLate).
 function settle(full) {
   const folder = settings.replayFolder;
   clearTimeout(settling.get(full));
@@ -152,8 +150,8 @@ function settle(full) {
       const b = await fsp.stat(full);
       if (settings.replayFolder !== folder) return;                                     // the folder changed meanwhile
       if (a.size !== b.size) return settle(full);
-      if (b.size > 1000 && !seen.has(full) && win && !win.isDestroyed()) {
-        seen.add(full);
+      if (b.size > 1000 && seen.get(full) !== b.size && win && !win.isDestroyed()) {
+        seen.set(full, b.size);
         win.webContents.send('replays:new', { name: path.basename(full), rel: path.relative(folder, full), size: b.size, mtime: b.mtimeMs });
       }
     } catch (e) { /* file went away */ }
@@ -180,14 +178,14 @@ async function watchFolder() {
   settling.clear();
   const folder = settings.replayFolder;
   if (!folder) return;
-  for (const f of await listReplays(folder)) seen.add(path.join(folder, f.rel));       // only files that arrive from now on are "new"
+  for (const f of await listReplays(folder)) seen.set(path.join(folder, f.rel), f.size);       // only files that arrive or change from now on are announced
   if (settings.replayFolder !== folder) return;
   const consider = name => { if (name && /\.wowsreplay$/i.test(name) && !/(^|[\\/])temp\.wowsreplay$/i.test(name)) settle(path.join(folder, name)); };
   const changed = name => { if (name && path.basename(name) === ARENA_FILE) announceArena(); else consider(name); };
   try { watcher = fs.watch(folder, { recursive: true }, (event, name) => changed(name && name.toString())); watcher.on('error', () => {}); }
   catch (e) { watcher = null; }
   poll = setInterval(async () => {                                                        // safety net where file events are unreliable (network drives)
-    for (const f of await listReplays(folder)) if (!seen.has(path.join(folder, f.rel))) consider(f.rel);
+    for (const f of await listReplays(folder)) if (seen.get(path.join(folder, f.rel)) !== f.size) consider(f.rel);
     announceArena();
   }, 20000);
   announceArena();
@@ -210,33 +208,30 @@ async function refreshExpected() {
   } catch (e) { return { updated: false, have: fs.existsSync(file), error: String(e.message || e) }; }
 }
 
-// Parser data for game versions newer than this build, from the repository it was built from.
-async function updateDefs() {
-  if (!UPDATE_BASE) return { added: [] };
-  const added = [];
-  try {
-    const r = await net.fetch(`${UPDATE_BASE}/defs/index.json`, { cache: 'no-store', signal: AbortSignal.timeout(20e3) });
-    if (!r.ok) return { added };
-    const remote = await r.json();
-    const have = new Set(knownVersions().versions);
-    for (const v of remote.versions || []) {
-      if (have.has(v) || !/^\d+(_\d+)+$/.test(v)) continue;
-      const z = await net.fetch(`${UPDATE_BASE}/defs/${v}.zip`, { signal: AbortSignal.timeout(120e3) });
-      if (!z.ok) continue;
-      const buf = Buffer.from(await z.arrayBuffer());
-      if (buf.length > 20000 && buf.readUInt32LE(0) === 0x04034b50) { writeAtomic(userFile('defs', v + '.zip'), buf); added.push(v); }
-    }
-  } catch (e) { /* offline: try again later */ }
-  return { added };
+// Parser definitions newer than this build's, or corrected since, from the repository it was built from (defs.js).
+// Checked once at start, and again when a replay cannot be read with what is here or Settings asks, but
+// not more often than gap allows: so neither a patch day nor a faulty file needs a restart or a new installer.
+const dirs = () => ({ page: PAGE_DIR, replay: REPLAY_DIR, userData: app.getPath('userData') });
+async function fetchDefs(rel) {
+  const r = await net.fetch(`${UPDATE_BASE}/${rel}`, { cache: 'no-store', signal: AbortSignal.timeout(rel.endsWith('.zip') ? 120e3 : 20e3) });
+  if (!r.ok) throw new Error('status ' + r.status);
+  return Buffer.from(await r.arrayBuffer());
 }
-// Checked once at start, and again (at most every ten minutes) when a replay comes from a game
-// version the app does not know yet, so a patch day does not need a restart.
-let defsJob = null, defsAt = 0;
-function checkDefs(force) {
-  if (!defsJob && (!defsAt || (force && Date.now() - defsAt > 10 * 60e3))) {
-    defsJob = updateDefs().finally(() => { defsAt = Date.now(); defsJob = null; });
+let defsJob = null, defsAt = 0, defsLast = { checked: undefined };          // checked: undefined when this build fetches nothing
+function checkDefs(gap = Infinity) {
+  if (UPDATE_BASE && !defsJob && (!defsAt || Date.now() - defsAt > gap)) {
+    defsJob = defs.update(dirs(), fetchDefs).then(r => { defsLast = r; }, () => { defsLast = { checked: false }; }).finally(() => { defsAt = Date.now(); defsJob = null; });
   }
   return defsJob || Promise.resolve();
+}
+// defs/index.json. ?recheck looks for newer ones first, ?recheck=now also when that was done a moment ago;
+// &bad=<version>:<sha256> says that this file did not fit a battle.
+async function defsIndex(query) {
+  const bad = /^([\d_]+):([0-9a-f]+)$/.exec(query.get('bad') || '');
+  if (bad) defs.refuse(dirs(), bad[1], bad[2]);
+  if (query.has('recheck')) await checkDefs(query.get('recheck') === 'now' ? 20e3 : 10 * 60e3);
+  if (bad) defs.fallBack(dirs(), bad[1]);
+  return Object.assign(defs.index(dirs()), { checked: defsLast.checked });
 }
 
 /* ---------- window ---------- */
@@ -256,6 +251,7 @@ function handle(channel, fn) { ipcMain.handle(channel, (event, ...args) => { if 
 
 async function start() {
   loadSettings();
+  defs.settle(dirs());
   checkDefs();
   protocol.handle('decklog', serve);
 
@@ -271,6 +267,8 @@ async function start() {
   handle('desk:read', async rel => { const full = replayPath(settings.replayFolder, rel); if (!full) throw new Error('That file is not in the replay folder.'); return fsp.readFile(full); });
   handle('desk:expected', refreshExpected);
   handle('desk:arena', async () => readArena(settings.replayFolder));
+  const copy = backup(userFile('backup'));
+  handle('desk:backup', async (op, ...args) => { if (!['list', 'read', 'put', 'drop', 'clear'].includes(op)) throw new Error('refused'); return copy[op](...args); });
 
   const bounds = savedBounds();
   win = new BrowserWindow({

@@ -23,7 +23,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { assetPath, TYPES, contentPolicy } = require('../../src/main/files');
-const { SHIPS, WG_HOST, world, api } = require('./wg');
+const { SHIPS, WG_HOST, world, api, historyOf } = require('./wg');
 
 const ROOT = path.join(__dirname, '..', '..');
 const VERSION = require(path.join(ROOT, 'package.json')).version;
@@ -58,14 +58,15 @@ function sampleArena() {
   const TYPE = { DD: 'Destroyer', CA: 'Cruiser', BB: 'Battleship', CV: 'AirCarrier', SS: 'Submarine' };
   const list = a.players.filter(p => !p.bot).map((p, i) => ({ p, i, name: p.e === m.me || keep.has(p.name) ? p.name : (p.team === m.myTeam ? 'Ally_' : 'Foe_') + String(i + 1).padStart(2, '0') }));
   const fleet = [...new Set(a.players.map(p => p.ship))].slice(0, 10);          // ships everyone has played a little, so two players have some in common
-  const accounts = new Map(list.map(({ p, i, name }) => [2001 + i, p.e === m.me              // the recording player: Home's account, with four weeks of history
-    ? { nick: name, battles: 2400, wr: 0.56, dmg: 64000, kills: 0.9, ship: p.ship, fleet, history: true }
+  const accounts = new Map(list.map(({ p, i, name }) => [2001 + i, p.e === m.me              // the recording player: Home's account, with the daily totals of five weeks kept
+    ? { nick: name, battles: 2400, wr: 0.56, dmg: 64000, kills: 0.9, ship: p.ship, fleet, last: Date.parse(NOW + '-04:00') / 1000 - 600 }
     : { nick: name, battles: 120 + (i * 53) % 400, wr: 0.44 + ((i * 7) % 17) / 100, dmg: 35000 + (i * 7919) % 60000, kills: 0.6 + ((i * 5) % 9) / 10, ship: p.ship, fleet: fleet.filter((x, k) => (k + i) % 3), hidden: i === 7 }]));
   const ships = new Map(a.players.map(p => [p.ship, { name: p.shipName, tier: p.tier, type: TYPE[p.cls] || 'Destroyer' }]));
   const arena = { at: Date.parse(NOW), date: '06.06.2026 19:58:00', map: m.map, mode: 'pvp', me: list.find(x => x.p.e === m.me).name,
     players: list.map(({ p, name }) => ({ name, ship: p.ship, rel: p.e === m.me ? 0 : p.team === m.myTeam ? 1 : 2 })) };
   const avg = { average_damage_dealt: 55000, average_frags: 0.85, win_rate: 50 };      // the page takes averages for more than 50 ships only
-  return { arena, accounts, ships, expected: Object.fromEntries(SHIPS.concat([...ships.keys()]).map(id => [id, avg])) };
+  const mine = [...accounts].find(([, x]) => x.last), today = new Date(NOW + '-04:00').toISOString().slice(0, 10).replace(/-/g, '');
+  return { arena, accounts, ships, kept: { key: `hist:na:${mine[0]}`, value: historyOf(mine[1], today, 35) }, expected: Object.fromEntries(SHIPS.concat([...ships.keys()]).map(id => [id, avg])) };
 }
 
 /* ---------- the screens ---------- */
@@ -84,6 +85,35 @@ const battle = async page => {
   await on(page, act('rp-btab', 'score')).click();          // one file added: the app opens that battle
 };
 const tab = id => `[data-act="fr-show"][data-v="${id}"]`;
+// Targets & compare with something to compare: 60 made-up battles in the sample battle's ship, five a day. From
+// the eighth day slot 3 holds another upgrade and 12 points more of the shells hit; slot 1 was changed the
+// day after. Call it on the Trends view; the battles live in the page's memory only.
+const campaign = page => page.evaluate(() => {
+  const r = RP.list.find(x => x.id === 'sample') || RP.list[0], T = RP.trends.get(r.id), from = new Date(r.date).getTime() - 14 * DAY;
+  let seed = 7;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647, about = (v, by) => Math.max(0, Math.round(v * (1 + (rnd() + rnd() - 1) * by)));
+  for (let i = 0; i < 60; i++) {
+    const day = Math.floor(i / 5), late = day >= 7, d = new Date(from + day * DAY), id = 'made|' + i, alive = rnd() < 0.5, shells = about(140, 0.4), rate = (late ? 0.46 : 0.34) + (rnd() - 0.5) * 0.16, hits = Math.round(shells * rate);
+    const date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}T${14 + i % 5}:10:00`, result = rnd() < 0.5 ? 'win' : 'loss', spread = v => Array.from({ length: 10 }, () => about(v, 0.9));
+    RP.list.push(Object.assign({}, r, { id, date, result }));
+    RP.trends.set(id, Object.assign({}, T, {
+      result, survived: alive, alive: alive ? 1100 : about(700, 0.8), damage: about(82000, 0.9), kills: Math.floor(rnd() * 3), shells, hits, salvos: 40,
+      up: [day >= 8 ? 'PCM039_CrashCrew_Mod_I' : 'PCM030_MainWeapon_Mod_I', 'PCM020_DamageControl_Mod_I', late ? 'PCM028_FireControl_Mod_I_US' : 'PCM006_MainGun_Mod_II'], sk: ['GmTurn', 'DefenceCritFireFlooding'].concat(late ? [] : ['GmShellReload']),
+      rband: [30, 60, 40, 10].map((n, k) => { const ap = about(n, 0.5), he = about(n / 5, 0.8); return [ap, Math.round(ap * (rate + 0.15 - k * 0.1)), he, Math.round(he * (rate + 0.1 - k * 0.1))]; }),
+      rib: [hits, about(hits * 0.42, 0.3), Math.floor(rnd() * 3), about(hits * 0.25, 0.3), about(hits * 0.2, 0.3)], vol: about(17, 0.5), t1st: about(110, 0.4), sh5: about(44, 0.5), idle: about(125, 0.8),
+      lead: spread(60).map(x => x - 80), steady: spread(84), turn: spread(95), taken: [about(6, 1), about(3, 1), about(2, 1)], rdF: [about(7000, 1), about(42000, 0.6)], heals: [1 + Math.floor(rnd() * 3), 4],
+    }));
+  }
+  render();
+});
+const lost = (page, what) => page.evaluate(w => { BK.whole.lost = Object.assign({ at: Date.now() }, w); render(); }, what);
+// An MC made with estimates on every screen: 11 made-up battles beside the sample, five of them left early, in the page's memory only.
+const early = page => page.evaluate(() => {
+  const r = Object.assign(RP.list.find(x => x.id === 'sample'), { mi: [0, 0, 1843], mx: null });         // what MC is worked out from (libMc)
+  for (let i = 0; i < 11; i++) RP.list.push(Object.assign({}, r, { id: 'made|' + i, mode: 'RandomBattle', mi: i % 2 ? null : [0, 0, 1200 + i * 90], mx: i % 2 ? { al: 180 + i * 40, mt: [] } : null },
+    i % 2 ? { result: null, surv: false, damage: 31000, kills: 0 } : null));
+  LIB.ses.ids = RP.list.map(x => x.id);
+});
 const FLOWS = [
   { at: '/', shots: [
     ['start', page => on(page, act('demo')).waitFor()],
@@ -99,6 +129,24 @@ const FLOWS = [
     ['player-trends-day', click('.days .day:not([disabled])')],
     ['player-session', click(act('tab', 'session'))],
     ['player-session-ship', click(`${act('sess-pick')}:nth-child(2)`)],
+  ] },
+  { at: '/', shots: [
+    ['mc-battles', async page => { await battle(page); await early(page); await on(page, tab('battles')).click(); await page.evaluate(() => rpUnpick()); await on(page, '#rp-sum-n:not(:empty)').waitFor(); }],
+    ['mc-session', async page => { await on(page, act('rp-tab', 'session')).click(); await on(page, '#app .lib-barrow').waitFor(); }],
+    ['mc-home', async page => { await on(page, tab('home')).click(); await on(page, '.ho-career .rl-v').waitFor(); }],
+    ['mc-player', async page => { await page.evaluate(() => openReplayPlayer(RP.list[0].name)); await on(page, '#fr-left .rl-v').waitFor(); await on(page, act('tab', 'overview')).click(); await on(page, '.pl-about').waitFor(); }],
+    ['mc-player-ship', async page => { await on(page, act('tab', 'ships')).click(); await on(page, '#fr-side .sd-chips').waitFor(); }],
+  ] },
+  { at: '/', shots: [             // what the app says after its database was lost (backup.js)
+    ['lost-home', async page => { await battle(page); await lost(page, { n: 291, missing: 2, back: ['dr:sample', 'hist:na:1', 'snaps:na:1'], gone: ['notes'] }); await on(page, tab('home')).click(); await on(page, '#bk-note').waitFor(); }],
+    ['lost-battles', click(tab('battles'))],
+    ['lost-part', async page => { await lost(page, { part: true, n: 3, missing: 0, back: ['notes', 'rp:dismissed'], gone: [], old: [] }); await on(page, '#bk-note').waitFor(); }],
+    ['lost-damaged', async page => { await lost(page, { part: true, n: 0, missing: 0, back: [], gone: ['hist:na:1'], old: ['notes'] }); await on(page, '#bk-note').waitFor(); }],
+    ['lost-no-copy', async page => { await lost(page, { none: true }); await on(page, '#bk-note').waitFor(); }],
+    ['lost-settings', async page => {
+      await page.evaluate(() => { BK.box = Object.assign({}, BK.box, { list: async () => Array.from({ length: 291 }, (_, i) => ({ key: 'rp:' + i, at: Date.now() })) }); });
+      await page.keyboard.press('Control+,'); await page.locator('#s-copy', { hasText: '291 battles' }).scrollIntoViewIfNeeded();
+    }],
   ] },
   { at: '/', shots: [
     ['battles-empty', click(tab('battles'))],
@@ -123,6 +171,9 @@ const FLOWS = [
     ['battles-ships-matrix', async page => { await on(page, act('sh-view', 'matrix')).click(); await on(page, act('sh-cls', 'DD')).click(); }],
     ['battles-maps', async page => { await on(page, act('rp-tab', 'maps')).click(); await on(page, '#hm-stage').waitFor(); }],
     ['battles-trends', click(act('rp-tab', 'trends'))],
+    ['battles-targets', async page => { await on(page, act('rp-tview', 'targets')).click(); await on(page, '#tg-table').waitFor(); }],
+    // every measure, and the inspector open on the PR target
+    ['battles-targets-edit', async page => { await on(page, act('tg-rows', 'full')).click(); await on(page, `#app ${act('tg-edit', 'pr')}`).click(); await on(page, '#tg-in-pr').waitFor(); }],
     // the battle put in the session from its menu in the list
     ['battles-session', async page => {
       await on(page, act('rp-tab', 'list')).click();
@@ -134,9 +185,62 @@ const FLOWS = [
     ['home-replays', async page => { await on(page, tab('home')).click(); await on(page, '.ho-career .rl-rate').waitFor(); }],
     // a second tab beside the battle's: the player who recorded it, counted from the replay alone
     ['tabs-replay-player', async page => { await on(page, tab('home')).click(); await on(page, act('open-rp')).click(); await on(page, act('tab', 'ships')).click(); await on(page, act('ship')).waitFor(); }],
+    // that player's Session: the last two days of 60 made-up battles, every third of them left before the end
+    ['replay-player-session', async page => {
+      await campaign(page);
+      await page.evaluate(() => {
+        let i = 0;
+        for (const [id, t] of RP.trends) if (id.startsWith('made|') && ++i % 3 === 0) Object.assign(t, { result: null, survived: false });
+        const recs = replayBattles(state.player.nick).recs, days = [...new Set(recs.map(r => r.date.slice(0, 10)))].sort(), from = days[days.length - 2], was = replayCard(recs.filter(r => r.date < from));
+        Object.assign(state.player, replayCard(recs)); state.sess = null;
+        state.snaps = [{ t: Date.parse(from + 'T09:00:00'), v: SNAP_V, tot: was.totals, ships: Object.fromEntries(was.ships.map(s => [s.id, s.all])) }];
+        render();
+      });
+      await on(page, act('tab', 'session')).click();
+      await on(page, '#app .pl-stats').waitFor();
+    }],
     ['find-box', async page => { await page.keyboard.press('Control+k'); await page.keyboard.type('e'); await on(page, '#suggest button').waitFor(); }],
   ] },
+  // two builds of one ship over 60 made-up battles: the ranges, what differs by more than chance, and what else changed
+  { at: '/', shots: [
+    ['battles-targets-builds', async page => {
+      await battle(page);
+      await on(page, tab('battles')).click();
+      await on(page, act('rp-tab', 'trends')).click();
+      await on(page, act('rp-tview', 'targets')).click();
+      await on(page, '#tg-table').waitFor();
+      await campaign(page);
+      await on(page, '#rp-ts').selectOption({ index: 1 });
+      await on(page, '#tg-table .tg-d').waitFor();
+    }],
+    ['battles-targets-builds-full', click(act('tg-rows', 'full'))],
+    // the later build played in another kind of battle: first every kind together, then the one played most
+    ['battles-targets-kinds', async page => {
+      await on(page, act('tg-rows', 'compact')).click();
+      await page.evaluate(() => { for (const r of RP.list) { const t = RP.trends.get(r.id); t.mode = /FireControl/.test((t.up || [])[2]) ? 'cooperative' : 'pvp'; } RP.trend.kind = 'all'; render(); });
+      await on(page, '#rp-tk').waitFor();
+    }],
+    ['battles-targets-kind', async page => { await on(page, '#rp-tk').selectOption('pvp'); await on(page, '#tg-table').waitFor(); }],
+    ['battles-trends-kind', async page => { await on(page, act('rp-tview', 'plot')).click(); await on(page, '#rp-tk').waitFor(); }],
+  ] },
   { at: '/', shots: [['match-none', click(tab('match'))]] },
+  { at: '/', shots: [['waiting-battles', async page => {            // battles the parser data does not fit (rpHold)
+    await on(page, tab('battles')).click();
+    await page.evaluate(() => { RP.desk.files = ['a', 'b', 'c'].map(n => ({ name: n + '.wowsreplay', rel: n, mtime: 0, size: 5000 })); RP.desk.held = new Map(RP.desk.files.slice(0, 2).map(f => [f.name, '15.12.0'])); render(); });
+    await on(page, '#rp-held').waitFor();
+  }]] },
+  { at: '/', shots: [                    // the stored list of battles cannot be read, then one battle cannot
+    ['unread-home', async page => {
+      await page.evaluate(() => { const real = IDBObjectStore.prototype.get; IDBObjectStore.prototype.get = function (k) { const rq = real.call(this, k); if (k === window.shotBad) this.transaction.abort(); return rq; }; });
+      await page.evaluate(() => { window.shotBad = 'rp:index'; rpBooting = null; return DB.del('rp:index').then(rpLoaded).then(render); });
+      await on(page, '#rp-unread').waitFor();
+    }],
+    ['unread-battles', async page => { await on(page, tab('battles')).click(); await on(page, '#rp-unread').waitFor(); }],
+    ['unread-battle', async page => {
+      await page.evaluate(() => { window.shotBad = 'rp:gone'; return rpLoaded().then(() => { RP.list = [Object.assign({}, { id: 'gone', file: 'gone.wowsreplay', v: RP_ENGINE, x: LIB_V, xe: true, date: '2026-06-06T19:58:00', mapName: 'Two Brothers', name: 'Recorder', shipName: 'Montana', cls: 'BB', tier: 10, damage: 91000, kills: 1, result: 'win', surv: true, mode: 'pvp', div: [] })]; render(); return rpPick('gone'); }); });
+      await on(page, act('rp-retry')).waitFor();
+    }],
+  ] },
   // a battle being played, with Wargaming answered by wg.js; the sample battle in the list first, so some are met before
   { at: '/', wg: true, shots: [
     ['match', async page => {
@@ -151,6 +255,7 @@ const FLOWS = [
       await on(page, '#app').click({ position: { x: 4, y: 4 } });          // the box loses the focus: the note is kept and marked in the table
     }],
     ['match-account', click(act('mt-scope', 'acct'))],
+    ['match-note-unread', page => page.evaluate(() => { MT.noted = false; render(); })],
     // Home: the recording player's account from Wargaming, the battle in the session, the line-up being played
     ['home', async page => {
       await on(page, tab('battles')).click();
@@ -219,6 +324,7 @@ function bridge(info) {
     refreshExpected: async () => ({ updated: false }),
     onNewReplay: () => {},
     arena: async () => info.arena || null,
+    backup: { list: async () => [], read: async () => null, put: async () => {}, drop: async () => {}, clear: async () => {} },
     onArena: () => {},
   };
 }
@@ -330,8 +436,14 @@ async function main() {
         page.on('response', r => { if (r.status() >= 400) heard.push(`${r.status()}: ${r.url().replace(base, '')}`); });
         page.setDefaultTimeout(15000);
         await page.clock.setFixedTime(new Date(NOW));
+        const wg = world({ accounts: live.accounts, ships: live.ships });
         if (flow.wg) {
-          await context.route(WG_HOST, api(world({ accounts: live.accounts, ships: live.ships, today: new Date(NOW).toISOString().slice(0, 10).replace(/-/g, '') })));
+          await context.route(WG_HOST, api(wg));
+          await page.addInitScript(x => {          // in the database before the app opens it
+            const rq = indexedDB.open('decklog', 1);
+            rq.onupgradeneeded = () => rq.result.createObjectStore('kv').put(x.value, x.key);
+            rq.onsuccess = () => rq.result.close();
+          }, live.kept);
           await page.addInitScript(() => { if (!localStorage.getItem('decklog:appId')) localStorage.setItem('decklog:appId', JSON.stringify('0'.repeat(32))); });
         }
         await page.addInitScript(bridge, { folder: FOLDER, version: VERSION, arena: flow.wg ? live.arena : null });
@@ -352,6 +464,7 @@ async function main() {
           await page.screenshot({ path: path.join(dir, name + '.png') });
           taken++;
         }
+        for (const what of new Set(wg.gone)) problems.push(`${size} ${theme}: asked Wargaming for ${what}, which it does not have`);
         await context.close();
       }
     }
@@ -366,4 +479,4 @@ async function main() {
 }
 
 if (require.main === module) main().then(code => { process.exitCode = code; }, e => { console.error(e.message); process.exitCode = 2; });
-module.exports = { SIZES, THEMES, NAMES, serve, bridge, measure, options };
+module.exports = { SIZES, THEMES, NAMES, campaign, serve, bridge, measure, options };

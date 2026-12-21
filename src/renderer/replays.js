@@ -6,15 +6,17 @@
    ===================================================================== */
 'use strict';
 const RP_TABS = ['list', 'ships', 'maps', 'trends', 'session'];      // the Battles tab's views
-const RP = { ready: false, list: [], cur: null, a: null, b: null, t: null, status: '', errors: [], pending: 0, charts: {}, rv: { who: 'a', filter: 'all', i: 0 }, shot: null, map: null, sight: true,
+const RP = { ready: false, unread: false, bad: new Set(), list: [], cur: null, a: null, b: null, t: null, status: '', errors: [], pending: 0, charts: {}, rv: { who: 'a', filter: 'all', i: 0 }, shot: null, map: null, sight: true,
   playing: false, speed: +LS.get('rpSpeed', 10) || 10, shells: LS.get('rpShells', true), torps: LS.get('rpTorps', true),
-  tab: RP_TABS.includes(LS.get('rpTab', 'list')) ? LS.get('rpTab', 'list') : 'list', pick: null, trend: { who: '', cls: '', ship: '', metric: LS.get('rpMetric', 'hitRate'), range: String(LS.get('rpRange', '30')) }, trendPrep: '',
-  trends: null, trendMapsFor: null, trendBroken: '', tv: null,
+  tab: RP_TABS.includes(LS.get('rpTab', 'list')) ? LS.get('rpTab', 'list') : 'list', pick: null, trend: { who: '', kind: '', cls: '', ship: '', metric: LS.get('rpMetric', 'hitRate'), range: String(LS.get('rpRange', '30')), view: LS.get('trView', 'plot') === 'targets' ? 'targets' : 'plot' }, trendPrep: '',
+  trends: null, trendMapsFor: null, trendBroken: '', tv: null, defsNow: null,
   btab: ['score', 'replay', 'builds', 'armor', 'compare'].includes(LS.get('rpBtab', 'score')) ? LS.get('rpBtab', 'score') : 'score', sb: { k: 'dmg', d: -1, open: null }, q: '', names: LS.get('rpNames', true), sideKey: '' };
-const RP_ENGINE = 9;                   // summary format the engine writes now
+const RP_ENGINE = 12;                  // summary format the engine writes now
 // Older formats the page still reads: 3 lacks torpedoes and secondary-gun fire, 3 and 4 lack the full
 // scoreboard (damage by type, ribbons, chat) and can call a battle a draw when the recorder left early,
-// and 3 to 5 lack each ship's build (upgrades, captain skills, consumables).
+// 3 to 5 lack each ship's build (upgrades, captain skills, consumables), 3 to 9 do not say which
+// parser data read them (meta.defs), 3 to 10 which battle they are (meta.arena), and 3 to 11 what the replay itself
+// recorded of the recorder's damage and the winner (meta.dc, meta.bw), which judge a battle read again (readingKeep).
 const rpKnown = a => !!a && (a.v >= 3 && a.v <= RP_ENGINE);
 const KM = 0.03;                       // world units -> km
 const RANGES = [[0, 6], [6, 10], [10, 14], [14, 99]];
@@ -50,37 +52,75 @@ const rpShipName = r => (state.ships.get(r.ship) || {}).n || gameName(GN.names, 
 /* ---------- the game's replay folder, watched by the desktop shell ---------- */
 // Files are matched by name, which the game builds from the battle's date, time, ship and map.
 // queued: being analysed now. dismissed: removed from the library, so not imported again by itself.
-RP.desk = { ready: false, folder: '', auto: true, files: [], note: '', queued: new Set(), dismissed: new Set(), stop: false };
+// held: file name -> game version, the battles that wait for other parser data: there was none for their
+// version, or what there is does not fit them (worker.mjs). They are tried again, see rpHeldRetry.
+RP.desk = { ready: false, folder: '', auto: true, files: [], note: '', queued: new Set(), dismissed: new Set(), held: new Map(), stop: false };
 async function rpDeskBoot(s) {
   if (RP.desk.ready) return;
   RP.desk.ready = true;
   RP.desk.folder = (s && s.folder) || '';
   if (s && s.auto !== undefined) RP.desk.auto = s.auto;
-  RP.desk.dismissed = new Set((await DB.get('rp:dismissed')) || []);
+  const gone = await DB.get('rp:dismissed').then(v => v || [], () => null);
+  RP.desk.dismissed = new Set(gone || []);
+  const held = LS.get('rpHeld', []);
+  if (Array.isArray(held)) RP.desk.held = new Map(held.filter(x => Array.isArray(x) && x.length === 2));
   DESK.onNewReplay(entry => { if (RP.desk.auto) rpDeskImport([entry], true); else rpDeskRefresh(); });
   await rpDeskRefresh();
   const fresh = RP.desk.files.filter(f => Date.now() - f.mtime < DAY).slice(0, 3)       // battles finished while the app was closed
     .filter(f => !RP.desk.dismissed.has(f.name));
-  if (RP.desk.auto && fresh.length) rpDeskImport(fresh, false);
+  if (RP.desk.auto && fresh.length && gone) rpDeskImport(fresh, false);                  // not while it is not known which were removed
+  if (gone) rpHeldRetry();
   rpDeskUpgrade();
 }
 // Battles analysed by an older engine are analysed again when their replay file is still in the
 // folder, so they gain what the engine has learned to record since. One that fails is not tried
-// again for this engine version.
+// again for this engine version. So are those an older Deck Log stored with nobody in them, when
+// its parser data was faulty, and those read with a file of parser data that has since been
+// corrected (meta.defs against the index's files, RP.defsNow), until reading one with the file
+// now in use fails (rd).
+const rpDefsNow = x => { const k = String(x.defs || '').split(':')[0], f = RP.defsNow && RP.defsNow[k]; return f ? `${k}:${f}` : ''; };
+const rpDefsOld = x => !!x.defs && !!rpDefsNow(x) && x.defs !== rpDefsNow(x) && x.rd !== rpDefsNow(x);
+// The game writes a replay when its recorder leaves the battle, and adds the results to the same file when the battle ends,
+// minutes later. So a battle with no result is read again when its replay is not the size it was read at (fz: the bytes read,
+// or tried when reading them failed; an entry stored before has none, and is read once more). size: the file's now.
+const rpLate = (x, size) => !!x && !x.result && size != null && size !== x.fz;
 function rpDeskOutdated() {
-  const old = new Set(RP.list.filter(x => (x.v || 0) < RP_ENGINE && x.redo !== RP_ENGINE).map(x => x.file));
+  const size = new Map(RP.desk.files.map(f => [f.name, f.size]));
+  const old = new Set(RP.list.filter(x => (((x.v || 0) < RP_ENGINE || !x.ship) && x.redo !== RP_ENGINE) || rpDefsOld(x) || rpLate(x, size.get(x.file))).map(x => x.file));
   return RP.desk.files.filter(f => old.has(f.name) && !RP.desk.queued.has(f.name));
 }
 async function rpDeskUpgrade() {
-  await rpBoot();
+  if (!(await rpLoaded())) return;
+  await rpJoinOld();
+  const idx = await fetch('replay/defs/index.json', { cache: 'no-store' }).then(r => (r.ok ? r.json() : null), () => null);
+  if (idx && idx.files) RP.defsNow = idx.files;                    // else as last known: nothing is read again on a guess
   const todo = rpDeskOutdated();
   if (!todo.length) return;
-  RP.desk.note = `Analysing ${int(todo.length)} older battle${todo.length === 1 ? '' : 's'} again, for the full scoreboard and the battle state on the map.`;
+  const by = new Map(RP.list.map(x => [x.file, x])), all = test => todo.every(f => test(by.get(f.name) || {}, f)), n = todo.length, s = n === 1 ? '' : 's';
+  const note = RP.desk.note = all(x => rpDefsOld(x)) ? `Analysing ${int(n)} battle${s} again with corrected parser data.`
+    : all((x, f) => rpLate(x, f.size)) ? `Reading again ${n === 1 ? 'a battle' : `${int(n)} battles`} you left before the end, for the result${s} the game adds to the replay${s} when the battle ends.`
+    : `Analysing ${int(n)} older battle${s} again, for the full scoreboard and the battle state on the map.`;
   await rpDeskImport(todo, false, true);
-  if (!rpDeskOutdated().length) { RP.desk.note = ''; rpShowProgress(); }
+  if (RP.desk.note === note) { RP.desk.note = ''; rpShowProgress(); }
 }
+function rpHold(file, ver) {
+  const held = RP.desk.held;
+  if (ver ? held.get(file) === ver : !held.has(file)) return;
+  if (ver) held.set(file, ver); else held.delete(file);
+  LS.set('rpHeld', [...held].slice(-500));
+}
+const rpHeld = () => rpDeskWaiting().filter(f => RP.desk.held.has(f.name));
+// The battles held are tried again at every start, once another battle could be read, and after Settings has
+// found other parser data. The worker is quick about those that its data still does not fit.
+async function rpHeldRetry() {
+  if (!(await rpLoaded())) return;
+  const todo = rpHeld();
+  if (todo.length) await rpDeskImport(todo, false, false, true);
+}
+// file name -> the list entry of the battle it is a replay of (rpFiles: also the other replays of a battle rejoined)
+const rpKnownFiles = () => new Map(RP.list.flatMap(x => rpFiles(x).map(f => [f, x])));
 function rpDeskWaiting() {            // in the folder, not analysed, not being analysed, not removed by the user
-  const known = new Set(RP.list.map(x => x.file)), d = RP.desk;
+  const known = rpKnownFiles(), d = RP.desk;
   return d.files.filter(f => !known.has(f.name) && !d.queued.has(f.name) && !d.dismissed.has(f.name));
 }
 function rpDismiss(file, gone) {
@@ -92,29 +132,50 @@ async function rpDeskRefresh() {
   try { RP.desk.files = RP.desk.folder ? await DESK.listReplays() : []; } catch (e) { RP.desk.files = []; }
   rpRedraw();
 }
-async function rpDeskImport(entries, live, again) {            // again: battles already in the library, to be analysed afresh
-  await rpBoot();
-  const known = new Set(RP.list.map(x => x.file)), queued = RP.desk.queued;
-  const todo = entries.filter(f => (again || !known.has(f.name)) && !queued.has(f.name));
+// again: battles already in the library, to be analysed afresh. held: battles that waited for parser data (rpHeldRetry).
+// A battle in the library with no result is read again too when its replay has changed since (rpLate).
+// A battle removed while it waits or is being analysed is not stored (rpStore), and Clear saved stats stops what is left.
+async function rpDeskImport(entries, live, again, held) {
+  if (!(await rpLoaded())) return;                             // they stay waiting in the folder: which are new is not known, and none could be saved
+  const era = await rpCalm();
+  const known = rpKnownFiles(), queued = RP.desk.queued, own = f => { const x = known.get(f.name); return x && x.file === f.name ? x : null; };
+  const todo = entries.filter(f => (again || !known.has(f.name) || rpLate(own(f), f.size)) && !queued.has(f.name));
   if (!todo.length) return;
   todo.forEach(f => queued.add(f.name));
   const by = new Set();                  // who recorded the battles that have just finished
-  RP.errors = []; RP.pending += todo.length; RP.status = 'Starting'; rpShowProgress();
+  let read = 0, kept = 0, keptWhy = '';
+  if (!held) RP.errors = [];             // a retry nobody asked for leaves what is said of the last one
+  RP.pending += todo.length; RP.status = 'Starting'; rpShowProgress();
   for (const f of todo) {
-    if (RP.desk.stop) { queued.delete(f.name); RP.pending--; continue; }       // Stop: the rest stay waiting in the folder
+    if (RP.desk.stop || RP.desk.dismissed.has(f.name) || (await rpCalm()) !== era) { queued.delete(f.name); RP.pending--; continue; }       // Stop, removed, or cleared: the rest stay waiting in the folder
+    const re = again || known.has(f.name);
+    let size = f.size;
     try {
       const bytes = await DESK.readReplay(f.rel);
+      size = bytes.byteLength;
       const a = await rpAnalyze({ name: f.name, arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) });
-      await rpStore(a);
-      if (live) { RP.desk.note = `New battle analysed: ${a.meta.mapName}, ${rpDate(a.meta.date)}`; const me = (a.players || []).find(p => p.e === a.meta.me); if (me && me.name) by.add(String(me.name).toLowerCase()); }
+      const stored = await rpStore(a, { era, size });
+      if (stored) read++;
+      if (stored || a.joined) {
+        if (live) {
+          RP.desk.note = `${a.joined ? 'Another replay of a battle you rejoined, counted as one battle' : !re ? 'New battle analysed' : a.meta.result ? 'Result read for a battle you left before the end' : 'Battle read again'}: ${a.meta.mapName}, ${rpDate(a.meta.date)}`;
+          const me = (a.players || []).find(p => p.e === a.meta.me); if (me && me.name) by.add(String(me.name).toLowerCase());
+        }
+      }
     } catch (e) {
-      RP.errors.push(`${f.name}: ${e.message}`);
-      const was = again && RP.list.find(x => x.file === f.name);
-      if (was) { was.redo = RP_ENGINE; await DB.set('rp:index', RP.list); }
+      if (e.kept) { kept++; keptWhy = keptWhy || e.kept; }                  // one line for them all, below
+      else if (e.wait && !re) rpHold(f.name, e.wait); else if (!e.wait) RP.errors.push(`${f.name}: ${e.message}`);       // held battles have a line of their own (rpHeldSay)
+      if (e.unsaved) { RP.desk.stop = true; RP.desk.note = ''; }             // the next would not be saved either: the rest stay waiting in the folder
+      // analysed again and failed: it keeps what it had, and is not tried again by this engine, nor with this parser data (waiting,
+      // it is tried with the next), nor until its replay changes again
+      const was = re && !e.unsaved && (await rpCalm()) === era && RP.list.find(x => x.file === f.name);
+      if (was) { if (!e.wait) was.redo = RP_ENGINE; was.rd = rpDefsNow(was); was.fz = size; await DB.set('rp:index', RP.list); }
     }
     queued.delete(f.name);
     RP.pending--; rpShowProgress();
   }
+  if (kept) RP.errors.push(kept === 1 ? `A battle read again would have changed ${keptWhy}, which its replay does not bear out, so it keeps what it had.`
+    : `${int(kept)} battles read again would have changed figures their replays do not bear out, so they keep what they had (in the first, ${keptWhy}).`);
   if (!queued.size) RP.desk.stop = false;
   if (!RP.pending) RP.status = '';
   if (live) rpDeskRefresh();
@@ -122,6 +183,14 @@ async function rpDeskImport(entries, live, again) {            // again: battles
   // a finished battle also means new stats for the player who recorded it: their tab, if they have one,
   // is refreshed where it is, once Wargaming has caught up
   if (!state.demo) for (const c of frPlayers()) if (by.has(String(c.player.nick).toLowerCase())) setTimeout(() => { if (frHas(c) && !c.loading && !state.demo) reopenPlayer(c.player, true); }, c.player.replay ? 0 : 45000);
+  if (read && !again && !held) rpHeldRetry();
+}
+// What the Battles tab says of the battles that wait for parser data; '' when there are none.
+function rpHeldSay() {
+  const list = rpHeld(), vers = [...new Set(list.map(f => RP.desk.held.get(f.name)))].sort();
+  if (!list.length) return '';
+  const one = list.length === 1;
+  return `${one ? '1 battle waits' : `${int(list.length)} battles wait`} for parser data that can read ${one ? 'it' : 'them'} (game ${vers.join(', ')}). ${one ? 'It stays' : 'They stay'} in the replay folder, and Deck Log tries ${one ? 'it' : 'them'} again when it finds new data.`;
 }
 // The library redraws as each battle is added, so the list and the folder bar's counts stay current.
 function rpShowProgress() { if (rpHost()) rpRedraw(); else if (state.view === 'stats' && !state.player && !state.loading) render(); else rpStatus(); }
@@ -132,7 +201,7 @@ function rpRedraw() {
   if (RP.cur) { libLeftDraw(); rpStatus(); } else render();
 }
 function rpDeskBar() {
-  const d = RP.desk, known = new Set(RP.list.map(x => x.file)), waiting = rpDeskWaiting();
+  const d = RP.desk, known = rpKnownFiles(), waiting = rpDeskWaiting();
   if (!d.folder) {
     return `<div class="deskbar"><p><b>Replay folder</b> not set. Choose the replays folder inside your World of Warships install and new battles are analysed as they finish.</p>
       <p><button class="btn primary" data-act="rp-folder">Choose folder</button></p></div>`;
@@ -143,21 +212,30 @@ function rpDeskBar() {
       ${d.queued.size ? `${int(d.queued.size)} being analysed. <button class="btn quiet" data-act="rp-stop"${d.stop ? ' disabled' : ''}>${d.stop ? 'Stopping after the current one' : 'Stop'}</button>`
         : `${waiting.length ? `<button class="btn" data-act="rp-import">Analyse the newest ${Math.min(10, waiting.length)}</button>` : ''}
       ${waiting.length > 10 ? `<button class="btn quiet" data-act="rp-import" data-v="all">Analyse all ${int(waiting.length)}</button>` : ''}`}</p>
-    ${d.note ? `<p class="note">${esc(d.note)}</p>` : ''}</div>`;
+    ${rpHeldSay() ? `<p class="note" id="rp-held">${esc(rpHeldSay())}</p>` : ''}${d.note ? `<p class="note">${esc(d.note)}</p>` : ''}</div>`;
 }
 
+// The stored list of battles. It fails when the list cannot be read, which is not the same as having no
+// battles: RP.unread says so on screen, nothing is written over the list (DB), and the next call tries again.
 let rpBooting = null;
+const rpLoaded = () => rpBoot().then(() => true, () => false);
 function rpBoot() {
   return rpBooting || (rpBooting = (async () => {
     RP.list = (await DB.get('rp:index')) || [];
+    const back = RP.unread; RP.unread = false;
     // trend records used to sit inside the index; they have their own keys now, so the index stays small
     const inside = RP.list.filter(r => r.tr);
-    for (const r of inside) { await DB.put('rp:tr:' + r.id, r.tr); delete r.tr; }
+    for (const r of inside) if (await DB.put('rp:tr:' + r.id, r.tr)) delete r.tr;
     if (inside.length) await DB.set('rp:index', RP.list);
     RP.ready = true;
-    gnLoad();
-  })());
+    if (back) {                          // what was counted without the battles is counted again
+      RP.trendBroken = ''; HM.broken = ''; SH.broken = ''; MT.met = null;
+      hoForget(); render();
+    }
+  })().catch(e => { rpBooting = null; RP.unread = RP.ready = true; throw e; }));
 }
+// What the Battles tab and Home say then; '' otherwise.
+const rpUnread = () => RP.unread ? `<section class="empty" id="rp-unread"><h2>Your saved battles could not be read</h2><p>They are stored on this computer, but reading them failed, so they are not shown. They have not been changed, and no new battle is added until they can be read. If trying again does not help, restart Deck Log.</p><div class="acts"><button class="btn primary" data-act="rp-retry" data-v="">Try again</button></div></section>` : '';
 // The game's own names for ships, upgrades, captain skills and consumables, from the install (served
 // by the desktop shell at game/names.json). Without an install the page shows tidied internal names.
 const GN = { names: {}, found: false };
@@ -181,7 +259,7 @@ function rpAnalyze(file) {
           const job = rpJobs.get(m.id);
           if (!job) return;
           rpJobs.delete(m.id);
-          if (m.type === 'done') job.resolve(JSON.parse(m.json)); else job.reject(new Error(m.error));
+          if (m.type === 'done') job.resolve(JSON.parse(m.json)); else job.reject(Object.assign(new Error(m.error), { wait: m.wait || '' }));       // wait: it may be read later (rpHold)
         };
         rpWorker.onerror = () => {
           for (const j of rpJobs.values()) j.reject(new Error('The replay analyzer could not start. Its files may be damaged or missing; reinstalling Deck Log restores them.'));
@@ -198,47 +276,169 @@ function rpAnalyze(file) {
 async function rpAddFiles(files) {
   const list = [...files].filter(f => /\.(wowsreplay|json)$/i.test(f.name));
   if (!list.length) { RP.errors = ['Choose files that end in .wowsreplay.']; rpStatus(); return; }
+  if (!(await rpLoaded())) { inToast('Not added: your saved battles could not be read. Restart Deck Log, then add the files again.'); return; }
+  const era = await rpCalm();
   RP.errors = []; RP.pending += list.length; RP.status = 'Starting'; rpStatus();
   let lastOk = null;
-  for (const f of list) {
+  for (const [i, f] of list.entries()) {
+    if ((await rpCalm()) !== era) { RP.pending -= list.length - i; break; }      // saved stats were cleared: the rest are not added
+    let full = false;
     try {
       let a;
       if (/\.json$/i.test(f.name)) {             // a summary written by the command-line engine
         a = JSON.parse(await f.text());
         if (!rpKnown(a) || !Array.isArray(a.players) || !a.meta) throw new Error('This is not a Deck Log replay summary from the current engine.');
       } else a = await rpAnalyze(f);
-      await rpStore(a);
-      lastOk = a;
-    } catch (e) { RP.errors.push(`${f.name}: ${e.message}`); }
-    RP.pending--; rpStatus();
+      if (await rpStore(a, { era, hand: true, size: /\.json$/i.test(f.name) ? 0 : f.size })) lastOk = a;
+      else if (a.joined) RP.errors.push(`${f.name}: another replay of a battle already in the list, which you rejoined. It is counted as one battle.`);
+    } catch (e) { RP.errors.push(`${f.name}: ${e.message}`); full = !!e.unsaved; }
+    const left = full ? list.length - i - 1 : 0;             // the next would not be saved either
+    if (left) RP.errors.push(`${plural(left, 'more file')} not analysed.`);
+    RP.pending -= 1 + left; rpStatus();
+    if (full) break;
   }
   if (!RP.pending) RP.status = '';
+  if (lastOk) rpHeldRetry();
   for (const c of frPlayers()) if (c.player.replay && !c.loading) reopenPlayer(c.player, true);      // a card counted from replays gains the new battles
   if (list.length === 1 && lastOk) rpOpen(lastOk); else render();
 }
-async function rpStore(a) {
-  const cur = rpHydrate(a), m = a.meta, me = cur.P.get(m.me);
+// RP.storing: until it is settled a battle may be in the list and not on the disk yet (rpRemake waits for it).
+RP.storing = Promise.resolve();
+// Clear saved stats (frame.js) holds back every write of the battles while it clears (RP.halt, from rpHalt until it calls what
+// that answers), and moves RP.era on once the database is empty: a battle analysed before is then not stored after, so what was
+// cleared does not come back. rpCalm waits while it clears and answers the era.
+RP.era = 0; RP.halt = null;
+const rpCalm = async () => { while (RP.halt) await RP.halt; return RP.era; };
+function rpHalt() {
+  let end;
+  const job = RP.halt = new Promise(r => { end = r; });
+  return () => { if (RP.halt === job) RP.halt = null; end(); };
+}
+// Stores a battle: true once it is stored, false when it was not, because saved stats were cleared since o.era (by default the era
+// it was called in) or the battle was removed meanwhile. One added by hand (o.hand) is stored also when it was removed before.
+function rpStore(a, o) {
+  const job = rpStoreNow(a, Object.assign({ era: RP.era, hand: false }, o));
+  RP.storing = Promise.allSettled([RP.storing, job]).then(() => {});
+  return job;
+}
+// One battle, one row. When the player rejoins a battle they were disconnected from, the game writes a second replay of it, with
+// its own date and so its own id. Two replays are one battle when both have the game's number of the battle (meta.arena, from
+// format 11) and it is the same; when either has none, when the same players are in both, each with the same ship and entity
+// number, on the same map within an hour. The battle keeps the replay with the result, else the later one: the battle as it
+// ended for the player. The list entry names the other replays (also), so that they are not analysed again and are removed
+// with it. -> the entry of the battle a summary is another replay of, or null.
+const rpFiles = x => [x.file].concat(x.also || []).filter(Boolean);
+const rpSamePlayers = (a, b) => {
+  const k = p => `${p.e}|${p.ship}|${p.name}`, A = a.players || [], B = new Set((b.players || []).map(k));
+  return A.length > 0 && A.length === B.size && A.every(p => B.has(k(p)));
+};
+const rpKeepFirst = (p, q) => (!!p.result !== !!q.result ? !!p.result : p.date >= q.date);         // { result, date } of each
+async function rpTwin(a) {
+  const m = a.meta, t = new Date(m.date).getTime();
+  for (const x of RP.list.slice()) {
+    if (x.id === a.id) continue;
+    if (m.arena && x.arena) { if (x.arena === m.arena) return x; continue; }
+    if (x.mapName !== m.mapName || !(Math.abs(new Date(x.date).getTime() - t) <= 3600e3)) continue;
+    let b;
+    try { b = await DB.read('rp:' + x.id); }                // not kept in memory
+    catch (e) {                                             // not known: the battle is not stored, and stays waiting in the folder
+      throw Object.assign(new Error(`The battle was analysed but not saved, because ${SAVE_WHY.read}. Restart Deck Log, then analyse it again.`), { unsaved: true });
+    }
+    if (b && rpSamePlayers(a, b)) return x;
+  }
+  return null;
+}
+async function rpStoreNow(a, o) {
+  if (!a.players.length) throw new Error('Nobody was found in this battle, so it was not added.');
+  await rpBoot();                        // never before the stored list is read: this battle joins it
+  const cur = rpHydrate(a), m = cur.raw.meta, me = cur.P.get(m.me);
   const aim = me ? rpAim(cur, me.e) : null, ang = me ? rpAngle(cur, me.e) : null;
   const entry = {
-    id: a.id, file: a.file, v: a.v, date: m.date, mapName: m.mapName, ver: m.ver, result: m.result, damage: m.damage,
+    id: a.id, file: a.file, v: a.v, date: m.date, mapName: m.mapName, ver: m.ver, damage: m.damage, defs: m.defs || '', arena: m.arena || '',
     name: me ? me.name : '', ship: me ? me.ship : 0, shipName: me ? me.shipName : '', si: me ? me.si || '' : '', cls: me ? me.cls : '', tier: me ? me.tier : 0,
-    kills: me ? (me.res ? me.res.kills : (a.deaths || []).filter(d => d[2] === me.e).length) : null,
     hit: aim && aim.shells ? aim.hitRate : null, lead: aim ? aim.lead : null, broad: ang && ang.n >= 5 ? ang.buckets[2] / ang.n * 100 : null,
   };
-  Object.assign(entry, libExtra(cur)); libJoin(entry);
-  const tr = await rpTrendFor(a);
-  await DB.put('rp:' + a.id, a);                // about half a megabyte each: not kept in memory after a bulk import
-  await DB.put('rp:tr:' + a.id, tr);
-  await DB.put('rp:ros:' + a.id, rpRoster(a));
-  const sh = shRecord(cur);
-  await DB.put('rp:sh:' + a.id, sh);
+  if (o.size) entry.fz = o.size;                       // the size of the file read (rpLate)
+  if (!entry.ship) entry.redo = RP_ENGINE;             // once is enough (rpDeskOutdated)
+  Object.assign(entry, libExtra(cur));
+  const tr = await rpTrendFor(a), sh = shRecord(cur), hm = await hmRecord(a), found = await rpTwin(a);
+  // read again: the stored reading stays when the new one would change what the replay does not bear out (readingKeep)
+  if (RP.list.some(x => x.id === a.id)) {
+    let b;
+    try { b = await DB.read('rp:' + a.id); }                // not kept in memory
+    catch (e) { throw Object.assign(new Error(`The battle was analysed but not saved, because ${SAVE_WHY.read}. Restart Deck Log, then analyse it again.`), { unsaved: true }); }
+    const why = b && b.meta && Array.isArray(b.players) ? readingKeep(b, a) : '';
+    if (why) throw Object.assign(new Error(`Read again, it would have changed ${why}, which its replay does not bear out, so it keeps what it had.`), { kept: why });
+  }
+  while (RP.halt) await RP.halt;
+  if (RP.era !== o.era || (!o.hand && RP.desk.dismissed.has(a.file))) return false;       // cleared or removed meanwhile
+  const was = RP.list.find(x => x.id === a.id), twin = found && RP.list.find(x => x.id === found.id);
+  a.joined = !!twin;                                    // said by the callers
+  const keepNew = !twin || rpKeepFirst(entry, twin), kept = keepNew ? entry : Object.assign({}, twin);
+  const also = [...new Set([was, twin].filter(Boolean).flatMap(rpFiles).concat(a.file))].filter(f => f !== kept.file);
+  if (also.length) kept.also = also; else delete kept.also;
+  const old = [was, twin].filter(Boolean), out = new Set([a.id].concat(old.map(x => x.id))), rest = () => RP.list.filter(x => !out.has(x.id));
+  const drop = old.map(x => x.id).filter(id => id !== kept.id), sort = l => l.sort((p, q) => (p.date < q.date ? 1 : -1));
+  // The battle, what is worked out from it and the list go in together or not at all, so a battle analysed again keeps its
+  // old summary when the new one cannot be stored; so does a replay of it that leaves, with its records. The battle joins
+  // RP.list first, for other writes of the list in the meantime, and is taken out again if it was not stored.
+  RP.list = sort([kept].concat(rest()));
+  const own = keepNew ? [['rp:' + a.id, a], ['rp:tr:' + a.id, tr], ['rp:ros:' + a.id, rpRoster(a)], ['rp:sh:' + a.id, sh], ['rp:hm:' + a.id, hm]] : [];
+  const why = await DB.save(own.concat(drop.flatMap(id => ['rp:', 'rp:tr:', 'rp:ros:', 'rp:sh:', 'rp:hm:'].map(k => [k + id, undefined])), [['rp:index', RP.list]]));
+  if (why) {
+    if (RP.era === o.era) RP.list = sort(old.concat(rest()));
+    throw Object.assign(new Error(`The battle was analysed but not saved, because ${SAVE_WHY[why]}. ${why === 'read' ? 'Restart Deck Log' : 'Free some space'}, then analyse it again.`), { unsaved: true });
+  }
+  if (RP.era !== o.era || !RP.list.some(x => x.id === kept.id)) return false;       // removed or cleared while it was stored: what it adds is not kept
+  rpDropped(drop, kept.id);
+  if (!keepNew) return false;                          // the battle is the other replay's (a.joined)
+  libJoin(entry); rpHold(a.file, '');
   if (SH.recs) SH.recs.set(a.id, sh);
-  await hmStore(a);
+  if (HM.recs) HM.recs.set(a.id, hm);
   if (typeof MT !== 'undefined') MT.met = null;                // the Match view counts battles together afresh
   if (RP.trends) RP.trends.set(a.id, tr);
-  rpDismiss(a.file, false);                // added again by hand
-  RP.list = [entry].concat(RP.list.filter(x => x.id !== a.id)).sort((x, y) => (x.date < y.date ? 1 : -1));
-  await DB.set('rp:index', RP.list);
+  if (o.hand) rpDismiss(a.file, false);    // added again by hand
+  return true;
+}
+// Replays of a battle kept as another one (rpStore, rpJoinOld) leave what is held of them in memory and on screen.
+function rpDropped(ids, kept) {
+  if (!ids.length) return;
+  for (const id of ids) {
+    if (RP.pick === id) rpUnpick();
+    frClose(tabId('battle', id));
+    if (SH.recs) SH.recs.delete(id); if (HM.recs) HM.recs.delete(id); if (RP.trends) RP.trends.delete(id);
+  }
+  if (typeof MT !== 'undefined') MT.met = null;
+  if (ids.some(id => LIB.ses.ids.includes(id))) { LIB.ses.ids = [...new Set(LIB.ses.ids.map(id => (ids.includes(id) ? kept : id)))]; libSaveSes(); }
+}
+// Replays of one battle that a Deck Log before format 11 stored as two battles are made one, once (rpJoined, set when a pass
+// could read all it had to): pairs on the same map by the same player within an hour, by rpTwin's rule, the battle kept as
+// rpStore keeps it. A pass that cannot read or write stops, and the next start goes on.
+async function rpJoinOld() {
+  if (LS.get('rpJoined', 0)) return;
+  const era = await rpCalm(), at = x => new Date(x.date).getTime(), L = RP.list.slice().sort((p, q) => at(p) - at(q));
+  const sort = l => l.sort((p, q) => (p.date < q.date ? 1 : -1));
+  try {
+    for (let i = 0; i < L.length; i++) for (let j = i + 1; j < L.length && at(L[j]) - at(L[i]) <= 3600e3; j++) {
+      const p = L[i], q = L[j];
+      if (p.mapName !== q.mapName || p.name !== q.name || (p.arena && q.arena)) continue;
+      while (RP.halt) await RP.halt;                       // not while saved stats are cleared: nothing is read of them then
+      if (RP.era !== era) return;
+      const A = await DB.read('rp:' + p.id), B = await DB.read('rp:' + q.id);      // not kept in memory
+      if (!A || !B || !rpSamePlayers(A, B)) continue;
+      while (RP.halt) await RP.halt;
+      if (RP.era !== era) return;
+      const x = RP.list.find(r => r.id === p.id), y = RP.list.find(r => r.id === q.id);
+      if (!x || !y) continue;
+      const [keep, drop] = rpKeepFirst(x, y) ? [x, y] : [y, x];
+      const kept = Object.assign({}, keep, { also: [...new Set(rpFiles(keep).concat(rpFiles(drop)))].filter(f => f !== keep.file) });
+      RP.list = RP.list.filter(r => r.id !== drop.id).map(r => (r.id === keep.id ? kept : r));
+      const why = await DB.save(['rp:', 'rp:tr:', 'rp:ros:', 'rp:sh:', 'rp:hm:'].map(k => [k + drop.id, undefined]).concat([['rp:index', RP.list]]));
+      if (why) { if (RP.era === era) RP.list = sort(RP.list.filter(r => r.id !== keep.id).concat([keep, drop])); return; }
+      rpDropped([drop.id], keep.id);
+    }
+    LS.set('rpJoined', 1);
+  } catch (e) { /* a read failed: the next start goes on */ }
 }
 // Who was in a battle, for the Match view's count of battles together: lower-case names, bots left out.
 // Who was in a battle, for Match's times met: every name, and (from v 2) those on the other team from the recording player.
@@ -248,6 +448,8 @@ const rpRoster = a => {
   return { v: ROS_V, d: m.date || '', n: all.map(low), x: m.myTeam == null ? [] : all.filter(p => p.team !== m.myTeam).map(low) };
 };
 function rpHydrate(a) {
+  const meta = openMeta(a.meta);
+  if (meta !== a.meta) a = Object.assign({}, a, { meta });
   const rows = (cols, data) => data.map(r => { const o = {}; for (let i = 0; i < cols.length; i++) o[cols[i]] = r[i]; return o; });
   const cur = { raw: a, S: rows(a.salvoCols, a.salvos), H: rows(a.hitCols, a.hits), P: new Map(a.players.map(p => [p.e, p])) };
   for (const p of a.players) { const s = state.ships.get(p.ship); if (s) p.shipInfoName = s.n; }
@@ -341,10 +543,11 @@ async function rpPick(id) {
   if (RP.tab !== 'list') rpTabTo('list');
   else if (!same && rpHost()) render();                      // it says it is opening
   if (same) return;                                          // on screen already, or being read
-  const a = await DB.get('rp:' + id);
+  const a = await rpFetch(id);
   if (RP.pick !== id) return;                                // another was picked meanwhile
   if (rpKnown(a)) rpFill('battles', a);
-  else rpForget(id);
+  else if (!RP.bad.has(id)) rpForget(id);
+  else if (rpHost()) render();                               // it says the battle could not be read
 }
 function rpDrop() {
   FR.bt.delete('battles');
@@ -494,10 +697,10 @@ const rpSigned = (v, pos, neg) => Math.abs(v) < 0.5 ? 'on centre' : `${int(Math.
 /* ---------- trends: the recording player's battles over time ---------- */
 // Every analysed battle keeps a small record of how the player who recorded it aimed, angled and
 // positioned (calc.js trendStats lists the fields). The Trends view adds them up over periods.
-const TREND_V = 4;                       // raise when rpTrendRecord changes; older records are rebuilt
+const TREND_V = 6;                       // raise when rpTrendRecord changes; older records are rebuilt (5 added what Targets reads, 6 took the false draws out: openMeta)
 function rpTrendRecord(cur, e, map) {
   const m = cur.raw.meta, p = cur.P.get(e), a = rpAim(cur, e), g = rpAngle(cur, e), pos = rpPosition(cur, e, map);
-  const off = p.res && p.res.shots ? p.res : null, R = a.review;
+  const off = p.res && p.res.shots ? p.res : null, R = a.review, gun = gunTempo(a.S, m.start), bits = resultBits(p, cur.raw.cons), b = p.build || {};
   const nums = (list, f) => list.map(s => f(s)).filter(Number.isFinite).map(x => Math.round(x));
   return {
     v: TREND_V, map: m.map || '', mapped: !!map, mode: m.mode || '', div: p.div ? 1 : 0, clan: p.clan || '', kills: p.res ? p.res.kills : cur.raw.deaths.filter(d => d[2] === e).length,
@@ -509,20 +712,45 @@ function rpTrendRecord(cur, e, map) {
     taken: g.buckets.slice(), ap: g.ap.map(x => [x.dmg, x.bounce, x.over]), inc: g.inc, incBroad: g.incB[2],
     near: Math.round(sum(pos.series, s => s[1]) * 10) / 10, nearN: pos.series.length, cover: pos.covered, coverN: pos.looked,
     push: pos.forward != null ? Math.round(pos.forward) : null,
+    ship: p.ship, rated: ratedBattle(m.gameType || m.mode) ? 1 : 0, up: Array.isArray(b.up) ? b.up.slice() : null, sk: Array.isArray(b.sk) ? b.sk.slice() : null,
+    alive: Math.round((p.died != null ? p.died : m.end) - m.start), vol: gun.vol, t1st: gun.t1st, sh5: gun.sh5, idle: gun.idle, rband: gun.rband, rib: bits.rib, rdF: bits.rdF, heals: bits.heals,
   };
 }
 async function rpTrendFor(a) {               // never throws: a battle it cannot read is marked and left out
   try {
     const m = a.meta || {}, cur = rpHydrate(a), me = cur.P.get(m.me);
-    return me ? rpTrendRecord(cur, me.e, rpMapUsable(await rpLoadMap(m.map), m)) : { v: TREND_V, none: true };
-  } catch (e) { return { v: TREND_V, none: true }; }
+    return me ? rpTrendRecord(cur, me.e, rpMapUsable(await rpLoadMap(m.map), m)) : { v: TREND_V, none: 1 };
+  } catch (e) { return { v: TREND_V, none: 1 }; }
+}
+// The records worked out from the battles (for Trends, Ships and Maps) made again for the battles in stale, those without
+// a good one. recs: battle id -> record; prefix: their key on the disk; ok: whether a record is good; make: one from a
+// battle; none: what stands for a battle that cannot be read; say: told how many are left.
+// A battle being stored right now is in the list before it is on the disk, and brings its own records: so nothing is
+// taken for missing, or written, before that is done.
+async function rpRemake(recs, stale, { prefix, ok, make, none, say }) {
+  for (let i = 0; i < stale.length; i++) {
+    const id = stale[i].id, done = () => ok(recs.get(id)) || !RP.list.some(r => r.id === id);
+    say(stale.length - i);
+    let a, unread = false, rec = none;
+    try {
+      a = await DB.read('rp:' + id);
+      if (a === undefined) { await RP.storing; if (done()) continue; a = await DB.read('rp:' + id); }
+    } catch (e) { unread = true; }                                   // left out until the next start, and nothing is written about it
+    try { if (rpKnown(a)) rec = await make(a); } catch (e) { /* a battle it cannot read is left out */ }
+    await RP.storing;
+    while (RP.halt) await RP.halt;                                   // not a record of a battle being cleared
+    if (done()) continue;
+    recs.set(id, rec);
+    if (!unread && a !== undefined) await DB.put(prefix + id, rec);
+  }
 }
 // Trend records live under rp:tr:<id>, outside the index, and are read when Trends first opens. A
 // battle gets a record built from its stored summary when it has none, an older one, or one made
 // without the map (no game install found then) while the map can be found now. That last check runs
 // again whenever the replay folder changes.
 let rpTrendJob = null;
-const rpTrendOk = r => { const t = RP.trends && RP.trends.get(r.id); return !!t && t.v === TREND_V; };
+const rpTrendGood = t => !!t && t.v === TREND_V && t.none !== true;        // none was true, and not 1, while a battle being stored could get an empty record
+const rpTrendOk = r => { const t = RP.trends && RP.trends.get(r.id); return rpTrendGood(t); };
 const rpTrendsNeedWork = () => !RP.trendBroken && (!RP.trends || RP.trendMapsFor !== RP.desk.folder || !RP.list.every(rpTrendOk));
 function rpTrendsPrepare() {
   if (rpTrendJob) return rpTrendJob;
@@ -537,21 +765,16 @@ function rpTrendsPrepare() {
       const stale = [];
       for (const r of RP.list) {
         const t = RP.trends.get(r.id);
-        if (!t || t.v !== TREND_V || (recheck && t.mapped === false && t.map && await hasMap(t.map))) stale.push(r);
+        if (!rpTrendGood(t) || (recheck && t.mapped === false && t.map && await hasMap(t.map))) stale.push(r);
       }
-      for (let i = 0; i < stale.length; i++) {
-        RP.trendPrep = `Adding ${int(stale.length - i)} battle${stale.length - i === 1 ? '' : 's'} to the trends`;
-        const el = $('#rp-tprep'); if (el) el.textContent = RP.trendPrep;
-        const a = await DB.read('rp:' + stale[i].id).catch(() => null);
-        const rec = rpKnown(a) ? await rpTrendFor(a) : { v: TREND_V, none: true };
-        RP.trends.set(stale[i].id, rec);
-        await DB.put('rp:tr:' + stale[i].id, rec);
-      }
+      const old = new Set(stale.map(r => RP.trends.get(r.id)));      // one whose map was found since is good but for that
+      await rpRemake(RP.trends, stale, { prefix: 'rp:tr:', ok: t => rpTrendGood(t) && !old.has(t), make: rpTrendFor, none: { v: TREND_V, none: 1 },
+        say: n => { RP.trendPrep = `Adding ${plural(n, 'battle')} to the trends`; const el = $('#rp-tprep'); if (el) el.textContent = RP.trendPrep; } });
     } catch (e) { RP.trendBroken = String((e && e.message) || e); }          // shown, not retried in a loop
   })().finally(() => {
     rpTrendJob = null; RP.trendPrep = '';
     if (rpHost() && RP.tab === 'trends') render();
-    else if (state.view === 'stats' && state.tab === 'recent' && (state.trendSrc === 'rp' || (state.player && state.player.replay))) renderTab();        // the player card's Trends tab reads them too
+    else if (state.view === 'stats' && state.tab === 'recent' && (state.trendSrc !== 'wg' || (state.player && state.player.replay))) renderTab();        // the player card's Trends tab reads them too
     else if (state.view === 'stats' && FR.strip.on === 'home') render();          // and Home's trend, for an account counted from its replays
   });
   return rpTrendJob;
@@ -577,29 +800,41 @@ const RP_TREND_METRICS = {
 };
 const RP_RANGES = { 30: '30 days', 90: '90 days', all: 'All' };
 // The battles the Trends view adds up: whose (the recorder with the most battles until another is
-// chosen), which class and which ship, and the periods worked out from them.
+// chosen), which kind (the most frequent until another or all are chosen, since damage against bots and in Random
+// battles do not add up to anything), which class and which ship, and the periods worked out from them.
 function rpTrendsModel() {
   const trOf = r => RP.trends && RP.trends.get(r.id);
   const t = RP.trend, usable = RP.list.filter(r => { const x = trOf(r); return x && x.v === TREND_V && !x.none && r.name; }), names = new Map();
   for (const r of usable) names.set(r.name, (names.get(r.name) || 0) + 1);
   const who = names.has(t.who) ? t.who : ([...names].sort((x, y) => y[1] - x[1])[0] || [''])[0];
-  const mine = usable.filter(r => r.name === who), classes = TYPE_ORDER.filter(c => mine.some(r => r.cls === c));
-  const cls = classes.includes(t.cls) ? t.cls : '', ofCls = mine.filter(r => !cls || r.cls === cls);
+  const mine = usable.filter(r => r.name === who), count = new Map();
+  for (const r of mine) { const k = trOf(r).mode || ''; count.set(k, (count.get(k) || 0) + 1); }
+  const kinds = [...count].sort((x, y) => y[1] - x[1]), kind = t.kind === 'all' || !kinds.length ? null : count.has(t.kind) ? t.kind : kinds[0][0];
+  const ofKind = mine.filter(r => kind == null || (trOf(r).mode || '') === kind), classes = TYPE_ORDER.filter(c => ofKind.some(r => r.cls === c));
+  const cls = classes.includes(t.cls) ? t.cls : '', ofCls = ofKind.filter(r => !cls || r.cls === cls);
   const ships = [...new Map(ofCls.map(r => [String(r.ship), r])).values()].sort((x, y) => (y.tier - x.tier) || rpShipName(x).localeCompare(rpShipName(y)));
   const ship = ships.some(r => String(r.ship) === String(t.ship)) ? String(t.ship) : '';
-  const recs = ofCls.filter(r => !ship || String(r.ship) === ship).map(r => Object.assign({ date: r.date }, trOf(r)));
-  return { names, who, classes, cls, ships, ship, recs, P: recs.length ? trendPeriods(recs, Date.now()) : null };
+  const rec = new Map(mine.map(r => [r, Object.assign({ date: r.date, id: r.id }, trOf(r))])), recs = ofCls.filter(r => !ship || String(r.ship) === ship).map(r => rec.get(r));
+  return { names, who, kinds, kind, left: mine.length - ofKind.length, classes, cls, ships, ship, recs, all: [...rec.values()], P: recs.length ? trendPeriods(recs, Date.now()) : null };
 }
-// The left pane: whose battles, which class and ship, the days shown, and the measures with their value
-// over every battle chosen; the one picked is plotted in the middle.
+const rpOpt = (v, l, cur) => `<option value="${esc(v)}"${String(cur) === String(v) ? ' selected' : ''}>${esc(l)}</option>`;
+// How many battles of which kind, for a heading, and what is said of those left out.
+const rpTrendCount = T => (T.kind == null ? plural(T.recs.length, 'battle') : plural(T.recs.length, battleKind(T.kind) + ' battle'));
+const rpTrendLeft = T => (T.left ? ` ${plural(T.left, 'battle')} of other kinds ${T.left === 1 ? 'is' : 'are'} left out; pick another kind on the left to see ${T.left === 1 ? 'it' : 'them'}.` : '');
+// The left pane: which screen, whose battles, which kind, class and ship, then for the Overview the days shown
+// and the measures with their value over every battle chosen; the one picked is plotted in the middle.
 function rpTrendsLeft() {
   const T = RP.tv, t = RP.trend;
   if (!T) return {};
-  const opt = (v, l, cur) => `<option value="${esc(v)}"${String(cur) === String(v) ? ' selected' : ''}>${esc(l)}</option>`;
+  const opt = rpOpt;
   const range = RP_RANGES[t.range] ? t.range : '30', key = RP_TREND_METRICS[t.metric] ? t.metric : 'hitRate', all = T.P ? T.P[T.P.length - 1].s : null;
-  const head = `${T.names.size > 1 ? `<select class="ctl" id="rp-tw" aria-label="Player">${[...T.names.keys()].map(n => opt(n, n, T.who)).join('')}</select>` : ''}
+  const pick = `<div class="seg bl-wide" role="group" aria-label="Trends view">${[['plot', 'Overview'], ['targets', 'Targets & compare']].map(([k, l]) => `<button data-act="rp-tview" data-v="${k}" aria-pressed="${t.view === k}">${l}</button>`).join('')}</div>
+    ${T.names.size > 1 ? `<select class="ctl" id="rp-tw" aria-label="Player">${[...T.names.keys()].map(n => opt(n, n, T.who)).join('')}</select>` : ''}
+    ${T.kinds.length > 1 ? `<select class="ctl" id="rp-tk" aria-label="Kind of battle">${T.kinds.map(([k, n]) => opt(k, `${battleKind(k)} battles (${int(n)})`, T.kind == null ? 'all' : T.kind)).join('')}${opt('all', 'Every kind of battle', T.kind == null ? 'all' : T.kind)}</select>` : ''}
     <select class="ctl" id="rp-tc" aria-label="Ship class">${opt('', 'All classes', T.cls)}${T.classes.map(c => opt(c, TYPE_NAMES[c], T.cls)).join('')}</select>
-    <select class="ctl" id="rp-ts" aria-label="Ship">${opt('', 'All ships', T.ship)}${T.ships.map(r => opt(r.ship, `${ROMAN[r.tier] || ''} ${rpShipName(r)}`.trim(), T.ship)).join('')}</select>
+    <select class="ctl" id="rp-ts" aria-label="Ship">${opt('', 'All ships', T.ship)}${T.ships.map(r => opt(r.ship, `${ROMAN[r.tier] || ''} ${rpShipName(r)}`.trim(), T.ship)).join('')}</select>`;
+  if (t.view === 'targets') return tgLeft(pick);
+  const head = `${pick}
     <div class="seg bl-wide" role="group" aria-label="Days shown">${Object.entries(RP_RANGES).map(([k, l]) => `<button data-act="rp-trange" data-v="${k}" aria-pressed="${k === range}">${l}</button>`).join('')}</div>`;
   const list = `<nav class="bl-list" aria-label="Measures">${Object.entries(RP_TREND_METRICS).map(([k, M]) => `<button type="button" class="bl-item bl-m" data-act="rp-tm" data-v="${k}" aria-current="${k === key}">
     <b>${M.label}</b><span class="bl-n">${all && all[k] != null ? M.fmt(all[k]) : dash}</span></button>`).join('')}</nav>`;
@@ -608,8 +843,10 @@ function rpTrendsLeft() {
 function rpTrendsView() {
   if (rpTrendsNeedWork()) rpTrendsPrepare();
   const T = RP.tv = rpTrendsModel(), t = RP.trend, { recs } = T;
-  const head = `<div class="bl-mh"><h1>Trends</h1><span>${T.who ? `${esc(T.who)} · ${plural(recs.length, 'battle')}${T.cls ? ' · ' + TYPE_NAMES[T.cls].toLowerCase() : ''}` : ''}</span></div>
-    <p class="pl-sub">How the battles you recorded add up over time: the same measures as each battle’s Aim, Salvo review, Angling and Positioning sections, for the player who recorded the replay. Analyse more replays to fill it in.</p>
+  if (t.view === 'targets') return rpTargetView(T);
+  TG.v = null;
+  const head = `<div class="bl-mh"><h1>Trends</h1><span>${T.who ? `${esc(T.who)} · ${rpTrendCount(T)}${T.cls ? ' · ' + TYPE_NAMES[T.cls].toLowerCase() : ''}` : ''}</span></div>
+    <p class="pl-sub">How the battles you recorded add up over time: the same measures as each battle’s Aim, Salvo review, Angling and Positioning sections, for the player who recorded the replay. Analyse more replays to fill it in.${rpTrendLeft(T)}</p>
     <p class="pl-note" id="rp-tprep">${esc(RP.trendPrep || (RP.trendBroken && 'The trends could not be loaded: ' + RP.trendBroken))}</p>`;
   if (!recs.length) return head + `<p class="pl-note">${RP.trendPrep ? '' : 'No analysed battles yet. Analyse some replays first.'}</p>`;
 
@@ -633,7 +870,7 @@ function rpTrendsView() {
     ${dom ? trendChart('rt', Object.assign({}, M, { pts, dom, span, ref: ref != null ? { v: ref, name: 'All analysed battles' } : null, when: dayLabel, today })) : `<p class="pl-note">No battle in these ${int(N)} days has this measure.</p>`}
     ${dom && M.signs ? `<p class="pl-note">Above zero is ${M.signs[0]}, below zero ${M.signs[1]}.</p>` : ''}</section>`;
   let h = head + plot + '<div class="wd-grid">'
-    + tbl('Battles', '', [['Battles', s => int(s.n)], ['Win rate', s => v(s.winRate, wrCell)], ['Avg damage', s => v(s.damage, int)], ['Survived', s => pc(s.survived)]])
+    + tbl('Battles', openSay(P[P.length - 1].s.open), [['Battles', s => int(s.n)], ['Win rate', s => v(s.winRate, wrCell)], ['Avg damage', s => v(s.damage, int)], ['Survived', s => pc(s.survived)]])
     + tbl('Aim', 'Main battery. Typical values are the median over every salvo in the period, and need at least five salvos.', [
       ['Salvos', s => int(s.salvos)], ['Shell hits', s => pc(s.hitRate)],
       ['Centre on moving targets', s => v(s.lead, x => rpSigned(x, 'ahead', 'behind'))], ['From the target’s centre', s => mt(s.miss), true]])
@@ -653,8 +890,149 @@ function rpTrendsView() {
   return h;
 }
 
+/* ---------- trends: targets and compare ---------- */
+// The Trends view's second screen: the measures as rows, the battles chosen split into columns (by the
+// upgrade in a slot, a captain skill, periods, or the session against all), each figure judged against a
+// target. Targets are kept under targets: { '*': {...}, BB: {...}, 'ship:<id>': {...} } (calc.js
+// targetsFor). by '' is chosen from the battles; the slot and skill picked are kept for each ship (or
+// class, or every ship) under tgPicks, and until one is picked splitPicks chooses. v holds what the
+// table was drawn from, for the left pane, the inspector and copying.
+const TG_BY = [['slot', 'Compare by upgrade slot'], ['skill', 'Compare by captain skill'], ['periods', 'Compare periods'], ['session', 'Compare the session with all']];
+const TG_UNIT = { pct0: '%', pct1: '%', sec: 's', m: 'm', pm: 'm' };
+const TG = { by: TG_BY.some(x => x[0] === LS.get('tgBy', '')) ? LS.get('tgBy', '') : '', picks: LS.get('tgPicks', {}) || {}, add: ['', 'today', 'session'].includes(LS.get('tgAdd', 'today')) ? LS.get('tgAdd', 'today') : 'today',
+  rows: LS.get('tgRows', 'compact') === 'full' ? 'full' : 'compact', edit: false, scope: '', store: LS.get('targets', {}) || {}, v: null };
+const tgPickKey = T => (T.ship ? 'ship:' + T.ship : T.cls || '*');
+function tgPick(k, v) {
+  const V = TG.v; if (!V) return;
+  TG.picks = Object.assign({}, TG.picks, { [V.pickKey]: Object.assign({}, TG.picks[V.pickKey], { [k]: v }) });
+  LS.set('tgPicks', TG.picks); render();
+}
+const tgSessionIds = () => (LIB.ses.mode === 'since' ? RP.list.filter(r => new Date(r.date).getTime() >= LIB.opened).map(r => r.id) : LIB.ses.ids);
+// Whose targets the table reads: the ship chosen, else its class, else every ship.
+function tgScopeOf(T) {
+  const r = T.ship ? T.ships.find(x => String(x.ship) === T.ship) : null;
+  return { cls: r ? r.cls : T.cls, ship: r ? T.ship : '', name: r ? rpShipName(r) : '' };
+}
+// The scopes the inspector can set targets for, narrowest first, and the one it shows.
+function tgScopes(V) {
+  const sc = V.scope, list = [sc.ship ? ['ship', 'This ship'] : null, sc.cls ? ['cls', TYPE_NAMES[sc.cls] || sc.cls] : null, ['all', 'All ships']].filter(Boolean);
+  const at = list.some(x => x[0] === TG.scope) ? TG.scope : list[0][0];
+  return { list, at, key: targetScope(at, sc.cls, sc.ship) };
+}
+function rpTargetView(T) {
+  const { recs } = T, picks = splitPicks(recs), scope = tgScopeOf(T);
+  const pickKey = tgPickKey(T), mine = Object.hasOwn(TG.picks, pickKey) && TG.picks[pickKey] || {}, by = TG.by || (T.ship && picks.slot >= 0 ? 'slot' : 'periods');
+  const slot = Number.isInteger(mine.slot) && mine.slot >= 0 && mine.slot < picks.slots ? mine.slot : Math.max(0, picks.slot);
+  const skill = picks.skills.some(x => x[0] === mine.skill) ? mine.skill : (picks.skills[0] || [''])[0];
+  const spec = { by, slot, skill, add: TG.add, ids: tgSessionIds(), names: GN.names }, cohorts = recs.length ? cohortSplit(recs, spec, Date.now(), state.expected, T.all) : [];
+  const targets = targetsFor(TG.store, scope.cls, scope.ship), rows = TARGET_ROWS[TG.rows] || TARGET_ROWS.compact;
+  TG.v = { picks, pickKey, by, slot, skill, spec, cohorts, rows, targets, scope };
+  const whose = scope.ship ? esc(scope.name) : scope.cls ? TYPE_NAMES[scope.cls].toLowerCase() : 'every ship';
+  const head = `<div class="bl-mh"><h1>Targets</h1><span>${T.who ? `${esc(T.who)} · ${rpTrendCount(T)} · ${whose}` : ''}</span></div>
+    <p class="pl-sub">The battles chosen on the left, split into columns to compare, with every figure judged against its target: met, within a tenth of it, or short. Right under each figure is the range your true figure is likely in. Pick a target to change it; targets are kept for each ship, each class and every ship.${rpTrendLeft(T)}</p>
+    <p class="pl-note" id="rp-tprep">${esc(RP.trendPrep || (RP.trendBroken && 'The trends could not be loaded: ' + RP.trendBroken))}</p>`;
+  if (!recs.length) return head + `<p class="pl-note">${RP.trendPrep ? '' : 'No analysed battles yet. Analyse some replays first.'}</p>`;
+  const why = by === 'slot' && !picks.built ? 'None of these battles has its upgrades recorded: replays analysed before Deck Log read builds have none. Analyse them again to split them by upgrade.'
+    : by === 'slot' && picks.slot < 0 ? 'Every one of these battles had the same upgrades, so there is one column for them.'
+    : by === 'skill' && !picks.skills.length ? (picks.skilled ? 'Every one of these battles had the same captain skills, so there is nothing to split them by.' : 'None of these battles has its captain skills recorded.')
+    : by === 'slot' && !T.ship ? 'These battles are of more than one ship, whose upgrade slots may hold different things. Pick a ship for a fair comparison.' : '';
+  if (!cohorts.length) return head + `<p class="pl-note">${why}</p>`;
+
+  const T2 = targetTable(cohorts, rows, targets), n = cohorts.length + 2, few = c => c.s.n > 0 && c.s.n < SPREAD_MIN;
+  const th = c => `<th scope="col"${few(c) ? ' class="tg-few"' : ''}>${esc(c.label)}<small>${plural(c.s.n, 'battle')}${few(c) ? ', few' : ''}${c.sub ? ` · ${esc(c.sub)}` : ''}</small></th>`;
+  const part = p => `<span class="tg-v${p.status ? ' tg-' + p.status : ''}"${p.title ? ` title="${esc(p.title)}"` : ''}>${p.status ? `<i class="tg-pip" role="img" aria-label="${TG_SAY[p.status]}"></i>` : ''}${esc(p.text)}</span>${p.mark ? `<i class="tg-d" role="img" aria-label="${p.mark === '▲' ? 'Higher' : 'Lower'} than ${esc(cohorts[0].label)} by more than chance">${p.mark}</i>` : ''}`;
+  const goal = g => (g.none ? `<span title="Shown for comparison, with no target">${dash}</span>`
+    : `<button type="button" class="tg-goal" data-act="tg-edit" data-v="${g.key}" aria-label="Target for ${esc(g.label)}: ${g.set ? esc(g.text) : 'none'}. Change it">${esc(g.text)}</button>`);
+  const sl = '<span class="tg-sl"> / </span>';
+  let group = '';
+  const body = T2.rows.map(r => {
+    const top = r.group && r.group !== group ? `<tr class="tg-g"><th scope="colgroup" colspan="${n}">${(TARGET_GROUPS.find(x => x[0] === r.group) || ['', ''])[1]}</th></tr>` : '';
+    group = r.group || group;
+    const note = r.keys.map(k => (TARGET_METRICS.find(m => m.key === k) || {}).note).filter(Boolean).join('. ');
+    return top + `<tr><th scope="row" title="${esc(note)}">${esc(r.label)}${r.sub ? `<small>${esc(r.sub)}</small>` : ''}</th><td class="tg-tgt">${r.goals.map(goal).join(sl)}</td>
+      ${r.cells.map(c => `<td>${c.parts.map(part).join(sl)}${c.range ? `<small class="tg-r">${esc(c.range)}</small>` : ''}${c.sub ? `<small>${esc(c.sub)}</small>` : ''}</td>`).join('')}</tr>`;
+  }).join('');
+  const key = ['hit', 'near', 'miss'].map(k => `<span class="tg-v tg-${k}"><i class="tg-pip" aria-hidden="true"></i>${k === 'hit' ? 'met' : k === 'near' ? 'within a tenth' : 'short'}</span>`).join('') + (cohorts.length > 1 ? '<span><i class="tg-d" aria-hidden="true">▲▼</i>differs from the first column by more than chance</span>' : '');
+  const say = cohortSay(cohorts, spec).map(l => `<p><b>${esc(l.about)}.</b> ${esc(l.text)}${l.also ? ` <span>${esc(l.also)}</span>` : ''}</p>`).join('');
+  return head + (why ? `<p class="pl-note">${why}</p>` : '') + (say ? `<section class="tg-say" aria-label="What the comparison shows">${say}</section>` : '') + `<section class="pl-sec"><div class="tg-wrap"><table class="pl-t tg-t" id="tg-table">
+      <thead><tr><th scope="col">Measure</th><th scope="col">Target</th>${cohorts.map(th).join('')}</tr></thead><tbody>${body}</tbody></table></div>
+    <p class="pl-note tg-key">${key}</p>
+    <p class="pl-note">Under a figure is the range that would hold your true figure 19 times in 20, going by how much these battles differ from each other and from day to day; it needs ${SPREAD_MIN} battles, and a few days of play to know how alike the battles of one day are, for which your battles in every ship count. A difference from the first column with no ▲ or ▼ can be chance. The marks allow for how many measures are compared, as with 27 of them one or two often look different by chance alone. To test an upgrade or a skill fairly, change only that, and play both on the same days, so that a good or a bad day counts for both.</p>
+    <p class="pl-note">Point at a figure for how far it is from its target and from the first column. PR counts the Random and Ranked battles${state.expected && state.expected.size ? '' : ', and needs the WoWS Numbers averages, which have not been downloaded yet'}. ${openSay(recs.filter(r => !r.result).length)} Accuracy by range counts the hits your client saw; under it are the shells fired at that range and their share of all, and the AP and HE hit rates. Salvos ${VOLLEY_GAP} s or less apart are one volley.</p></section>`;
+}
+// The left pane in Targets: whose battles (from rpTrendsLeft), how they are split, an added column, the rows, and copying.
+function tgLeft(pick) {
+  const V = TG.v;
+  if (!V) return { head: pick };
+  const P = V.picks, up = k => (k ? buildCode(buildLabel(GN.names, 'up', k)) : 'empty');
+  let head = pick + `<select class="ctl" id="tg-by" data-act="tg-by" aria-label="Compare by">${TG_BY.map(([k, l]) => rpOpt(k, l, V.by)).join('')}</select>`;
+  if (V.by === 'slot' && P.slots) head += `<select class="ctl" id="tg-slot" data-act="tg-slot" aria-label="Upgrade slot">${P.ups.map((list, i) => rpOpt(i, `Slot ${i + 1}: ${list.slice(0, 3).map(([k, c]) => `${up(k)} ${c}`).join(', ')}`, V.slot)).join('')}</select>`;
+  if (V.by === 'skill' && P.skills.length) head += `<select class="ctl" id="tg-skill" data-act="tg-skill" aria-label="Captain skill">${P.skills.map(([k, c]) => rpOpt(k, `${buildLabel(GN.names, 'sk', k)}: ${c} of ${P.skilled}`, V.skill)).join('')}</select>`;
+  head += `<div class="bl-line"><span class="bl-count">Add</span>${libSeg('tg-add', TG.add, [['', 'Nothing'], ['today', 'Today'], ['session', 'Session']], 'Add a column')}</div>
+    <div class="bl-line"><span class="bl-count">Rows</span>${libSeg('tg-rows', TG.rows, [['compact', 'Compact'], ['full', 'Every measure']], 'Rows')}</div>
+    <div class="bl-acts"><button class="btn" data-act="tg-edit" aria-pressed="${TG.edit}">Edit targets</button><button class="btn" data-act="tg-copy" data-v="md">Copy as Markdown</button><button class="btn" data-act="tg-copy" data-v="csv">Copy as CSV</button></div>`;
+  return { head, foot: 'Each column adds up some of the battles chosen above. Upgrade slots and captain skills offer the ones that differ between these battles, most even split first.' };
+}
+// The inspector: the targets of one scope, each one's own or from a wider scope, as a number to change.
+function tgSide() {
+  const V = TG.v;
+  if (!TG.edit || !V || RP.trend.view !== 'targets') return null;
+  const sc = V.scope, S = tgScopes(V), eff = targetsFor(TG.store, sc.cls, sc.ship, S.at);
+  const wider = g => (g.from === 'default' ? 'Deck Log' : g.from === 'all' ? 'all ships' : (TYPE_NAMES[sc.cls] || '').toLowerCase());
+  const row = m => {
+    const g = eff[m.key], v = g && g.v != null ? g.v : '';
+    return `<div class="tg-row"><label for="tg-in-${m.key}" title="${esc(m.note)}">${esc(m.label)}<small id="tg-from-${m.key}">${tgFrom(g, S.at, wider)}</small></label>
+      <span class="tg-sign" aria-hidden="true">${TG_SIGN[m.dir]}</span><input class="ctl" id="tg-in-${m.key}" type="number" step="any" data-act="tg-goal" data-v="${m.key}" value="${v}" placeholder="none" aria-describedby="tg-from-${m.key}">
+      <span class="tg-unit" aria-hidden="true">${TG_UNIT[m.fmt] || ''}</span><button type="button" class="sd-x tg-undo" data-act="tg-unset" data-v="${m.key}" aria-label="Use the wider target for ${esc(m.label)}" title="Use the wider target"${g && g.from === S.at ? '' : ' hidden'}>↺</button></div>`;
+  };
+  const what = S.at === 'ship' ? esc(sc.name) : S.at === 'cls' ? (TYPE_NAMES[sc.cls] || '').toLowerCase() : 'every ship';
+  const html = sdHead('Targets', `For ${what}. ≥ is a least value, ≤ a most, ± the largest error either way. Empty is no target.`, '', 'tg-x')
+    + (S.list.length > 1 ? `<div class="tg-scope">${libSeg('tg-scope', S.at, S.list, 'Targets for')}</div>` : '')
+    + TARGET_GROUPS.map(([g, name]) => sdSec(name, TARGET_METRICS.filter(m => m.group === g && m.dir !== 'info').map(row).join(''))).join('')
+    + sdActs([`<button class="btn" data-act="tg-reset">Reset ${S.at === 'ship' ? 'this ship' : S.at === 'cls' ? (TYPE_NAMES[sc.cls] || '').toLowerCase() : 'all ships'}</button>`])
+    + `<p class="sd-note">Reset takes away the targets set here, so those of ${S.at === 'all' ? 'Deck Log' : 'the wider scope'} apply again.</p>`;
+  return { key: S.at, html, label: 'Targets' };
+}
+// Where a target comes from, under its name in the inspector.
+const tgFrom = (g, at, wider) => (!g ? 'No target' : g.from === at ? (g.v == null ? 'None, set here' : 'Set here') : `From ${wider(g)}${g.v == null ? ', none' : ''}`);
+function tgFocus(k) { const el = $('#tg-in-' + k); if (el) { el.focus(); el.select(); } }
+// A target typed in: kept, the table drawn again, and its line in the inspector changed where it is, so
+// the focus moves on as it would (the pane is drawn in full the next time).
+function tgGoal(el) {
+  const V = TG.v, k = el.dataset.v, raw = el.value.trim(), v = raw === '' ? null : +raw;
+  if (!V || !TARGET_METRICS.some(m => m.key === k) || (v !== null && !Number.isFinite(v))) return;
+  const S = tgScopes(V);
+  TG.store = targetSet(TG.store, S.key, k, v); LS.set('targets', TG.store);
+  if (rpHost() && RP.tab === 'trends') app.innerHTML = rpTrendsView();
+  const g = targetsFor(TG.store, V.scope.cls, V.scope.ship, S.at)[k], from = $('#tg-from-' + k), undo = $(`#fr-side [data-act="tg-unset"][data-v="${k}"]`);
+  if (from) from.textContent = tgFrom(g, S.at, () => '');
+  if (undo) undo.hidden = false;
+  FR.drawn['fr-side'] = null;
+}
+document.addEventListener('click', e => {
+  const t = e.target.closest && e.target.closest('[data-act^="tg-"]');
+  if (!t || !rpHost()) return;
+  const act = t.dataset.act, v = t.dataset.v || '', V = TG.v;
+  if (act === 'tg-edit') { TG.edit = v ? true : !TG.edit; render(); if (v) tgFocus(v); }
+  else if (act === 'tg-x') { TG.edit = false; render(); const b = $('#fr-left [data-act="tg-edit"]'); if (b) b.focus({ preventScroll: true }); }
+  else if (act === 'tg-add') { TG.add = ['today', 'session'].includes(v) ? v : ''; LS.set('tgAdd', TG.add); render(); }
+  else if (act === 'tg-rows') { TG.rows = v === 'full' ? 'full' : 'compact'; LS.set('tgRows', TG.rows); render(); }
+  else if (act === 'tg-scope') { TG.scope = v; render(); }
+  else if (act === 'tg-unset' && V) { TG.store = targetSet(TG.store, tgScopes(V).key, v, undefined); LS.set('targets', TG.store); render(); tgFocus(v); }
+  else if (act === 'tg-reset' && V) { TG.store = targetReset(TG.store, tgScopes(V).key); LS.set('targets', TG.store); render(); }
+  else if (act === 'tg-copy' && V) { const rows = targetTableRows(V.cohorts, V.rows, V.targets, V.spec); inClip(v === 'csv' ? toCsv(rows) : toMarkdown(rows), 'Table copied'); }
+});
+document.addEventListener('change', e => {
+  const el = e.target;
+  if (!rpHost()) return;
+  if (el.id === 'tg-by') { TG.by = TG_BY.some(x => x[0] === el.value) ? el.value : ''; LS.set('tgBy', TG.by); render(); }
+  else if (el.id === 'tg-slot') tgPick('slot', +el.value);
+  else if (el.id === 'tg-skill') tgPick('skill', el.value);
+  else if (el.dataset && el.dataset.act === 'tg-goal') tgGoal(el);
+});
+
 /* ---------- battle screen ---------- */
-const rpOpening = title => `<div class="who"><div><h1>${esc(title)}</h1><p class="who-meta"><span><i class="spin"></i>Opening the battle</span></p></div></div>`;
+const rpOpening = (title, id) => `<div class="who"><div><h1>${esc(title)}</h1><p class="who-meta"><span>${RP.bad.has(id) ? 'This battle could not be read from this computer. It stays in your list.' : '<i class="spin"></i>Opening the battle'}</span></p>${RP.bad.has(id) ? `<p style="margin-top:8px"><button class="btn" data-act="rp-retry" data-v="${esc(id)}">Try again</button></p>` : ''}</div></div>`;
 // The views of a battle, in the order of its tabs.
 const RP_VIEW_NAMES = [['score', 'Scoreboard'], ['replay', 'Replay'], ['builds', 'Builds'], ['armor', 'Armour'], ['compare', 'Compare']];
 // The battle showing, laid out for the panes: { head, left, main, side, ... }. Each view gives its own
@@ -1289,7 +1667,7 @@ function bdCopy(cur) {
 // accuracy, lead and miss from the salvos the recorder saw, hits taken by angle, the build, and who
 // sailed it on which side. calc.js shipTable adds them up by ship. Raise SH_V when shRecord changes;
 // older records are rebuilt.
-const SH_V = 2;
+const SH_V = 3;
 const SH = { recs: null, job: null, broken: '', view: LS.get('shView', 'stats') === 'matrix' ? 'matrix' : 'stats', cls: LS.get('shCls', ''), who: 'all', q: '', kind: LS.get('shKind', 'sk') === 'up' ? 'up' : 'sk', sort: { k: 'n', d: -1 },
   open: null, shut: false, shown: null };      // open: the ship picked (null: the first row); shut: the inspector closed by ✕ until the next pick
 function shRecord(cur) {
@@ -1297,15 +1675,17 @@ function shRecord(cur) {
   const ps = a.players.filter(p => !p.bot).map(p => {
     const aim = rpAim(cur, p.e), ang = rpAngle(cur, p.e), off = p.res && p.res.shots ? p.res : null, row = {
       si: p.si || '', id: p.ship || 0, sn: p.shipName || '', c: p.cls || '', t: p.tier || 0, me: p.e === m.me ? 1 : 0, nm: p.name || '', tm: p.team === m.myTeam ? 1 : 0,
-      w: won == null ? null : (p.team === m.myTeam ? won : 1 - won), dmg: p.res ? p.res.dmg : null, k: p.res ? p.res.kills : 0,
+      w: won == null ? null : (p.team === m.myTeam ? won : 1 - won), dmg: p.res ? p.res.dmg : p.e === m.me ? m.damage : null, k: p.res ? p.res.kills : p.e === m.me ? (a.deaths || []).filter(d => d[2] === p.e).length : 0,
       sh: off ? off.shots : sum(aim.S, s => s.n), h: off ? off.hits : sum(aim.S, s => s.hits),
       ld: r0(aim.lead), ln: aim.lead != null ? aim.nMoving : 0, ms: r0(aim.miss), mn: aim.miss != null ? aim.T.length : 0, tk: ang.buckets.slice() };
+    if (p.e === m.me) row.sv = p.died == null ? 1 : 0;
     if (p.build) row.b = p.build;
     return row;
   });
-  return { v: SH_V, id: a.id, d: m.date || '', ev: a.v, ps };
+  return Object.assign({ v: SH_V, id: a.id, d: m.date || '', ev: a.v, ps }, ps.length ? null : { none: 1 });
 }
-const shNeedWork = () => !SH.broken && (!SH.recs || !RP.list.every(r => { const x = SH.recs.get(r.id); return x && x.v === SH_V; }));
+const shGood = x => !!x && x.v === SH_V && (!!x.none || (x.ps || []).length > 0);        // empty without none: made while the battle was still being stored
+const shNeedWork = () => !SH.broken && (!SH.recs || !RP.list.every(r => shGood(SH.recs.get(r.id))));
 function shPrepare() {
   if (SH.job) return SH.job;
   SH.job = (async () => {
@@ -1313,15 +1693,8 @@ function shPrepare() {
       await rpBoot();
       const recs = SH.recs || new Map((await DB.range('rp:sh:')).map(([k, v]) => [k.slice('rp:sh:'.length), v]));
       SH.recs = recs;
-      const stale = RP.list.filter(r => { const x = recs.get(r.id); return !x || x.v !== SH_V; });
-      for (let i = 0; i < stale.length; i++) {
-        const el = $('#sh-prep'); if (el) el.textContent = `Adding ${int(stale.length - i)} battle${stale.length - i === 1 ? '' : 's'}`;
-        const a = await DB.read('rp:' + stale[i].id).catch(() => null);
-        let rec = { v: SH_V, ps: [] };
-        try { if (rpKnown(a)) rec = shRecord(rpHydrate(a)); } catch (e) { /* a battle it cannot read is left out */ }
-        recs.set(stale[i].id, rec);
-        await DB.put('rp:sh:' + stale[i].id, rec);
-      }
+      await rpRemake(recs, RP.list.filter(r => !shGood(recs.get(r.id))), { prefix: 'rp:sh:', ok: shGood, make: a => shRecord(rpHydrate(a)), none: { v: SH_V, ps: [], none: 1 },
+        say: n => { const el = $('#sh-prep'); if (el) el.textContent = `Adding ${plural(n, 'battle')}`; } });
     } catch (e) { SH.broken = String((e && e.message) || e); }
   })().finally(() => { SH.job = null; if (rpHost() && RP.tab === 'ships') render(); });
   return SH.job;
@@ -1425,13 +1798,29 @@ function shSide() {
 function shSideDraw() { if (rpHost() && RP.tab === 'ships') libSide(shSide()); }
 
 /* ---------- wiring ---------- */
-async function rpOpenId(id, view, quiet) {
-  const a = await DB.get('rp:' + id);
-  if (rpKnown(a)) rpOpen(a, view, quiet);
-  else rpForget(id);
+// A battle's stored summary. One that could not be read is in RP.bad, which is not the same as one that is gone.
+async function rpFetch(id) {
+  try { const a = await DB.get('rp:' + id); RP.bad.delete(id); return a; }
+  catch (e) { RP.bad.add(id); return null; }
 }
-async function rpForget(id) {            // its summary is gone: so is its row, its tab and its pick
-  RP.list = RP.list.filter(x => x.id !== id); await DB.set('rp:index', RP.list);
+async function rpOpenId(id, view, quiet) {
+  const a = await rpFetch(id);
+  if (rpKnown(a)) rpOpen(a, view, quiet);
+  else if (!RP.bad.has(id)) rpForget(id);
+  else if (quiet) render();                                  // its tab says so
+  else inToast('This battle could not be read from this computer. It stays in your list.');
+}
+function rpRetry(id) {
+  if (!id) { rpLoaded().then(ok => { if (ok) bkJoin(); else inToast('Reading your saved battles failed again'); }); return; }
+  const t = tabFind(FR.strip, FR.strip.on);
+  RP.bad.delete(id); render();                               // it says it is opening
+  if (rpHost()) rpPick(id); else if (t && t.key === id) rpOpenId(id, t.view, true);
+}
+async function rpForget(id) {            // its summary is gone, from the copy too: so is its row, its tab and its pick
+  while (RP.halt) await RP.halt;         // the list as it is once saved stats are cleared
+  const had = RP.list.length;
+  RP.list = RP.list.filter(x => x.id !== id);
+  if (RP.list.length < had) { await DB.set('rp:index', RP.list); inToast('What was stored of this battle is gone, so it was taken off your list'); }
   if (RP.pick === id) rpUnpick();
   frClose(tabId('battle', id)); render();
 }
@@ -1452,6 +1841,7 @@ document.addEventListener('click', e => {
   const act = t.dataset.act, v = t.dataset.v;
   if (act === 'rp-add') $('#rp-file').click();
   else if (act === 'rp-sample') rpSample();
+  else if (act === 'rp-retry') rpRetry(v);
   else if (act === 'rp-folder') rpChooseFolder();
   else if (act === 'rp-import') rpDeskImport(rpDeskWaiting().slice(0, v === 'all' ? Infinity : 10), false);
   else if (act === 'rp-stop') { if (RP.desk.queued.size) { RP.desk.stop = true; render(); } }
@@ -1461,6 +1851,7 @@ document.addEventListener('click', e => {
   else if (act === 'rp-tabopen') { if (RP.pick) rpOpenId(RP.pick, RP.btab); }
   else if (act === 'rp-tm') { RP.trend.metric = v; LS.set('rpMetric', v); render(); }
   else if (act === 'rp-trange') { RP.trend.range = v; LS.set('rpRange', v); render(); }
+  else if (act === 'rp-tview') { RP.trend.view = v === 'targets' ? 'targets' : 'plot'; LS.set('trView', RP.trend.view); render(); frTop(); }
   else if (act === 'rp-btab') { RP.playing = false; RP.btab = ['replay', 'builds', 'armor', 'compare'].includes(v) ? v : 'score'; LS.set('rpBtab', RP.btab); render(); frTop(); }
   else if (act === 'rp-cmp') { RP.b = +v; RP.btab = 'compare'; LS.set('rpBtab', 'compare'); render(); frTop(); }
   else if (act === 'bd-pick') { if (!RP.cur) return; IN.open = +v; IN.shut = false; plMark(act, v); rpSide(bdSide(RP.cur, inData(RP.cur))); }
@@ -1491,7 +1882,8 @@ document.addEventListener('change', e => {
   else if (e.target.id === 'sh-who') { SH.who = e.target.value === 'me' ? 'me' : 'all'; render(); }
   else if (e.target.id === 'sh-kind') { SH.kind = e.target.value === 'up' ? 'up' : 'sk'; LS.set('shKind', SH.kind); render(); }
   else if (e.target.id === 'rp-auto') { RP.desk.auto = e.target.checked; DESK.setAuto(RP.desk.auto); }
-  else if (e.target.id === 'rp-tw') { Object.assign(RP.trend, { who: e.target.value, cls: '', ship: '' }); render(); }
+  else if (e.target.id === 'rp-tw') { Object.assign(RP.trend, { who: e.target.value, kind: '', cls: '', ship: '' }); render(); }
+  else if (e.target.id === 'rp-tk') { RP.trend.kind = e.target.value; render(); }
   else if (e.target.id === 'rp-tc') { Object.assign(RP.trend, { cls: e.target.value, ship: '' }); render(); }
   else if (e.target.id === 'rp-ts') { Object.assign(RP.trend, { ship: e.target.value }); render(); }
   else if (e.target.id === 'rp-sight' && RP.cur) { RP.sight = e.target.checked; rpShowTime(); }

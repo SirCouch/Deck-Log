@@ -10,6 +10,7 @@
 <script src="app.js" defer></script>
 <script src="frame.js" defer></script>
 <script src="replays.js" defer></script>
+<script src="backup.js" defer></script>
 <script src="match.js" defer></script>
 <script src="inspect.js" defer></script>
 <script src="render.js" defer></script>
@@ -21,7 +22,7 @@
 <script src="split.js" defer></script>
 </head>
 <body>
-<div class="fr" id="fr">
+<div class="fr" id="fr" inert>
   <header class="fr-strip">
     <div class="fr-brand">Deck Log</div>
     <div class="fr-pins" id="fr-pins" role="tablist" aria-label="Pinned tabs"></div>
@@ -100,7 +101,8 @@
     <section class="set-g">
       <div><h3>Saved data</h3><p>Kept on this computer only.</p></div>
       <div>
-        <div class="set-line between top"><p class="set-help">Removes the saved players, sessions, trends and analysed battles from this computer, and closes their tabs. Your notes on players, the application ID and these settings stay.</p><button class="btn danger" type="button" id="s-clear">Clear saved stats</button></div>
+        <p class="set-help" id="s-copy"></p>
+        <div class="set-line between top"><p class="set-help">Removes the saved players, sessions, trends and analysed battles from this computer, with the copy of them, and closes their tabs. The daily totals cannot be had from Wargaming again. Your notes on players, the application ID and these settings stay.</p><button class="btn danger" type="button" id="s-clear">Clear saved stats</button></div>
       </div>
     </section>
   </div>

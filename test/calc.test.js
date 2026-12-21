@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const C = require('../src/renderer/calc.js');
 
 const close = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} is not ${b}`);
+const within = (a, b, by) => assert.ok(Math.abs(a - b) < by, `${a} is not within ${by} of ${b}`);
 
 test('derive turns battle totals into averages', () => {
   const d = C.derive([10, 6, 500000, 8, 12000, 4]);
@@ -61,17 +62,6 @@ test('rating bands', () => {
   assert.equal(C.wrBand(65), 7);
 });
 
-test('normDays reads both response shapes, ignores failed requests, sorts by date', () => {
-  const day = n => ({ battles: n, wins: 1, damage_dealt: 2, frags: 3, xp: 4, survived_battles: 5 });
-  const days = C.normDays([
-    { data: { 42: { pvp: { 20261201: day(100), 20261130: day(90), 20261128: null } } } },
-    null,
-    { data: { 42: { pvp: Object.assign({ date: 20261129 }, day(80)) } } },
-    { data: { 42: null } },
-  ], 42);
-  assert.deepEqual(days.map(d => [d.date, d.s[0]]), [['20261129', 80], ['20261130', 90], ['20261201', 100]]);
-});
-
 test('defaultBase starts the session after the last gap of four hours or more', () => {
   const H = C.HOUR, bases = [{ t: 0 }, { t: 1 * H }, { t: 6 * H }];
   assert.equal(C.defaultBase(bases, 7 * H), bases[1]);
@@ -106,6 +96,37 @@ test('mergeHistory adds fresh days to the stored ones and joins the stretches th
   assert.equal(C.ymdNext('20261231'), '20270101');
 });
 
+test('addReading puts the battles on the day of the last one, however much later it was read', () => {
+  const s = n => [n, 0, 0, 0, 0, 0], at = (d, h = 12) => Date.UTC(2026, 11, d, h), seen = h => [h.days.map(d => [+d.date.slice(6), d.s[0]]), h.spans.map(x => x.map(y => +y.slice(6)))];
+  let h = C.addReading(undefined, { s: s(100), at: at(10), last: at(8) });
+  assert.deepEqual(seen(h), [[[8, 100]], [[8, 10]]], 'nothing was played between the last battle and the reading');
+  h = C.addReading(h, { s: s(104), at: at(10, 20), last: at(10, 19) });
+  h = C.addReading(h, { s: s(107), at: at(10, 23), last: at(10, 22) });
+  assert.deepEqual(seen(h), [[[8, 100], [10, 107]], [[8, 10]]], 'the last reading of a day stands for it');
+  h = C.addReading(h, { s: s(110), at: at(15), last: at(13) });
+  assert.deepEqual(seen(h), [[[8, 100], [10, 107], [13, 110]], [[8, 10], [13, 15]]], 'what the totals were on the 11th and 12th is not known');
+  assert.equal(C.addReading(h, { s: s(109), at: at(16), last: at(16) }).days, h.days, 'an older answer');
+  assert.equal(C.addReading(h, { s: s(0), at: at(16), last: at(16) }).days, h.days, 'an empty answer');
+  // read just after midnight (UTC) without a last battle, then with one: the battles move back to their day
+  const late = C.addReading(C.addReading(h, { s: s(115), at: at(17, 0), last: 0 }), { s: s(115), at: at(17, 1), last: at(16, 23) });
+  assert.deepEqual(seen(late)[0].slice(-2), [[13, 110], [16, 115]]);
+  // a clock that is behind Wargaming's
+  assert.deepEqual(seen(C.addReading(null, { s: s(5), at: at(4), last: at(5) })), [[[4, 5]], [[4, 4]]]);
+});
+
+test('historyFromSnaps begins a history from the session snapshots and leaves known days alone', () => {
+  const s = n => [n, 0, 0, 0, 0, 0], snap = (d, h, n) => ({ t: Date.UTC(2026, 11, d, h), tot: s(n) }), seen = h => h.days.map(d => [+d.date.slice(6), d.s[0]]);
+  const snaps = [snap(3, 9, 50), snap(3, 20, 58), snap(5, 1, 0), snap(4, 10, 61), snap(6, 10, 70)];
+  const h = C.historyFromSnaps(undefined, snaps, s(0));
+  assert.deepEqual([seen(h), h.spans], [[[3, 58], [4, 61], [6, 70]], [['20261203', '20261204'], ['20261206', '20261206']]], 'in order of time, without the empty one');
+  assert.deepEqual(seen(C.historyFromSnaps(null, snaps, s(2))), [[3, 60], [4, 63], [6, 72]], 'battles in ships no longer listed count in the career');
+  const had = { days: [{ date: '20261204', s: s(64) }, { date: '20261205', s: s(66) }], spans: [['20261204', '20261205']] };
+  assert.deepEqual(seen(C.historyFromSnaps(had, snaps, s(0))), [[3, 58], [4, 64], [5, 66], [6, 70]], 'days from Wargaming stay as they were');
+  assert.deepEqual(C.historyFromSnaps(had, snaps, s(0)).spans, [['20261203', '20261206']]);
+  assert.deepEqual(C.historyFromSnaps(undefined, [], s(0)), { days: [], spans: [] });
+  assert.equal(snaps[0].tot[0], 50, 'the snapshots themselves are not changed');
+});
+
 test('recentModel reaches back through saved history, but not across a hole in it', () => {
   const s = n => [n, 0, 0, 0, 0, 0];
   const days = [{ date: C.ymd(-200), s: s(100) }, { date: C.ymd(-100), s: s(300) }, { date: C.ymd(-20), s: s(380) }, { date: C.ymd(-2), s: s(395) }];
@@ -118,27 +139,77 @@ test('recentModel reaches back through saved history, but not across a hole in i
 
 test('replayModel builds days and periods from recorded battles alone', () => {
   const now = Date.UTC(2026, 11, 4, 12), at = days => new Date(now - days * C.DAY).toISOString().slice(0, 19);
-  const b = (days, win, damage, kills, survived) => ({ date: at(days), win, damage, kills, survived });
+  const b = (days, win, damage, kills, survived) => ({ date: at(days), result: win ? 'win' : 'loss', damage, kills, survived });
   const m = C.replayModel([b(0, true, 100000, 2, true), b(0, false, 50000, 0, false), b(3, true, 80000, 1, true), b(40, false, 20000, 0, false), { date: 'not a date' }], now);
-  assert.deepEqual(m.acts.get('20261204'), [2, 1, 150000, 2, 0, 1]);
+  assert.deepEqual(m.acts.get('20261204'), [2, 1, 150000, 2, 0, 1, 1, 1, 0]);
   assert.deepEqual(m.periods.map(x => [x.label, x.s[0]]), [['Recent', 2], ['Last 7 days', 3], ['Last 30 days', 3], ['All replays', 4]]);
-  assert.deepEqual(m.periods[1].before, [1, 0, 20000, 0, 0, 0], 'compared with the replays before the period');
+  assert.deepEqual(m.periods[1].before, [1, 0, 20000, 0, 0, 0, 0, 1, 0], 'compared with the replays before the period');
+  const quiet = C.replayModel([b(8, true, 1, 1, true), b(40, true, 1, 1, true)], now).periods.find(x => x.days === 7);
+  assert.deepEqual([quiet.s, quiet.before], [C.Z(), [2, 2, 2, 2, 0, 2, 2, 0, 0]], 'a period without a battle leaves all of them before it');
   assert.equal(m.periods[3].before, null);
   assert.equal(m.days[0].date, '20261024', 'the day before the first recorded battle');
   assert.equal(m.replay, true);
   assert.deepEqual(C.replayModel([], now).days, []);
 });
 
-test('periodChange marks a period as better or worse than the battles before it', () => {
-  const before = [1000, 500, 50e6, 800, 1.2e6, 400];           // 50% wins, 50,000 damage, 0.8 kills, 1,200 XP, 40% survived
-  const c = C.periodChange([20, 12, 20 * 50500, 12, 20 * 1100, 8], before);
-  assert.equal(c.wr.dir, 1); close(c.wr.diff, 10); close(c.wr.was, 50);
-  assert.equal(c.dmg.dir, 0, '1% more damage is within the margin');
-  assert.equal(c.fr.dir, -1);
-  assert.equal(c.xp.dir, -1);
-  assert.equal(c.sv.dir, 0);
-  assert.equal(C.periodChange([9, 9, 9e6, 30, 9e4, 9], before).wr, null, 'too few battles to say');
-  assert.equal(C.periodChange([20, 12, 1e6, 12, 2e4, 8], C.Z()).wr, null, 'nothing before the period');
+// numbers that look random and are the same at every run
+const dice = seed => () => { seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+// Days of play as a model of periods has them: each day [date, battles], every battle from one(i) -> its six totals.
+function playDays(days, one) {
+  let i = 0;
+  return new Map(days.map(([d, n]) => { const s = C.Z(); for (let k = 0; k < n; k++) C.add(s, one(i++, d)); return [d, s]; }));
+}
+const daysOf = (from, n, b) => Array.from({ length: n }, (_, i) => [String(20260101 + from + i), b]);
+// -> the model with one period, of the last n days
+function lastDays(acts, n) {
+  const all = [...acts], from = all[all.length - n - 1][0], sum = l => l.reduce((t, d) => C.add(t, d[1]), C.Z());
+  return { acts, periods: [{ from, s: sum(all.slice(-n)), before: sum(all.slice(0, -n)) }] };
+}
+
+test('periodChanges marks a difference only when chance seldom gives it', () => {
+  const rnd = dice(4), luck = () => [1, rnd() < 0.5 ? 1 : 0, 50000 * (0.4 + 1.2 * rnd()), Math.floor(rnd() * 3), 1200 * (0.6 + 0.8 * rnd()), rnd() < 0.4 ? 1 : 0];
+  const m = lastDays(playDays(daysOf(0, 30, 8), luck), 4), [c] = C.periodChanges(m);
+  for (const k of ['wr', 'dmg', 'fr', 'xp', 'sv']) assert.equal(c[k].dir, 0, k);
+  assert.ok(Math.abs(c.wr.diff) > 1 || Math.abs(c.dmg.diff) > c.dmg.was * 0.02, 'the old rule would have marked one of them');
+  close(c.wr.diff, C.derive(m.periods[0].s).wr - C.derive(m.periods[0].before).wr); close(c.wr.was, C.derive(m.periods[0].before).wr);
+  // the same days, with 60% more damage and half the kills in the last four
+  const gain = new Map([...m.acts].map(([d, s], i) => [d, i < 26 ? s : [s[0], s[1], s[2] * 1.6, s[3] * 0.2, s[4], s[5]]])), [g] = C.periodChanges(lastDays(gain, 4));
+  assert.deepEqual([g.dmg.dir, g.fr.dir, g.wr.dir, g.sv.dir], [1, -1, 0, 0]);
+});
+
+test('periodChanges needs battles, something before them, and days to tell from', () => {
+  const rnd = dice(5), luck = () => [1, rnd() < 0.5 ? 1 : 0, 50000 * (0.4 + 1.2 * rnd()), 1, 1200, 0];
+  const acts = playDays(daysOf(0, 20, 5), luck);
+  assert.equal(C.periodChanges(lastDays(acts, 1))[0].wr, null, 'five battles are too few to say');
+  assert.ok(C.periodChanges(lastDays(acts, 1), 5)[0].wr, 'unless five are asked for');
+  assert.equal(C.periodChanges({ acts, periods: [{ from: '0', s: [30, 15, 1e6, 30, 1, 1], before: null }] })[0].wr, null, 'nothing before the period');
+  // three days known of a career of thousands: no way to tell how much days differ, whatever the gap
+  const few = C.periodChanges({ acts: playDays(daysOf(0, 3, 12), () => [1, 1, 9e4, 2, 2000, 1]), periods: [{ from: '20260100', s: [36, 36, 36 * 9e4, 72, 72000, 36], before: [5000, 2500, 25e7, 4000, 6e6, 2000] }] })[0];
+  assert.deepEqual([few.dmg.dir, few.dmg.blind, few.wr.dir, few.wr.blind], [0, true, 0, true]);
+  // days of one sort after another sort: they differ much from each other, so a gap is worth less than with mixed days
+  const streaky = playDays(daysOf(0, 24, 10), (i, d) => [1, 0, +d % 4 < 2 ? 9e4 : 3e4, 1, 1200, 0]), steady = playDays(daysOf(0, 24, 10), () => [1, 0, rnd() < 0.5 ? 9e4 : 3e4, 1, 1200, 0]);
+  for (const a of [streaky, steady]) for (const d of [...a.keys()].slice(-3)) a.get(d)[2] *= 2;
+  assert.deepEqual([streaky, steady].map(a => C.periodChanges(lastDays(a, 3))[0].dmg.dir), [0, 1]);
+});
+
+test('the marks of a table of periods are tested together', () => {
+  const marked = [];
+  C.holmTest([{ id: 'a', p: 0.001 }, { id: 'b', p: 0.03 }, { id: 'c', p: 0.02 }, { id: 'd', p: 0.6 }], g => marked.push(g.id));
+  assert.deepEqual(marked, ['a'], '0.02 would do alone, not as one of three left');
+  C.holmTest([{ id: 'x', p: 0.03 }], g => marked.push(g.id)); assert.deepEqual(marked, ['a', 'x']);
+  C.holmTest([], () => assert.fail());
+});
+
+test('noteJoin never loses what was written before it could be read', () => {
+  assert.equal(C.noteJoin('old', 'new', true), 'new'); assert.equal(C.noteJoin('old', '', true), '', 'emptied on purpose');
+  assert.equal(C.noteJoin('old', 'new', false), 'old / new'); assert.equal(C.noteJoin('old', '', false), 'old', 'the box was empty because nothing could be read');
+  assert.equal(C.noteJoin('', 'new', false), 'new'); assert.equal(C.noteJoin('old / new', 'new', false), 'old / new', 'not joined twice');
+});
+
+test('snapsGrow drops snapshots from broken answers', () => {
+  const snaps = [1200, 0, 1210, 900, 1210, 1230].map((b, t) => ({ t, tot: [b, 0, 0, 0, 0, 0] }));
+  assert.deepEqual(C.snapsGrow(snaps).map(s => s.t), [0, 2, 4, 5]);
+  assert.deepEqual(C.snapsGrow([{ t: 0, tot: [0, 0, 0, 0, 0, 0] }]), []); assert.deepEqual(C.snapsGrow([]), []);
 });
 
 test('bandPos puts a rating on the eight-band scale, an eighth to a band', () => {
@@ -251,16 +322,392 @@ test('localDay steps whole calendar days', () => {
   assert.equal(C.dayLabel('2026-12-02', true), 'Wed, Dec 2');
 });
 
-test('win rate leaves out battles that ended without a result', () => {
-  const s = C.trendStats([battle(1), battle(2, { result: 'loss' }), battle(3, { result: null }), battle(4, { result: null })]);
-  assert.equal(s.n, 4);
-  assert.equal(s.winRate, 50, 'one win of two battles with a result');
-  assert.equal(C.trendStats([battle(1, { result: null })]).winRate, null);
+/* ---------- battles with no result ---------- */
+test('winShare counts a battle with no result as the part of a win it is worth on average', () => {
+  assert.deepEqual(['win', 'loss', 'draw'].map(result => C.winShare({ result, survived: false })), [1, 0, 0]);
+  assert.deepEqual([C.winShare({ result: null, survived: false }), C.winShare({ survived: true })], [0.35, 0.5], 'sunk, and still afloat');
+});
+
+// A battle read again: the replay's own record (the kill feed, the recorder's damage as their client counted it, the winner the
+// battle announced) judges two readings that give different figures.
+test('readingKeep lets a new reading of a battle replace the stored one only when the replay bears it out', () => {
+  const battle = (o = {}) => {
+    const res = Object.assign({ 1: [2, 50000], 2: [1, 30000], 3: [0, 10000], 4: [0, 5000], 5: [0, 7000] }, o.res);
+    return {
+      meta: Object.assign({ me: 1, myTeam: 0, ended: 900, dc: 50000, bw: 0, result: 'win', winner: 0 }, o.meta),
+      players: [1, 2, 3, 4, 5].filter(e => !(o.gone || []).includes(e)).map(e => ({ e, team: e < 3 ? 0 : 1, res: res[e] && { kills: res[e][0], dmg: res[e][1] } })),
+      deaths: [[100, 3, 1, 0], [200, 4, 1, 0], [300, 5, 2, 0]],
+    };
+  };
+  const right = battle();
+  assert.equal(C.readingKeep(right, battle()), '', 'the same figures');
+  assert.equal(C.readingKeep(battle({ res: { 1: null, 2: null, 3: null, 4: null, 5: null } }), right), '', 'results added: the battle left early, read once they are in');
+  assert.equal(C.readingKeep(right, battle({ gone: [4] })), 'a player fewer');
+  assert.equal(C.readingKeep(right, battle({ res: { 3: null, 4: null } })), 'the results of 2 players lost');
+  // parser data with two names swapped, against the replay's record
+  assert.equal(C.readingKeep(right, battle({ res: { 1: [0, 50000], 2: [0, 30000] } })), 'the kills of 2 players');
+  assert.equal(C.readingKeep(battle({ res: { 1: [0, 50000], 2: [0, 30000] } }), right), '', 'a correction');
+  assert.equal(C.readingKeep(battle({ res: { 2: [3, 30000] } }), right), '', 'a correction: more kills than the feed shows, in a battle seen to the end');
+  assert.equal(C.readingKeep(right, battle({ res: { 1: [2, 660], 2: [1, 500] } })), 'the damage of 2 players');
+  assert.equal(C.readingKeep(battle({ res: { 1: [2, 660], 2: [1, 500] } }), right), '', 'a correction');
+  assert.equal(C.readingKeep(battle({ meta: { result: 'loss', winner: 1 } }), right), '', 'the winner the battle announced');
+  assert.equal(C.readingKeep(right, battle({ meta: { result: 'loss', winner: 1 } })), 'the result');
+  // with nothing in the replay to tell them apart, the stored reading stays
+  assert.equal(C.readingKeep(right, battle({ res: { 3: [0, 12000] } })), 'the damage of a player', 'another player: no counter of theirs');
+  assert.equal(C.readingKeep(right, battle({ res: { 1: [2, 50400] } })), 'the damage of a player', 'within what the counter allows');
+  assert.equal(C.readingKeep(battle({ meta: { bw: null } }), battle({ meta: { bw: null, result: 'loss', winner: 1 } })), 'the result', 'left before the end: no winner announced');
+  assert.equal(C.readingKeep(right, battle({ meta: { result: null, winner: null } })), 'the result', 'a result lost');
+  // a stored battle of an older format that called a battle still running a draw has no result to lose
+  assert.equal(C.readingKeep(battle({ meta: { result: 'draw', winner: -2 } }), right), '');
+  // kills when the recorder left before the end: the results may give more than the feed shows, never fewer
+  const left = o => battle(Object.assign({ meta: { ended: null, bw: null } }, o));
+  assert.equal(C.readingKeep(left({ res: { 1: [3, 50000] } }), left()), 'the kills of a player', 'both agree with the feed: nothing to tell them apart');
+  assert.equal(C.readingKeep(left(), left({ res: { 1: [1, 50000] } })), 'the kills of a player', 'fewer than the feed shows');
+  assert.equal(C.readingKeep(left({ res: { 1: [1, 50000] } }), left()), '', 'a correction');
+});
+
+test('openMeta takes back the draw an older format gave a battle that was still running', () => {
+  const open = { result: 'draw', winner: -2, damage: 5 }, draw = { result: 'draw', winner: -1 }, won = { result: 'win', winner: 0 };
+  assert.deepEqual(C.openMeta(open), { result: null, winner: null, damage: 5 });
+  assert.equal(open.result, 'draw', 'the stored summary is left as it is');
+  assert.equal(C.openMeta(draw), draw, 'a real draw'); assert.equal(C.openMeta(won), won); assert.equal(C.openMeta(undefined), undefined);
+});
+
+test('battleSum counts every battle, also one with no result', () => {
+  const ex = new Map([[1, [50000, 1, 0.5]]]), b = (result, o) => Object.assign({ ship: 1, result, survived: false, damage: 50000, kills: 1, rated: true }, o);
+  const s = C.battleSum([b('win'), b('loss'), b('draw'), b(null, { damage: 10000, kills: 0 })], ex);
+  assert.deepEqual([s.n, s.w, s.l, s.open], [4, 1, 1, 1]);
+  close(s.wr, 135 / 4);
+  close(s.pr.d, 700 * (160000 / 200000 - 0.4) / 0.6); close(s.pr.f, 300 * (3 / 4 - 0.1) / 0.9);
+  const coop = C.battleSum([b('win'), b('win', { rated: false, damage: 900000 }), b('win', { rated: 0, damage: 900000 })], ex);
+  assert.equal(coop.n, 3); close(coop.pr.d, 700);                                   // battles against bots are no part of PR
+  assert.deepEqual([C.battleSum([b(null)], ex).wr, C.battleSum([], ex).wr, C.battleSum([], ex).pr, C.battleSum([b('win')]).pr], [null, null, null, null], 'no win rate when no battle has a result, no PR without averages');
+});
+
+test('a session counted from replays says what was won and lost, never the part of a win an open battle counts as', () => {
+  // the player's 9 December: 2 won, 4 lost, 11 sunk and left, which were shown as 6 wins and 11 losses
+  const day = (n, result, at) => Array.from({ length: n }, (_, i) => ({ date: `2026-12-${at}T1${i % 10}:00:00`, ship: 1 + i % 2, result, survived: false, damage: 1000, kills: 1 }));
+  const before = C.replayCard([...day(3, 'win', '08'), ...day(1, null, '08')]), after = C.replayCard([...day(3, 'win', '08'), ...day(1, null, '08'), ...day(2, 'win', '09'), ...day(4, 'loss', '09'), ...day(11, null, '09')]);
+  const rows = after.ships.map(s => C.sub(s.all, before.ships.find(x => x.id === s.id).all)), d = C.derive(rows.reduce((t, s) => C.add(t, s), C.Z()));
+  assert.deepEqual([d.b, d.w, d.l, d.open], [17, 2, 4, 11]);
+  close(d.wr, (2 + 11 * 0.35) / 17 * 100);                        // the rate does count them
+  const wg = C.derive([10, 6, 1, 1, 1, 4]);
+  assert.deepEqual([wg.w, wg.l, wg.open], [6, 4, 0], 'Wargaming’s totals have no battle without a result');
+  assert.deepEqual(C.sub([5, 3, 1, 1, 1, 1], undefined), [5, 3, 1, 1, 1, 1]);
+});
+
+test('Trends, the session and a player card give the same battles the same PR and win rate', () => {
+  const ex = new Map([[1, [60000, 1, 0.5]], [2, [90000, 0.8, 0.52]]]);
+  const recs = [['win', true, 120000, 3, 1], ['loss', false, 40000, 0, 1], [null, false, 25000, 0, 1], ['win', true, 100000, 1, 2], [null, true, 70000, 1, 2], ['draw', true, 50000, 0, 2]]
+    .map(([result, survived, damage, kills, ship], i) => battle(i + 1, { result, survived, damage, kills, ship, rated: 1 }));
+  const t = C.trendStats(recs, ex), s = C.sessionStats(recs, ex), c = C.replayCard(recs), m = C.replayModel(recs, Date.now()).periods.pop().s;
+  close(t.winRate, 285 / 6); close(s.wr, t.winRate); close(c.totals[1] / c.totals[0] * 100, t.winRate); close(m[1] / m[0] * 100, t.winRate);
+  close(s.pr, t.pr); close(C.prFrom(ex, c.ships.map(x => ({ id: x.id, s: x.all }))), t.pr);
+  assert.deepEqual([t.open, s.open, s.w, s.l], [2, 2, 2, 1]);
+  for (const d of [C.derive(c.totals), C.derive(m)]) assert.deepEqual([d.b, d.w, d.l, d.open], [6, 2, 1, 2], 'the card counts the results themselves; the sixth was a draw');
 });
 
 test('trendDays leaves out battles whose date could not be read', () => {
   const days = C.trendDays([battle(0, { date: '2026-12-02T23:05:47' }), battle(0, { date: '02.12.2026 23:05:47x' }), battle(0, { date: '' }), battle(0, { date: undefined })]);
   assert.deepEqual([...days.keys()], ['2026-12-02']);
+});
+
+/* ---------- targets ---------- */
+test('prSplit gives the Personal Rating with its three parts, as prFrom pools it', () => {
+  const ex = new Map([[1, [50000, 1, 0.5]]]), items = [{ id: 1, s: [2, 1, 120000, 3] }], s = C.prSplit(ex, items);
+  close(s.d, 700 * 0.8 / 0.6); close(s.f, 300 * 1.4 / 0.9); close(s.w, 150);
+  assert.equal(s.pr, s.d + s.f + s.w);
+  assert.equal(C.prFrom(ex, items), s.pr);
+  assert.equal(C.prSplit(null, items), null);
+  assert.equal(C.prSplit(ex, [{ id: 9, s: [3, 1, 1, 1] }]), null, 'no averages for the ship');
+});
+
+test('gunTempo counts volleys, the first shot, idle time and hits by range band', () => {
+  const g = C.gunTempo([
+    { t: 150, n: 6, hits: 3, ap: 0, rng: 23000 },
+    { t: 100, n: 3, hits: 1, ap: 1, rng: 15000 }, { t: 101.5, n: 3, hits: 2, ap: 1, rng: 15000 }, { t: 104, n: 3, hits: 0, ap: 1, rng: 15000 },     // one volley: each 2.5 s or less after the last
+    { t: 250, n: 6, hits: 0, ap: 1, rng: null }, { t: 400, n: 2, hits: 1, ap: 1, rng: 9000 },
+  ], 0);
+  assert.deepEqual([g.vol, g.t1st, g.sh5, g.idle], [4, 100, 21, 20 + 70 + 120], 'gaps of 50, 100 and 150 s; the shells at 400 s are after five minutes');
+  assert.deepEqual(g.rband, [[2, 1, 0, 0], [9, 3, 0, 0], [0, 0, 0, 0], [0, 0, 6, 3]], 'a salvo with no range is in no band');
+  assert.deepEqual(C.gunTempo([], 30), { vol: 0, t1st: null, sh5: 0, idle: 0, rband: [[0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]] });
+});
+
+test('resultBits reads ribbons, fire and flooding taken, and repair parties', () => {
+  const p = { e: 7, res: { rib: { MAIN_CALIBER: 20, MAIN_CALIBER_PENETRATION: 8, CITADEL: 2, MAIN_CALIBER_OVER_PENETRATION: 5, MAIN_CALIBER_RICOCHET: 4, FRAG: 1 }, rd: { ap: 10000, fire: 3000, flood: 1000, he: 6000 } }, cn: { regenCrew: 4, crashCrew: -1 } };
+  const cons = [[10, 7, 'regenCrew', 30], [20, 8, 'regenCrew', 30], [30, 7, 'crashCrew', 15], [40, 7, 'regenCrew', 30]];
+  assert.deepEqual(C.resultBits(p, cons), { rib: [20, 8, 2, 5, 4], rdF: [4000, 20000], heals: [2, 4] });
+  assert.deepEqual(C.resultBits({ e: 1 }, undefined), { rib: null, rdF: null, heals: null }, 'a summary before format 5');
+  assert.equal(C.resultBits({ e: 1, cn: { regenCrew: -1 } }, []).heals, null, 'no count for an endless consumable');
+});
+
+test('trendStats adds what Targets reads: pooled PR, tempo, bands, ribbons and heals', () => {
+  const ex = new Map([[1, [50000, 1, 0.5]], [2, [10000, 1, 0.5]]]);
+  const recs = [
+    battle(1, { ship: 1, rated: 1, kills: 3, damage: 120000, result: 'win', alive: 1000, vol: 20, t1st: 90, sh5: 40, idle: 100, rband: [[10, 6, 0, 0], [20, 10, 10, 3], [0, 0, 0, 0], [4, 1, 6, 1]], rib: [20, 8, 2, 5, 4], rdF: [4000, 20000], heals: [2, 4] }),
+    battle(2, { ship: 1, rated: 1, kills: 1, damage: 80000, result: 'loss', survived: false, alive: 400, vol: 10, t1st: 150, sh5: 20, idle: 200, rband: [[0, 0, 0, 0], [10, 5, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]], rib: [10, 2, 0, 1, 6], rdF: [1000, 30000], heals: [1, 4] }),
+    battle(3, { ship: 2, rated: 0, kills: 0, damage: 50000, result: 'win', survived: false }),          // co-op, and an older record
+  ];
+  const s = C.trendStats(recs, ex);
+  close(s.pr, 700 * 1.6 / 0.6 + 300 * 1.9 / 0.9 + 150); close(s.prW, 150);
+  close(s.frags, 4 / 3);
+  assert.deepEqual([s.diedEarly, s.volleys, s.firstShot, s.sh5, s.idle], [50, 15, 120, 30, 150]);
+  close(s.dmgPerVolley, 200000 / 30);
+  close(s.heShare, 16 / 60 * 100);
+  assert.deepEqual(s.rband[1], { shells: 40, hits: 18, rate: 45, apShells: 30, apHits: 15, apRate: 50, heShells: 10, heHits: 3, heRate: 30, share: 40 / 60 * 100 });
+  assert.equal(s.rband[2].rate, null);
+  assert.equal(s.citsPer, 1);
+  close(s.penRate, 10 / 30 * 100); assert.equal(s.overpenRate, 20); close(s.ricRate, 10 / 30 * 100);
+  assert.equal(s.fireIn, 10);
+  assert.equal(s.unusedHeals, 3, 'only the battle it was sunk in, with heals carried');
+  assert.equal(C.trendStats(recs).pr, null, 'no PR without the averages');
+  const old = C.trendStats([battle(1)]);
+  for (const k of ['pr', 'volleys', 'dmgPerVolley', 'firstShot', 'diedEarly', 'citsPer', 'fireIn', 'unusedHeals', 'heShare']) assert.equal(old[k], null, k);
+});
+
+test('evalTarget: met, within a tenth, or short, for more, less and nearer zero', () => {
+  assert.deepEqual([[50, 48], [48, 48], [44, 48], [43, 48]].map(([v, g]) => C.evalTarget(v, g, 'high')), ['hit', 'hit', 'near', 'miss']);
+  assert.deepEqual([[120, 120], [130, 120], [139, 120]].map(([v, g]) => C.evalTarget(v, g, 'low')), ['hit', 'near', 'miss']);
+  assert.deepEqual([[-25, 30], [32, 30], [-40, 30]].map(([v, g]) => C.evalTarget(v, g, 'abs')), ['hit', 'near', 'miss']);
+  assert.deepEqual([C.evalTarget(null, 5, 'high'), C.evalTarget(5, null, 'high'), C.evalTarget(5, 5, 'info')], [null, null, null]);
+});
+
+test('targetsFor lays the targets set by hand over the defaults, ship over class over every ship', () => {
+  const pick = o => Object.fromEntries(Object.entries(o).filter(([k]) => ['pr', 'frags', 'idle', 'survived', 'heShare'].includes(k)));
+  assert.deepEqual(pick(C.targetsFor({}, 'BB', '')), { pr: { v: 1600, from: 'default' }, frags: { v: 1.25, from: 'default' }, survived: { v: 50, from: 'default' }, idle: { v: 120, from: 'default' } });
+  assert.deepEqual(pick(C.targetsFor({}, 'DD', '')), { pr: { v: 1600, from: 'default' }, frags: { v: 1, from: 'default' }, survived: { v: 45, from: 'default' } });
+  const store = { '*': { pr: 1800, heShare: 50 }, BB: { frags: 1.5, idle: null }, 'ship:7': { pr: 2000 } };
+  assert.deepEqual(pick(C.targetsFor(store, 'BB', 7)), { pr: { v: 2000, from: 'ship' }, frags: { v: 1.5, from: 'cls' }, survived: { v: 50, from: 'default' }, idle: { v: null, from: 'cls' } }, 'no target for a measure shown only for comparison');
+  assert.deepEqual(C.targetsFor(store, 'BB', 7, 'cls').pr, { v: 1800, from: 'all' });
+  assert.deepEqual(pick(C.targetsFor(store, 'BB', 7, 'all')), { pr: { v: 1800, from: 'all' }, frags: { v: 1, from: 'default' }, survived: { v: 45, from: 'default' } }, 'every ship: no class defaults');
+  for (const bad of ['x', null, { BB: 5, '*': { pr: 'big' } }, { constructor: { pr: 1 } }]) assert.deepEqual(C.targetsFor(bad, 'BB', '').pr, { v: 1600, from: 'default' }, JSON.stringify(bad));
+});
+
+test('targetSet and targetReset change a copy of the store', () => {
+  let s = C.targetSet({}, 'BB', 'pr', 1700);
+  assert.deepEqual(s, { BB: { pr: 1700 } });
+  s = C.targetSet(s, 'BB', 'frags', null);
+  const s2 = C.targetSet(s, 'BB', 'pr', undefined);
+  assert.deepEqual([s, s2], [{ BB: { pr: 1700, frags: null } }, { BB: { frags: null } }]);
+  assert.deepEqual(C.targetSet(s2, 'BB', 'frags', undefined), {}, 'a scope with nothing left goes');
+  assert.deepEqual(C.targetSet(s, 'BB', 'pr', NaN), s);
+  assert.deepEqual(C.targetReset(s, 'BB'), {});
+  assert.deepEqual([C.targetScope('ship', 'BB', 7), C.targetScope('cls', 'BB', 7), C.targetScope('all', 'BB', 7)], ['ship:7', 'BB', '*']);
+});
+
+// battles for splitting: dates against a fixed evening, upgrades in three slots, captain skills
+const NOW = new Date(2026, 11, 17, 20, 0).getTime();
+const MG = 'PCM006_MainGun_Mod_II', FC = 'PCM028_FireControl_Mod_I_US', MW = 'PCM030_MainWeapon_Mod_I', DC = 'PCM020_DamageControl_Mod_I';
+const built = (id, date, slot3, sk, o = {}) => battle(0, Object.assign({ id, date, up: slot3 ? [MW, id === 'b4' ? '' : DC, slot3] : null, sk }, o));
+const SPLIT = [
+  built('b1', '2026-12-17T10:00:00', MG, ['GmTurn', 'DefenceCritFireFlooding'], { kills: 2, survived: true, rband: [[0, 0, 0, 0], [4, 2, 2, 2], [0, 0, 0, 0], [0, 0, 0, 0]] }),
+  built('b2', '2026-12-15T10:00:00', MG, ['GmTurn', 'DefenceCritFireFlooding'], { kills: 0, survived: false }),
+  built('b3', '2026-12-01T10:00:00', MG, ['GmTurn'], { kills: 1, survived: false }),
+  built('b4', '2026-10-01T10:00:00', FC, ['GmTurn'], { kills: 2, survived: true }),
+  built('b5', '2026-12-17T09:00:00', FC, ['GmTurn', 'DefenceCritFireFlooding', 'GmShellReload'], { kills: 1, survived: true }),
+  built('b6', '2026-12-10T10:00:00', null, null),
+];
+
+test('splitPicks finds the slot that splits most evenly and the skills that differ', () => {
+  const p = C.splitPicks(SPLIT);
+  assert.deepEqual([p.slot, p.slots, p.built, p.skilled], [2, 3, 5, 5]);
+  assert.deepEqual(p.ups[2], [[MG, 3], [FC, 2]]);
+  assert.deepEqual(p.skills, [['DefenceCritFireFlooding', 3], ['GmShellReload', 1]], 'a skill every battle had is no split');
+  assert.equal(C.splitPicks([built('x', '2026-12-17T10:00:00', MG, [])]).slot, -1);
+});
+
+test('cohortSplit makes the columns: by upgrade, by skill, periods and the session', () => {
+  const cols = (spec, recs = SPLIT) => C.cohortSplit(recs, spec, NOW, null).map(c => [c.label, c.s.n]);
+  assert.deepEqual(cols({ by: 'slot', slot: 2, add: 'today' }), [['MGM2 slot 3', 3], ['FCM1U slot 3', 2], ['Today', 2]], 'a battle with no build recorded is in no upgrade column');
+  assert.equal(C.cohortSplit(SPLIT, { by: 'slot', slot: 2 }, NOW, null)[0].sub, 'Main Gun Mod II');
+  assert.deepEqual(cols({ by: 'slot', slot: 2, most: 1 }), [['MGM2 slot 3', 3]]);
+  assert.deepEqual(cols({ by: 'slot', slot: 1 }), [['DCM1 slot 2', 4], ['Slot 2 empty', 1]]);
+  assert.deepEqual(cols({ by: 'skill', skill: 'DefenceCritFireFlooding' }), [['With Defence Crit Fire Flooding', 3], ['Without Defence Crit Fire Flooding', 2]]);
+  assert.deepEqual(cols({ by: 'periods', add: 'today' }), [['Today', 2], ['Last 7 days', 3], ['Last 30 days', 5], ['All', 6]], 'Today is not added twice');
+  assert.deepEqual(cols({ by: 'session', ids: ['b2', 'b4'] }), [['Session', 2], ['All', 6]]);
+  assert.deepEqual(cols({ by: 'periods', add: 'session', ids: ['b1'] }).pop(), ['Session', 1]);
+  assert.deepEqual(cols({ by: 'skill', skill: '' }), []);
+});
+
+test('targetTable judges each figure against its target at the precision it is shown', () => {
+  const cohorts = C.cohortSplit(SPLIT.slice(0, 5), { by: 'slot', slot: 2 }, NOW, null), targets = C.targetsFor({}, 'BB', '');
+  const T = C.targetTable(cohorts, C.TARGET_ROWS.compact, targets), ks = T.rows[1];
+  assert.deepEqual(T.head, ['Measure', 'Target', 'MGM2 slot 3 (3)', 'FCM1U slot 3 (2)']);
+  assert.deepEqual([ks.label, ks.target, ks.goals.map(g => g.key)], ['Kills / survival', '≥ 1.25 / ≥ 50%', ['frags', 'survived']]);
+  assert.deepEqual(ks.cells.map(c => c.parts.map(p => [p.text, p.status])), [[['1.00', 'miss'], ['33%', 'miss']], [['1.50', 'hit'], ['100%', 'hit']]]);
+  assert.equal(ks.cells[1].parts[0].title, 'Target met (≥ 1.25); +0.50 against MGM2 slot 3, too few battles to tell');
+  assert.equal(T.rows[3].target, '–', 'no target for beyond 22 km');
+  assert.equal(C.targetTable(cohorts, [{ keys: ['lead'], label: 'Lead' }], { lead: { v: 30, from: 'ship' } }).rows[0].target, '± 30 m', 'a largest error is written unsigned');
+  const near = C.cohortSplit([battle(0, { rband: [[0, 0, 0, 0], [10000, 4796, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]] })], { by: 'periods' }, NOW, null).slice(-1);
+  assert.deepEqual(C.targetTable(near, [{ keys: ['acc1'], label: 'x' }], targets).rows[0].cells[0].parts[0], { key: 'acc1', v: 47.96, text: '48.0%', status: 'hit', title: 'Target met (≥ 48.0%)', range: '', mark: '' });
+  const empty = C.targetTable([{ label: 'None', s: C.trendStats([]) }], C.TARGET_ROWS.compact, targets).rows[0].cells[0];
+  assert.deepEqual([empty.parts[0].text, empty.parts[0].status, empty.sub], ['–', null, '']);
+  assert.equal(C.TARGET_ROWS.full.length, C.TARGET_METRICS.length);
+});
+
+test('targetTableRows writes the table as text for Markdown and CSV', () => {
+  const cohorts = C.cohortSplit(SPLIT.slice(0, 5), { by: 'slot', slot: 2 }, NOW, null), rows = C.targetTableRows(cohorts, C.TARGET_ROWS.compact, C.targetsFor({}, 'BB', ''));
+  const md = C.toMarkdown(rows).split('\n');
+  assert.equal(md[0], '| Measure | Target | MGM2 slot 3 (3) | FCM1U slot 3 (2) |');
+  assert.equal(md[2], '| PR (damage / kills / wins) | ≥ 1,600 | – | – |');
+  assert.equal(md[3], '| Kills / survival | ≥ 1.25 / ≥ 50% | 1.00 / 33% | 1.50 / 100% |');
+  assert.match(md[4], /^\| Accuracy 14–18 \/ 18–22 km \| ≥ 48\.0% \/ ≥ 40\.0% \| 66\.7% \/ – \(AP 50\.0%\)/);
+  assert.equal(C.toCsv(rows).split('\r\n')[0], 'Measure,Target,MGM2 slot 3 (3),FCM1U slot 3 (2)');
+});
+
+/* ---------- how far chance alone moves a figure ---------- */
+test('tTwo and tCrit agree with the printed tables of Student’s t', () => {
+  for (const [t, df, p] of [[12.706, 1, 0.05], [2.776, 4, 0.05], [2.750, 30, 0.01], [1.984, 100, 0.05], [1.812, 10, 0.1]]) { within(C.tTwo(t, df), p, 1e-4); within(C.tTwo(-t, df), p, 1e-4); within(C.tCrit(p, df), t, 2e-3); }
+  assert.deepEqual([C.tTwo(0, 5), C.tTwo(Infinity, 5)], [1, 0]);
+});
+
+// Made-up battles that differ as real ones do. day: the day of each one; like: what a day's battles have in common.
+function season(n, seed, { day = i => Math.floor(i / 6), like = 0, up = 0, o = () => ({}) } = {}) {
+  const rnd = dice(seed), bell = () => (rnd() + rnd() + rnd() + rnd() - 2) * 1.73, forms = new Map();
+  return Array.from({ length: n }, (_, i) => {
+    const d = day(i);
+    if (!forms.has(d)) forms.set(d, bell());
+    const form = Math.sqrt(like) * forms.get(d) + Math.sqrt(1 - like) * bell(), alive = rnd() < 0.45, shells = 100 + Math.floor(rnd() * 80), rate = Math.min(0.9, Math.max(0.02, 0.35 + up + 0.08 * form)), hits = Math.round(shells * rate);
+    const spread = () => Array.from({ length: 12 }, () => Math.round(90 + 12 * form + 40 * bell()));
+    return battle(0, Object.assign({
+      id: 's' + i, date: `2026-${String(3 + Math.floor(d / 28)).padStart(2, '0')}-${String(1 + d % 28).padStart(2, '0')}T${String(10 + i % 12).padStart(2, '0')}:00:00`, ship: 1 + i % 2, rated: 1, result: rnd() < 0.1 && !alive ? null : rnd() < 0.5 ? 'win' : 'loss',
+      damage: Math.max(0, Math.round(70000 + 25000 * bell())), kills: Math.floor(rnd() * 3), survived: alive, alive: alive ? 1200 : 300 + Math.floor(rnd() * 800), shells, hits,
+      rband: [0, 1, 2, 3].map(() => { const ap = 10 + Math.floor(rnd() * 30), he = Math.floor(rnd() * 12); return [ap, Math.round(ap * rate), he, Math.round(he * rate)]; }), rib: [hits, Math.round(hits * 0.4), Math.floor(rnd() * 3), Math.round(hits * 0.25), Math.round(hits * 0.2)],
+      vol: 12 + Math.floor(rnd() * 8), t1st: 80 + Math.floor(rnd() * 60), sh5: 30 + Math.floor(rnd() * 20), idle: 60 + Math.floor(rnd() * 90), lead: spread().map(x => x - 100), steady: spread(), turn: spread(), taken: [4, 2, 1].map(x => Math.floor(rnd() * 3 * x)),
+      rdF: [Math.round(8000 * rnd()), 30000 + Math.round(20000 * rnd())], heals: [1, 4], up: ['A', 'B'], sk: ['X'],
+    }, o(i)));
+  });
+}
+const EXP = new Map([[1, [60000, 0.8, 0.5]], [2, [75000, 0.9, 0.49]]]);
+
+test('figurePull has the figure trendStats shows, for every measure', () => {
+  for (const [n, seed] of [[5, 1], [23, 2], [80, 3]]) {
+    const recs = season(n, seed, { o: i => (i % 5 === 1 ? { rated: 0 } : i % 7 === 3 ? { rib: null, rdF: null, alive: null } : {}) }), s = C.trendStats(recs, EXP);
+    for (const m of C.TARGET_METRICS) { const f = C.figurePull(recs, m, EXP); if (f) within(f.v, m.v(s), 1e-6 * Math.max(1, Math.abs(f.v))); else assert.ok(n === 5 || m.key === 'unusedHeals', `${m.key} has no range over ${n}`); }
+  }
+  const four = season(4, 1);
+  for (const m of C.TARGET_METRICS) assert.equal(C.figurePull(four, m, EXP), null, m.key + ': four battles are too few');
+  assert.equal(C.figurePull(season(30, 1), C.TARGET_METRICS[0], null), null, 'no PR without the averages');
+});
+
+test('a figure’s range holds the true figure about 19 times in 20', () => {
+  const keys = ['pr', 'damage', 'survived', 'hitRate', 'acc1', 'steady', 'firstShot'], truth = C.trendStats(season(20000, 99), EXP), hit = {};
+  for (let i = 0; i < 150; i++) {
+    const [c] = C.cohortCompare([{ recs: season(40, 1000 + i) }], EXP);
+    for (const m of C.TARGET_METRICS) if (keys.includes(m.key)) { const g = c.figs.get(m.key), v = m.v(truth); assert.ok(g.lo <= g.hi); if (v >= g.lo && v <= g.hi) hit[m.key] = (hit[m.key] || 0) + 1; }
+  }
+  for (const k of keys) assert.ok(hit[k] >= 134, `${k}: ${hit[k]} of 150`);
+  const all = C.cohortCompare([{ recs: season(6, 4, { day: i => i, o: () => ({ survived: true }) }) }], EXP)[0].figs.get('survived');
+  assert.ok(all.lo > 45 && all.lo < 70 && Math.round(all.hi) === 100, 'surviving 6 of 6 is no proof of always surviving: ' + JSON.stringify(all));
+});
+
+test('cohortCompare seldom marks a difference between battles that do not differ, and sees one that is there', () => {
+  const marks = make => { let n = 0; for (let i = 0; i < 120; i++) if (C.cohortCompare(make(i), EXP)[1].vs.clear.length) n++; return n; };
+  const cols = (a, b) => [{ recs: a }, { recs: b }];
+  assert.ok(marks(i => cols(season(60, 2 * i + 1), season(40, 2 * i + 2))) <= 12, 'two sets alike');
+  assert.ok(marks(i => cols(season(60, 2 * i + 1), season(6, 2 * i + 2))) <= 12, 'a few against many');
+  assert.ok(marks(i => { const s = season(96, i + 1, { like: 0.5 }), d = r => +r.date.slice(8, 10) % 2; return cols(s.filter(d), s.filter(r => !d(r))); }) <= 12, 'days whose battles are alike, dealt to either side');
+  assert.ok(marks(i => { const s = season(60, i + 1); return cols(s.slice(0, 10), s); }) <= 12, 'some battles against all of them');
+  const [, b] = C.cohortCompare(cols(season(60, 5), season(60, 6, { up: 0.12 })), EXP), g = b.vs.gaps.get('hitRate');
+  assert.ok(b.vs.clear.includes('hitRate') && g.clear && g.d > 8 && g.d < 16, 'twelve points of accuracy: ' + JSON.stringify(g));
+  // six battles a day, p days against q, with days alike; before: the player's earlier days, in no column
+  const days = (p, q, before, up) => i => {
+    const s = season(6 * (p + q + before), 500 + i, { like: 0.5 }), a = s.slice(0, 6 * p), b = s.slice(6 * p, 6 * (p + q));
+    if (up) for (const r of b) r.hits = Math.min(r.shells, r.hits + Math.round(r.shells * up));
+    return C.cohortCompare(cols(a, b), EXP, null, s)[1].vs;
+  }, false20 = f => { let n = 0; for (let i = 0; i < 120; i++) if (f(i).clear.length) n++; return n; };
+  for (const [p, q, before] of [[1, 1, 12], [2, 2, 12], [3, 3, 0], [4, 4, 0], [1, 8, 0]]) { const n = false20(days(p, q, before)); assert.ok(n <= 12, `${p} days against ${q}, ${before} before: ${n} of 120`); }
+  assert.ok(false20(days(8, 8, 0, 0.2)) >= 90, 'and twenty points over eight days each are still seen');
+  const same = season(20, 7);
+  assert.equal(C.cohortCompare(cols(same, same), EXP)[1].vs.of, 0, 'the same battles are not compared');
+});
+
+test('with too few days to tell how alike the battles of one day are, nothing is marked and the reason is said', () => {
+  const s = season(120, 31, { like: 0.5 }), a = s.slice(0, 6), b = s.slice(6, 12).map((r, i) => Object.assign({}, r, { hits: r.shells - 3 * i }));
+  const split = others => { const c = [['Monday', a], ['Tuesday', b]].map(([label, recs]) => ({ id: label, label, sub: '', recs, s: C.trendStats(recs, EXP) })); return C.cohortCompare(c, EXP, null, others); };
+  const alone = split(null), known = split(s.slice(12)), spec = { by: 'periods' };
+  assert.deepEqual([alone[1].vs.of, alone[1].vs.clear, alone[0].figs.size], [0, [], 0]); assert.ok(alone[1].vs.blind > 20);
+  assert.deepEqual(C.cohortSay(alone, spec), [{ about: 'Tuesday against Monday', text: 'Too few days to tell a difference from chance: the battles of one day are alike, and it takes more days of play to know how much.', also: '' }]);
+  const part = c => C.targetTable(c, [{ keys: ['hitRate'], label: 'x' }], {}).rows[0].cells[1].parts[0];
+  assert.match(part(alone).title, /points against Monday, too few days to tell$/); assert.deepEqual([part(alone).mark, part(alone).range], ['', '']);
+  assert.match(C.targetTableRows(alone, C.TARGET_ROWS.compact, {}, spec).pop().join('|'), /\|too few days$/);
+  // the days before these two show how much days differ, and nearly all shells hitting is more than that
+  assert.ok(known[1].vs.blind === 0 && known[1].vs.clear.includes('hitRate') && known[0].figs.get('hitRate').lo > 0, JSON.stringify(known[1].vs.clear));
+  // every day on both sides alike: days cancel out, so two are enough
+  const even = C.cohortCompare([{ recs: s.slice(0, 12).filter((r, i) => i % 2) }, { recs: s.slice(0, 12).filter((r, i) => !(i % 2)) }], EXP);
+  assert.ok(even[1].vs.of > 20 && even[1].vs.blind === 0);
+});
+
+test('figureGap: battles in both columns, and a few battles that happen to be alike', () => {
+  const acc = C.TARGET_METRICS.find(m => m.key === 'hitRate'), no = { w: Array.from({ length: 20 }, (_, i) => +!i), df: 40 }, se = g => Math.sqrt(g.vs[0]), pull = l => C.figurePull(l, acc);
+  const all = season(60, 21), part = all.slice(0, 20), whole = C.figureGap(pull(part), pull(all), no), rest = C.figureGap(pull(part), pull(all.slice(20)), no);
+  within(whole.p, rest.p, 0.05);                                // a third against the whole says what it says against the rest
+  within(whole.d / rest.d, 2 / 3, 0.05); within(se(whole) / se(rest), 2 / 3, 0.08);
+  const five = season(5, 22).map((r, i) => Object.assign(r, { shells: 100, hits: 24 + i % 2 })), g = C.figureGap(pull(all), pull(five), no);
+  assert.ok(g.d < -8 && g.p > 0.01, 'five battles at 24 or 25% are not proof of a steady 24%: ' + JSON.stringify(g));
+});
+
+test('dayLikeness finds battles of one day alike, and the ranges widen for it', () => {
+  const acc = C.TARGET_METRICS.find(m => m.key === 'hitRate'), like = C.dayLikeness([C.figurePull(season(240, 8, { like: 0.6 }), acc)]), none = C.dayLikeness([C.figurePull(season(240, 8), acc)]);
+  assert.ok(like.rho > 0.3 && like.rho < 0.8 && like.df === 39 && none.rho < 0.1, JSON.stringify([like, none]));
+  const f = C.figurePull(season(40, 9), acc), wide = l => { const g = C.figureRange(f, acc, l); return g.hi - g.lo; };
+  assert.ok(wide(like) > 1.3 * wide(none));
+  within(like.w.reduce((t, x) => t + x, 0), 1, 1e-9);
+  // a few days leave it open: neither none nor all, and one day says nothing
+  const few = C.dayLikeness([C.figurePull(season(18, 9), acc)]), one = C.dayLikeness([C.figurePull(season(10, 9, { day: () => 3 }), acc)]);
+  assert.ok(few.df === 2 && few.rho > 0.1 && few.w[0] < 0.5, JSON.stringify(few));
+  assert.equal(one.df, 0); within(one.rho, 0.49, 0.03);
+  assert.equal(C.figureRange(C.figurePull(season(10, 9, { day: () => 3 }), acc), acc, one), null, 'so it has no range');
+  const each = C.figurePull(season(10, 9, { day: i => i }), acc);
+  assert.ok(C.figureRange(each, acc, C.dayLikeness([each])), 'but one battle a day needs no telling');
+});
+
+test('cohortMix and cohortSay name what else changed between two builds', () => {
+  const a = season(30, 10, { o: () => ({ up: ['AA_One_Mod_I', 'CC_Two_Mod_I', MG], sk: ['GmTurn', 'FireChance'] }) });
+  const b = season(30, 11, { day: i => 40 + Math.floor(i / 6), o: i => ({ up: [i % 2 ? 'AA_One_Mod_I' : 'BB_Other_Mod_I', 'CC_Two_Mod_I', FC], sk: ['GmTurn'] }) });
+  const mix = C.cohortMix(a, b, { slot: 2 });
+  assert.deepEqual(mix, { kinds: null, ships: false, slots: [{ slot: 0, a: ['AA_One_Mod_I', 1], b: ['AA_One_Mod_I', 0.5] }], skills: [{ id: 'FireChance', a: 1, b: 0 }], later: 1 });
+  const spec = { by: 'slot', slot: 2, add: 'today' }, cohorts = C.cohortSplit(a.concat(b), spec, NOW, EXP), say = C.cohortSay(cohorts, spec);
+  assert.deepEqual(cohorts.map(c => c.label), ['MGM2 slot 3', 'FCM1U slot 3', 'Today']);
+  assert.equal(say.length, 1, 'an empty column has nothing said of it');
+  assert.equal(say[0].about, 'FCM1U slot 3 against MGM2 slot 3');
+  assert.match(say[0].text, /^None of the 2\d measures differs by more than chance can explain\. With this many battles, PR would have to differ by about [\d,]+ or accuracy by [\d.]+ points to tell\.$/);
+  assert.equal(say[0].also, 'More than slot 3 changed between them: also slot 1 (AOM1 in 50% against 100%) and the captain skill Fire Chance. Its battles all came later, so your form, your opponents and the game’s version may differ too. Any of these can be behind a difference.');
+  const rows = C.targetTableRows(cohorts, C.TARGET_ROWS.compact, C.targetsFor({}, 'BB', ''), spec);
+  assert.match(rows[1][2], /^[\d,]+ \(\d+\/\d+\/\d+\); 95% range [\d,]+–[\d,]+$/);
+  assert.match(rows[rows.length - 2].join('|'), /^Differs from MGM2 slot 3 by more than chance\|\|\|none of 2\d\|too few battles$/);
+  assert.deepEqual(rows[rows.length - 1], ['Also changed', '', '', 'slot 1, 1 captain skill, later battles', '']);
+  // mixed in time and otherwise the same: nothing to add
+  const fair = season(60, 12, { day: i => Math.floor(i / 5), o: i => ({ up: ['AA_One_Mod_I', 'CC_Two_Mod_I', Math.floor(i / 5) % 2 ? MG : FC], sk: ['GmTurn'] }) });
+  assert.equal(C.cohortSay(C.cohortSplit(fair, { by: 'slot', slot: 2 }, NOW, EXP), { by: 'slot', slot: 2 })[0].also, '');
+});
+
+test('cohortMix and cohortSay name the kind of battle, for a split of any sort', () => {
+  const kind = k => i => ({ mode: k(i), up: ['', Math.floor(i / 5) % 2 ? MG : FC] }), all = season(60, 21, { day: i => Math.floor(i / 5), o: kind(i => (Math.floor(i / 5) % 2 ? 'pvp' : 'cooperative')) });
+  const spec = { by: 'slot', slot: 1 }, build = C.cohortSplit(all, spec, NOW, EXP), say = C.cohortSay(build, spec)[0].also, co = build[0].id === 'up:' + FC;
+  assert.deepEqual(build[1].vs.mix.kinds, co ? { a: ['cooperative', 1], b: ['pvp', 1] } : { a: ['pvp', 1], b: ['cooperative', 1] });
+  assert.match(say, co ? /^More than slot 2 changed between them: also the kind of battle \(Random in 100% against Co-op in 100%\)\./ : /the kind of battle \(Co-op in 100% against Random in 100%\)/);
+  assert.match(C.targetTableRows(build, C.TARGET_ROWS.compact, C.targetsFor({}, 'BB', ''), spec).pop().join('|'), /^Also changed\|.*the kind of battle/);
+  // by periods: Random battles today, after weeks of the other kind
+  const last = season(60, 22, { day: i => Math.min(9, Math.floor(i / 5)), o: i => ({ mode: i < 45 ? 'cooperative' : 'pvp' }) }), end = Math.max(...last.map(r => Date.parse(r.date)));
+  const lines = C.cohortSay(C.cohortSplit(last, { by: 'periods' }, end, EXP), { by: 'periods' });
+  assert.equal(lines.find(l => l.about === 'All against Today').also, 'They also differ in the kind of battle (Co-op in 75% against Random in 100%), which can be behind a difference.');
+  // the same mixture on both sides is no difference, and a battle of unknown kind says nothing
+  const even = season(60, 23, { day: i => Math.floor(i / 5), o: kind(i => (i % 2 ? 'pvp' : 'cooperative')) }), none = all.map(r => Object.assign({}, r, { mode: '' }));
+  for (const recs of [even, none]) assert.equal(C.cohortSplit(recs, spec, NOW, EXP)[1].vs.mix.kinds, null);
+  assert.deepEqual(['pvp', 'cooperative', 'pve', 'brawl', 'some_new_mode', '', 'constructor'].map(C.battleKind), ['Random', 'Co-op', 'Operation', 'Brawl', 'Some new mode', 'Unknown', 'Constructor']);
+});
+
+test('the Targets table marks a difference larger than chance, and only that', () => {
+  const recs = season(120, 13, { day: i => Math.floor(i / 6), o: i => ({ up: ['', Math.floor(i / 6) % 2 ? MG : FC] }) }).map(r => (r.up[1] === FC ? Object.assign(r, { hits: Math.min(r.shells, r.hits + Math.round(r.shells * 0.15)) }) : r)), spec = { by: 'slot', slot: 1 };
+  const cohorts = C.cohortSplit(recs, spec, NOW, EXP), row = C.targetTable(cohorts, [{ keys: ['hitRate', 'heShare'], label: 'x' }], {}).rows[0], [p, q] = row.cells[1].parts;
+  assert.deepEqual([cohorts[0].vs, row.cells[0].parts.map(x => x.mark), q.mark], [undefined, ['', ''], '']);
+  assert.equal(p.mark, cohorts[1].id === 'up:' + FC ? '▲' : '▼');
+  assert.match(p.title, /^[+−]1[2-8]\.\d points against .* slot 2, more than chance$/); assert.match(q.title, /, which may be chance$/);
+  assert.match(row.cells[1].range, /^\d+\.\d–\d+\.\d% \/ \d+–\d+%$/);
+  assert.match(C.cohortSay(cohorts, spec)[0].text, /^\d of 2\d measures differs? by more than chance can explain: .*Accuracy [+−]1[2-8]\.\d points/);
+  const few = C.cohortSplit(recs.slice(0, 8), { by: 'periods' }, Date.parse('2026-03-02T20:00:00'), EXP);
+  assert.deepEqual(C.cohortSay(few, { by: 'periods' }).map(l => l.about), ['Last 7 days, Last 30 days and All against Today'], 'said once for all of them');
 });
 
 // one value per day: pool() sums battles and averages the days' values, weighted by battles
@@ -333,15 +780,15 @@ test('trendByDay groups records by local day and skips unreadable dates', () => 
 
 test('replayCard builds per-ship totals, solo and division, and records from battles', () => {
   const c = C.replayCard([
-    { date: '2026-12-01T20:00:00', ship: 7, win: true, damage: 90000, kills: 2, survived: true, div: 0, shells: 100, hits: 30 },
-    { date: '2026-12-02T20:00:00', ship: 7, win: false, damage: 30000, kills: 0, survived: false, div: 1, shells: 50, hits: 10 },
-    { date: '2026-11-30T20:00:00', ship: 9, win: true, damage: 120000, kills: 1, survived: true, div: 0 },
+    { date: '2026-12-01T20:00:00', ship: 7, result: 'win', damage: 90000, kills: 2, survived: true, div: 0, shells: 100, hits: 30 },
+    { date: '2026-12-02T20:00:00', ship: 7, result: 'loss', damage: 30000, kills: 0, survived: false, div: 1, shells: 50, hits: 10 },
+    { date: '2026-11-30T20:00:00', ship: 9, result: 'win', damage: 120000, kills: 1, survived: true, div: 0 },
   ]);
-  assert.deepEqual(c.totals, [3, 2, 240000, 3, 0, 2]);
+  assert.deepEqual(c.totals, [3, 2, 240000, 3, 0, 2, 2, 1, 0]);
   const a = c.ships.find(s => s.id === 7);
-  assert.deepEqual(a.all, [2, 1, 120000, 2, 0, 1]);
-  assert.deepEqual(a.solo, [1, 1, 90000, 2, 0, 1]);
-  assert.deepEqual(a.div, [1, 0, 30000, 0, 0, 0]);
+  assert.deepEqual(a.all, [2, 1, 120000, 2, 0, 1, 1, 1, 0]);
+  assert.deepEqual(a.solo, [1, 1, 90000, 2, 0, 1, 1, 0, 0]);
+  assert.deepEqual(a.div, [1, 0, 30000, 0, 0, 0, 0, 1, 0]);
   assert.deepEqual(a.x, [0, 90000, 2, 0, 40, 150, 0, 0]);
   assert.equal(a.last, Math.round(Date.parse('2026-12-02T20:00:00') / 1000));
   assert.equal(c.last, a.last);
@@ -492,6 +939,12 @@ test('shipTable adds battles up by ship and counts what was fitted', () => {
   assert.deepEqual([few.lead, few.miss, few.broad], [null, null, null], 'too few salvos or hits to say');
 });
 
+test('shipTable counts the recorder’s battles with no result as the other views do', () => {
+  const row = o => Object.assign({ si: 'X', me: 1, w: 1, dmg: 90000, k: 1 }, o);
+  const t = C.shipTable([{ ps: [row()] }, { ps: [row({ w: null, sv: 0, dmg: 30000 }), { si: 'X', w: null, dmg: null }] }], {})[0];
+  assert.equal(t.n, 3); close(t.win, 135 / 2); assert.equal(t.dmg, 60000, 'another player’s, with nothing recorded, is left out');
+});
+
 test('shipTable keeps who sailed each ship, newest battle first', () => {
   const recs = [
     { id: 'a', d: '2026-05-20T10:00:00', ps: [{ si: 'X', nm: 'Recorder', me: 1, tm: 1, w: 1, dmg: 90000, k: 2 }, { si: 'X', nm: 'Rival', tm: 0, w: 0, dmg: null }] },
@@ -590,6 +1043,32 @@ test('matchContribution adds the toolkit\'s parts and says why there is none', (
   assert.equal(C.matchContribution(players[0], ctx, new Map(), opt).total, undefined);
   close(C.spotScore(2), 1750); close(C.spotScore(7 / 3), 2450);
 });
+test('mcKept works a battle\'s MC out again with the averages of the day, the same figure as matchContribution\'s', () => {
+  const res = (dmg, kills, extra) => Object.assign({ dmg, kills, pot: 900000, spot: 20000, ssd: 0.3 }, extra);
+  const players = [
+    { e: 1, team: 0, cls: 'CA', hp: 40000, ship: 7, res: res(83417, 2, { vs: [[4, 21000, 0, 0, 0, 0]], obj: { cp_neutral_capture: 1300 } }), cb: [[3, 0.4, 2]] },
+    { e: 2, team: 0, cls: 'BB', hp: 80000, ship: 8, res: res(61022, 0) },
+    { e: 3, team: 1, cls: 'BB', hp: 80000, ship: 8, res: res(48100, 1) },
+    { e: 4, team: 1, cls: 'DD', hp: 20000, ship: 9, res: res(30555, 1) },
+  ];
+  const ctx = C.mcContext(players), opt = { rated: true, ended: true, seen: 1 }, m = C.mcInputs(players[0], ctx, opt), kept = { ship: 7, mi: [m.w, m.k, m.rest] };
+  const day = f => new Map([[7, [71234.5 * f, 0.83 * f, 0.5]], [8, [80000, 0.7, 0.5]]]);
+  for (const f of [1, 0.93, 1.07, 0.5, 2]) {
+    const own = C.matchContribution(players[0], ctx, day(f), opt).total;
+    assert.ok(own > 0);
+    assert.equal(C.mcKept(JSON.parse(JSON.stringify(kept)), day(f)).mc, own, `averages times ${f}: the same figure, stored and read back`);
+  }
+  assert.notEqual(C.mcKept(kept, day(1)).mc, C.mcKept(kept, day(0.93)).mc, 'it follows the averages');
+  assert.deepEqual(C.mcKept(kept, new Map()), { mc: null, mce: null }, 'none without the ship\'s averages, as on the Scoreboard');
+  assert.deepEqual(C.mcKept(kept, null), { mc: null, mce: null });
+  assert.equal(C.matchContribution(players[0], ctx, new Map(), opt).none, '');
+  assert.match(C.mcInputs(players[0], ctx, { rated: true, ended: false }).none, /ended before/);
+  // without results: the estimate, with the averages of the day
+  const left = { ship: 7, cls: 'CA', damage: 20000, kills: 0, mx: { al: 300, mt: [7, 8, 8] } };
+  for (const f of [1, 0.93]) assert.deepEqual(C.mcKept(left, day(f)), { mc: null, mce: C.mcEstimate({ ship: 7, cls: 'CA', damage: 20000, kills: 0, alive: 300, mates: [7, 8, 8] }, day(f)) });
+  assert.ok(C.mcKept(left, day(1)).mce > 0);
+  assert.deepEqual(C.mcKept({ ship: 7, cls: 'CA', damage: 1 }, day(1)), { mc: null, mce: null }, 'an unrated battle has neither');
+});
 
 test('economics repeats the game client\'s credits and experience sums', () => {
   const eco = { prem: 2, init: { credits: 309633, credits_compensation: 0, credits_penalty: 0, exp: 1822, exp_penalty: 0 },
@@ -674,6 +1153,15 @@ test('sessionStats adds a session up overall and by ship', () => {
   assert.deepEqual(S.ships.map(x => [x.name, x.n, x.wr, x.dmg]), [['Alpha', 2, 50, 50000], ['Beta', 1, 100, 10000]]);
   assert.equal(S.ships[1].pr, null);
   assert.deepEqual([C.sessionStats([], exp).n, C.sessionStats([], exp).wr, C.sessionStats([], exp).best], [0, null, null]);
+});
+test('sessionStats counts a battle left early in MC, by its estimate, and one of another kind not at all', () => {
+  const S = C.sessionStats([
+    { ship: 7, shipName: 'Alpha', result: 'win', damage: 60000, kills: 2, rated: true, mc: 1500 },
+    { ship: 7, shipName: 'Alpha', result: null, survived: false, damage: 20000, kills: 0, rated: true, mc: null, mce: 300 },
+    { ship: 9, shipName: 'Beta', result: 'win', damage: 90000, kills: 5, rated: false, mc: null, mce: null },
+  ], new Map([[7, [50000, 1, 0.5]]]));
+  assert.deepEqual([S.mc, S.mcs], [900, { mc: 900, n: 2, est: 1, out: 0 }]);
+  assert.deepEqual(S.ships.map(x => [x.name, x.mc, x.mcs.est, x.mcs.out]), [['Alpha', 900, 1, 0], ['Beta', null, 0, 0]]);
 });
 
 test('replayQuery reads mc, mode and division', () => {
@@ -869,15 +1357,36 @@ test('heatBlur spreads a cell, heatTop ignores the few busiest, heatSquares give
   assert.equal(C.heatSquares(new Float64Array(N * N))[0], 0);
 });
 
-test('mcMean is the mean Match Contribution of the battles that have one, by mode and ship', () => {
-  const B = [{ ship: 1, mc: 1000, div: false }, { ship: 1, mc: 2000, div: true }, { ship: 2, mc: 600, div: false }, { ship: 2, mc: null, div: false }, null];
-  assert.deepEqual(C.mcMean(B), { mc: 1200, n: 3 });
-  assert.deepEqual(C.mcMean(B, 'solo'), { mc: 800, n: 2 });
-  assert.deepEqual(C.mcMean(B, 'div'), { mc: 2000, n: 1 });
-  assert.deepEqual(C.mcMean(B, 'all', new Set([2])), { mc: 600, n: 1 });
-  assert.deepEqual(C.mcMean(B, 'div', new Set([2])), { mc: null, n: 0 });
-  assert.deepEqual(C.mcMean(null), { mc: null, n: 0 });
+test('mcMean is the mean Match Contribution by mode and ship, with the estimate where a battle has none', () => {
+  const B = [{ ship: 1, mc: 1000, div: false }, { ship: 1, mc: 2000, div: true }, { ship: 2, mc: 600, div: false }, { ship: 2, mc: null, mce: 200, div: false }, { ship: 3, mc: null, mce: null, div: false }, null];
+  assert.deepEqual(C.mcMean(B), { mc: 950, n: 4, est: 1, out: 1 });
+  assert.deepEqual(C.mcMean(B, 'solo'), { mc: 600, n: 3, est: 1, out: 1 });
+  assert.deepEqual(C.mcMean(B, 'div'), { mc: 2000, n: 1, est: 0, out: 0 });
+  assert.deepEqual(C.mcMean(B, 'all', new Set([2])), { mc: 400, n: 2, est: 1, out: 0 });
+  assert.deepEqual(C.mcMean(B, 'all', new Set([3])), { mc: null, n: 0, est: 0, out: 1 });
+  assert.deepEqual(C.mcMean(B, 'div', new Set([2])), { mc: null, n: 0, est: 0, out: 0 });
+  assert.deepEqual(C.mcMean(null), { mc: null, n: 0, est: 0, out: 0 });
+  assert.deepEqual(C.mcSum([{ mc: 0, mce: 900 }]), { mc: 0, n: 1, est: 0, out: 0 }, 'its own MC comes first, also a zero');
   assert.deepEqual(['RandomBattle', 'pvp', 'RankedBattle', 'ranked', 'pve', ''].map(C.randomBattle), [true, true, false, false, false, false]);
+});
+test('mcEstimate stays near the MC of a battle with its results', () => {
+  // Two teams of twelve playing as their ships do on average, each class spotting and drawing fire as its players do.
+  const cls = ['DD', 'DD', 'DD', 'CA', 'CA', 'CA', 'CA', 'BB', 'BB', 'BB', 'BB', 'CV'], avg = { DD: 40000, CA: 60000, BB: 75000, CV: 70000 }, id = { DD: 1, CA: 2, BB: 3, CV: 4 };
+  const exp = new Map(Object.keys(id).map(c => [id[c], [avg[c], 1, 0.5]])), mates = cls.map(c => id[c]);
+  const game = part => [0, 1].flatMap(team => cls.map((c, i) => ({ e: team * 12 + i, team, cls: c, ship: id[c], hp: 50000, res: { dmg: avg[c] * part, kills: part, pot: c === 'DD' ? 400000 : 1200000, spot: (c === 'CA' || c === 'BB' ? 35000 : 75000) * part, ssd: (c === 'CA' || c === 'BB' ? 35 : 75) / 65 * part } })));
+  for (const [part, minutes, off] of [[1, 13, 130], [0.5, 8, 260]]) {
+    const P = game(part), ctx = C.mcContext(P);
+    for (const p of P.slice(0, 12)) {
+      const own = C.matchContribution(p, ctx, exp, { rated: true, ended: true }).total, est = C.mcEstimate({ ship: p.ship, cls: p.cls, damage: p.res.dmg, kills: p.res.kills, alive: minutes * 60, mates }, exp);
+      assert.ok(Math.abs(own - est) < off, `${p.cls} at ${part} of the average: ${own.toFixed(0)} against ${est.toFixed(0)}`);
+    }
+  }
+  const b = { ship: 3, cls: 'BB', damage: 75000, kills: 1, alive: 600, mates: [3, 3, 9] };                       // a mate without averages is left out
+  close(C.mcEstimate(b, exp), 550 + 150 + 100 + 5 * 10 + 230);
+  close(C.mcEstimate(Object.assign({}, b, { mates: [] }), exp), 1080);
+  close(C.mcEstimate(Object.assign({}, b, { damage: 0, kills: 0, alive: 0 }), exp), 100);
+  for (const x of [{ ship: 9 }, { cls: 'XX' }, { damage: null }, { alive: NaN }]) assert.equal(C.mcEstimate(Object.assign({}, b, x), exp), null);
+  assert.equal(C.mcEstimate(b, null), null);
 });
 
 test('rate and rateBattles read the extra per-ship totals and the battles they cover', () => {

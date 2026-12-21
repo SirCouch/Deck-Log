@@ -11,13 +11,31 @@
 'use strict';
 const MT = { arena: null, live: false, key: '', rows: new Map(), busy: false, error: null, seq: 0,
   scope: LS.get('mtScope', 'ship') === 'acct' ? 'acct' : 'ship', notes: {}, met: null, metJob: null,
-  pick: null, shut: false, side: '', saveT: 0 };        // pick: the name in the inspector (null: the player of this battle); shut: ✕ until the next pick
+  typed: new Map(), pick: null, shut: false, side: '', saveT: 0, noted: false, unmet: false };        // typed: see mtSaveNote; pick: the name in the inspector (null: the player of this battle); shut: ✕ until the next pick
 const mtId = name => state.region + ':' + String(name).toLowerCase();        // notes are kept per server and name
 const mtBot = name => /^:.*:$/.test(name);                                   // the game writes bots as :Name:
 const MT_CORE = CORE.concat(RATE).map(f => 'pvp.' + f).join(',');
 
+// The notes are written by hand, so they are read before anything is written over them, and one typed while
+// they could not be read joins them once they can (noteJoin). -> whether they are read.
+async function mtNotes() {
+  if (!MT.noted) try {
+    const notes = Object.assign({}, await DB.get('notes')), box = $('#mt-note');
+    for (const [k, [text, seen]] of MT.typed) {
+      const t = noteJoin(notes[k] || '', text, seen);
+      if (t) notes[k] = t; else delete notes[k];
+      MT.typed.set(k, [t, true]);
+      if (box && mtId(box.dataset.v) === k && t !== text) box.value = t;      // it goes on from the whole note
+    }
+    MT.notes = notes; MT.noted = true;
+  } catch (e) { /* the status bar says so, and DB stores no notes until then */ }
+  return MT.noted;
+}
 async function mtBoot() {
-  MT.notes = (await DB.get('notes')) || {};
+  const typed = LS.get('noteEdits', []);
+  if (Array.isArray(typed)) for (const x of typed) if (Array.isArray(x) && typeof x[0] === 'string' && Array.isArray(x[1]) && typeof x[1][0] === 'string') { MT.typed.set(x[0], [x[1][0], x[1][1] === true]); if (x[1][0]) MT.notes[x[0]] = x[1][0]; }
+  await mtNotes();
+  mtKeep();
   if (!DESK.arena) return;
   DESK.onArena(mtSet);
   try { mtSet(await DESK.arena()); } catch (e) { /* no replay folder yet */ }
@@ -84,14 +102,16 @@ function mtMet() {
     for (const r of RP.list) {
       const had = have.get(r.id);
       if (had && had.v === ROS_V) continue;
-      const a = await DB.read('rp:' + r.id).catch(() => null);
+      let a = await DB.read('rp:' + r.id).catch(() => null);
+      if (a === undefined) { await RP.storing; a = await DB.read('rp:' + r.id).catch(() => null); }      // in the list, and still being stored
       if (!rpKnown(a)) continue;
       const ros = rpRoster(a);
       have.set(r.id, ros); await DB.put('rp:ros:' + r.id, ros);
     }
     const live = new Set(RP.list.map(r => r.id));
+    MT.unmet = false;
     MT.met = metLog([...have].filter(([id]) => live.has(id)).map(([id, ros]) => Object.assign({ id }, ros)));
-  })().catch(() => { MT.met = new Map(); }).finally(() => { MT.metJob = null; if (state.view === 'match') render(); });
+  })().catch(() => { MT.met = new Map(); MT.unmet = true; }).finally(() => { MT.metJob = null; if (state.view === 'match') render(); });
   return MT.metJob;
 }
 
@@ -147,6 +167,7 @@ function mtLeft(a, rows) {
   const cls = classMeans(rows.map(x => ({ cls: x.s.y, ours: x.ours, v: x.pr })), Object.keys(CLS_ORDER)).filter(c => c.ours.v != null || c.theirs.v != null);
   const met = rows.filter(x => x.met).sort((x, y) => y.met.n - x.met.n || (x.met.last < y.met.last ? 1 : -1));
   const metList = MT.met == null ? '<p class="mt-quiet"><i class="spin"></i>Counting your analysed replays</p>'
+    : MT.unmet ? '<p class="mt-quiet">Your saved battles could not be read, so nobody can be listed.</p>'
     : !met.length ? `<p class="mt-quiet">${RP.list.length ? 'Nobody in this battle was in your analysed replays.' : 'Once battles are analysed, the players you have met before are listed here.'}</p>`
     : `<div class="mt-met">${met.map(x => `<button data-act="mt-pick" data-v="${esc(x.p.name)}"><span><b>${esc(x.p.name)}</b> <span class="${x.ours ? 'al' : 'en'}">${x.ours ? 'ally' : 'enemy'}</span></span><small>${mtTimes(x.met.n)} · ${esc(dayLabel(x.met.last.slice(0, 10)))}</small></button>`).join('')}</div>`;
   return `<div class="mt-l">
@@ -157,6 +178,7 @@ function mtLeft(a, rows) {
 }
 
 /* ---------- the middle: both teams ---------- */
+const MT_TAG = '<span class="mt-tag" title="You wrote a note on this player">note</span>';
 function mtTeam(label, list, ours, pick) {
   const M = mtMeans(list), bits = M.n ? [`average of ${int(M.n)}`, M.wr != null ? pct(M.wr) : '', M.pr != null ? 'PR ' + int(M.pr) : '', M.dr != null ? 'DR ' + int(M.dr) : ''].filter(Boolean) : [];
   const body = list.map(x => {
@@ -164,7 +186,7 @@ function mtTeam(label, list, ours, pick) {
     const cells = d ? `<td>${int(d.b)}</td><td>${wrCell(d.wr)}</td><td>${prChip(x.pr)}</td><td>${prChip(x.dr)}</td><td>${int(d.dmg)}</td><td class="wd">${dec(d.fr)}</td>`
       : `<td colspan="6" class="mt-none">${mtWhy(x) || dash}</td>`;
     return `<tr class="row${x.me ? ' me' : ''}" data-act="mt-pick" data-v="${esc(p.name)}" tabindex="0" aria-current="${x === pick}"${x.r.id ? ` title="Double-click to open ${esc(p.name)} in a tab"` : ''}>
-      <td class="mt-who"><span class="cls ${x.me ? 'self' : ours ? 'ally' : 'enemy'}">${esc(s.y)}</span><b>${esc(p.name)}</b>${x.note ? '<span class="mt-tag" title="You wrote a note on this player">note</span>' : ''}<small>${ROMAN[s.t] || ''} ${esc(s.n)}</small></td>
+      <td class="mt-who"><span class="cls ${x.me ? 'self' : ours ? 'ally' : 'enemy'}">${esc(s.y)}</span><b>${esc(p.name)}</b>${x.note ? MT_TAG : ''}<small>${ROMAN[s.t] || ''} ${esc(s.n)}</small></td>
       <td class="mt-ship"><span class="tier">${ROMAN[s.t] || ''}</span>${esc(s.n)}</td>${cells}<td>${x.met ? int(x.met.n) : `<span class="mt-q">${dash}</span>`}</td></tr>`;
   }).join('');
   return `<h2 class="mt-h ${ours ? 'al' : 'en'}">${label}<span>${bits.join(' · ')}</span></h2>
@@ -214,7 +236,7 @@ function mtSide() {
       return `<span class="${r.result === 'win' ? 'up' : r.result === 'loss' ? 'down' : ''}">${side}${res ? ', ' + res : ''}</span> · ${esc(dayLabel(g.d.slice(0, 10)))}`; };
     parts.push(sdSec(`Met ${mtTimes(x.met.n)}`, `<div class="mt-games">${games.map(o => `<button data-act="rp-open" data-v="${esc(o.r.id)}" title="Open this battle in a tab"><b>${esc(o.r.mapName || 'Battle')}</b><small>${said(o)}</small></button>`).join('')}</div>${x.met.n > games.length ? `<p class="sd-note">${plural(x.met.n - games.length, 'more battle')} not shown.</p>` : ''}`));
   }
-  if (!x.me) parts.push(`<section class="sd-sec"><label class="mt-nl" for="mt-note">Your note</label><textarea class="set-in mt-note" id="mt-note" data-v="${name}" rows="3" maxlength="200" placeholder="Something to remember about ${name}">${esc(x.note)}</textarea></section>`);
+  if (!x.me) parts.push(`<section class="sd-sec"><label class="mt-nl" for="mt-note">Your note</label><textarea class="set-in mt-note" id="mt-note" data-v="${name}" rows="3" maxlength="200" placeholder="Something to remember about ${name}">${esc(x.note)}</textarea>${MT.noted ? '' : '<p class="sd-note" id="mt-unread">Your notes could not be read from this computer. What you write here is kept and joins them once they can.</p>'}</section>`);
   parts.push(sdActs([r.id ? `<button class="btn" data-act="mt-open" data-id="${r.id}" data-nick="${name}">Open in a tab</button>` : '']));
   return { key: p.name, label: 'Player: ' + p.name, html: sdHead(name, sub, '', 'mt-x') + parts.join('') };
 }
@@ -242,10 +264,23 @@ function mtDraw() {
 }
 
 /* ---------- wiring ---------- */
+// MT.typed holds what was typed and is not stored yet: note key -> [text, whether the stored notes were read when it
+// was typed]. It is in localStorage as well, so a note typed while the notes cannot be read, or just before the
+// app is closed, is there at the next start. mtKeep stores it, and tries again until it could.
 function mtSaveNote(name, text) {
-  const k = mtId(name), t = String(text || '').trim().slice(0, 200);
+  const k = mtId(name), t = String(text || '').trim().slice(0, 1000);
   if (t) MT.notes[k] = t; else delete MT.notes[k];
-  clearTimeout(MT.saveT); MT.saveT = setTimeout(() => DB.set('notes', MT.notes), 300);
+  MT.typed.set(k, [t, MT.noted]); LS.set('noteEdits', [...MT.typed]);
+  clearTimeout(MT.saveT); MT.saveT = setTimeout(mtKeep, 300);
+}
+async function mtKeep() {
+  clearTimeout(MT.saveT);
+  if (!MT.typed.size) return;
+  const had = MT.noted, read = await mtNotes(), sent = [...MT.typed];
+  if (read && !had && state.view === 'match') render();
+  if (read && await DB.set('notes', MT.notes)) for (const [k, x] of sent) if (MT.typed.get(k) === x) MT.typed.delete(k);      // not one typed on since
+  LS.set('noteEdits', [...MT.typed]);
+  if (MT.typed.size) { clearTimeout(MT.saveT); MT.saveT = setTimeout(mtKeep, 15000); }
 }
 function mtPick(name) {
   MT.pick = name; MT.shut = false;
@@ -267,7 +302,12 @@ document.addEventListener('dblclick', e => {
   if (x && x.id) openPlayer(state.region, x.id, t.dataset.v);
 });
 document.addEventListener('input', e => { if (e.target.id === 'mt-note') mtSaveNote(e.target.dataset.v, e.target.value); });
-document.addEventListener('change', e => { if (e.target.id === 'mt-note' && state.view === 'match') render(); });       // the note mark in the table
+// The box is left: the note's mark in the table. Only that, since the click that left it may be on a row, and is lost when the table is drawn again under it.
+document.addEventListener('change', e => {
+  if (e.target.id !== 'mt-note' || state.view !== 'match') return;
+  const who = [...app.querySelectorAll('tr[data-act="mt-pick"]')].find(tr => tr.dataset.v === e.target.dataset.v), tag = who && who.querySelector('.mt-tag'), note = !!MT.notes[mtId(e.target.dataset.v)];
+  if (tag && !note) tag.remove(); else if (who && note && !tag) who.querySelector('.mt-who b').insertAdjacentHTML('afterend', MT_TAG);
+});
 document.addEventListener('keydown', e => {
   if (e.target.id !== 'mt-note') return;
   e.stopPropagation();                                       // the tab shortcuts leave the box alone

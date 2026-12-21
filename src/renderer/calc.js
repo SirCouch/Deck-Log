@@ -19,18 +19,21 @@ const PR_BANDS = [
 ];
 const WR_STEPS = [0, 47, 49, 52, 54, 56, 60, 65];
 
-// Battle totals travel as [battles, wins, damage, frags, xp, survived].
+// Battle totals travel as [battles, wins, damage, frags, xp, survived]. Totals of recorded battles go on with
+// [won, lost, no result] (battleTotals): their wins hold the part of a win that a battle with no result counts
+// as, which is right for a win rate and wrong as a number of wins.
 const CORE = ['battles', 'wins', 'damage_dealt', 'frags', 'xp', 'survived_battles'];
 const Z = () => [0, 0, 0, 0, 0, 0];
 const core = o => o ? CORE.map(k => +o[k] || 0) : Z();
-const add = (a, b) => { for (let i = 0; i < 6; i++) a[i] += b[i]; return a; };
-const sub = (a, b) => a.map((v, i) => v - (b ? b[i] : 0));
+const add = (a, b) => { for (let i = 0; i < b.length; i++) a[i] = (a[i] || 0) + b[i]; return a; };
+const sub = (a, b) => a.map((v, i) => v - ((b && b[i]) || 0));
 
+// w, l and open are how many were won, lost and have no result; from Wargaming's totals a draw is among the lost.
 function derive(s) {
   const b = s[0];
   if (!b) return { b: 0 };
-  const deaths = b - s[5];
-  return { b, w: s[1], wr: s[1] / b * 100, dmg: s[2] / b, fr: s[3] / b, xp: s[4] / b, sv: s[5] / b * 100, kd: deaths > 0 ? s[3] / deaths : null };
+  const deaths = b - s[5], own = s.length > 6;
+  return { b, w: own ? s[6] : s[1], l: own ? s[7] : b - s[1], open: own ? s[8] : 0, wr: s[1] / b * 100, dmg: s[2] / b, fr: s[3] / b, xp: s[4] / b, sv: s[5] / b * 100, kd: deaths > 0 ? s[3] / deaths : null };
 }
 function bandOf(pr) { let i = 0; while (i < 7 && pr >= PR_BANDS[i + 1].min) i++; return i; }
 function wrBand(wr) { let i = 0; while (i < 7 && wr >= WR_STEPS[i + 1]) i++; return i; }
@@ -52,6 +55,11 @@ function parseExpected(raw) {
 }
 // items: [{id, s}] where s = [battles, wins, damage, frags, ...]; ships without expected values are skipped.
 function prFrom(expected, items) {
+  const s = prSplit(expected, items);
+  return s ? s.pr : null;
+}
+// The same with its three parts: { pr, d, f, w }, the points from damage, kills and wins; null as prFrom.
+function prSplit(expected, items) {
   if (!expected) return null;
   let eD = 0, eF = 0, eW = 0, aD = 0, aF = 0, aW = 0;
   for (const it of items) {
@@ -61,10 +69,79 @@ function prFrom(expected, items) {
     aW += it.s[1]; aD += it.s[2]; aF += it.s[3];
   }
   if (!eD || !eF || !eW) return null;
-  const nD = Math.max(0, (aD / eD - 0.4) / 0.6);
-  const nF = Math.max(0, (aF / eF - 0.1) / 0.9);
-  const nW = Math.max(0, (aW / eW - 0.7) / 0.3);
-  return 700 * nD + 300 * nF + 150 * nW;
+  const d = 700 * Math.max(0, (aD / eD - 0.4) / 0.6);
+  const f = 300 * Math.max(0, (aF / eF - 0.1) / 0.9);
+  const w = 150 * Math.max(0, (aW / eW - 0.7) / 0.3);
+  return { pr: d + f + w, d, f, w };
+}
+
+/* ---------- recorded battles added up: one rule for every screen ---------- */
+// Formats 3 and 4 called a battle that was still running when the recording stopped a draw (winner -2;
+// a real draw is -1). -> the battle's meta with no result then, as newer formats have it, else as it is.
+const openMeta = m => (m && m.result === 'draw' && m.winner < -1 ? Object.assign({}, m, { result: null, winner: null }) : m);
+// A battle has no result when the player left it, nearly always after being sunk, and the replay read did not have the result yet
+// (the game adds it to the file when the battle ends, if it is still running; the app then reads the battle again, rpLate).
+// Leaving those out drops a player's worst battles, and calling them lost counts some the team went on
+// to win, so each counts as the part of a win it is worth on average. 0.35 is how often the team of a
+// player who was sunk won: 1,062 of 3,003 other players in 196 Random battles. A ship still afloat says
+// nothing either way.
+const OPEN_WIN = { sunk: 0.35, afloat: 0.5 };
+
+// A battle read again (another engine, corrected parser data, the result added to its replay) replaces the stored reading only
+// when that loses nothing the replay can vouch for. old: the stored summary; neu: the new one (format 12 or later), which carries
+// what the replay itself recorded of the figures its results screen gives: the kill feed (deaths), the recorder's damage as
+// their client counted it (meta.dc) and the winner as the battle announced it (meta.bw). -> '' when the new reading may take
+// the old one's place, else what it would change, in words. The new one may when it changes none of the players, their kills
+// and damage or the result; else only when it agrees with the replay's record better than the old one: parser data with two
+// names swapped moves one figure into another's place, and the engine refuses (check_evidence) only what is far out.
+function readingKeep(old, neu) {
+  const om = openMeta(old.meta || {}), nm = neu.meta || {}, P = new Map((neu.players || []).map(p => [p.e, p]));
+  const lost = (old.players || []).filter(p => !P.has(p.e)).length;
+  if (lost) return `${lost === 1 ? 'a player' : `${lost} players`} fewer`;
+  const both = (old.players || []).filter(p => p.res), gone = both.filter(p => !P.get(p.e).res).length;
+  if (gone) return `the results of ${gone === 1 ? 'a player' : `${gone} players`} lost`;
+  const kills = both.filter(p => p.res.kills !== P.get(p.e).res.kills).length, dmg = both.filter(p => p.res.dmg !== P.get(p.e).res.dmg).length;
+  const result = !!om.result && om.result !== nm.result;
+  if (!kills && !dmg && !result) return '';
+  const team = new Map((neu.players || []).map(p => [p.e, p.team])), sank = new Map(), ended = nm.ended != null;
+  for (const d of neu.deaths || []) if (team.has(d[1]) && team.has(d[2]) && team.get(d[1]) !== team.get(d[2])) sank.set(d[2], (sank.get(d[2]) || 0) + 1);
+  const said = typeof nm.bw === 'number' && nm.bw >= -1 ? (nm.bw === nm.myTeam ? 'win' : nm.bw < 0 ? 'draw' : 'loss') : null;
+  const misses = (s, m) => {
+    let n = 0;
+    for (const p of s.players || []) {
+      if (!p.res) continue;
+      const f = sank.get(p.e) || 0;
+      if (p.res.kills < f || (ended && p.res.kills !== f)) n++;
+      if (p.e === nm.me && typeof nm.dc === 'number' && nm.dc >= 1000 && (p.res.dmg < nm.dc * 0.98 - 500 || (ended && p.res.dmg > nm.dc * 1.02 + 500))) n++;
+    }
+    return n + (said && m.result && m.result !== said ? 1 : 0);
+  };
+  if (misses(old, om) > misses(neu, nm)) return '';
+  const say = (n, what) => `the ${what} of ${n === 1 ? 'a player' : `${n} players`}`;
+  return [kills && say(kills, 'kills'), dmg && say(dmg, 'damage'), result && 'the result'].filter(Boolean).join(', ');
+}
+const winShare = b => (b.result ? (b.result === 'win' ? 1 : 0) : b.survived ? OPEN_WIN.afloat : OPEN_WIN.sunk);
+// One recorded battle, { result, survived, damage, kills }, as totals.
+const battleTotals = r => [1, winShare(r), +r.damage || 0, +r.kills || 0, 0, r.survived ? 1 : 0, r.result === 'win' ? 1 : 0, r.result === 'loss' ? 1 : 0, r.result ? 0 : 1];
+// battles: [{ ship (id), result, survived, damage, kills, rated }]. -> { n, w, l, open, wr, pr }: how many,
+// won, lost and with no result; the win rate (null when no battle has a result); and prSplit of the Random
+// and Ranked ones (rated not false or 0), pooled by ship as the player card pools them. Every figure of
+// PR or win rate from replays comes from here or, for a card, from battleTotals.
+function battleSum(battles, expected) {
+  const by = new Map(), t = { n: battles.length, w: 0, l: 0, open: 0, wr: null, pr: null };
+  let wins = 0;
+  for (const b of battles) {
+    const share = winShare(b);
+    wins += share;
+    if (!b.result) t.open++; else if (b.result === 'win') t.w++; else if (b.result === 'loss') t.l++;
+    if (b.rated === false || b.rated === 0 || b.ship == null || b.damage == null) continue;
+    const s = by.get(b.ship) || [0, 0, 0, 0];
+    s[0]++; s[1] += share; s[2] += b.damage; s[3] += b.kills || 0;
+    by.set(b.ship, s);
+  }
+  if (t.n > t.open) t.wr = wins / t.n * 100;
+  t.pr = prSplit(expected, [...by].map(([id, s]) => ({ id, s })));
+  return t;
 }
 
 /* ---------- Deck Rating: a rating in the manner of WN8, the player's own performance first ---------- */
@@ -129,22 +206,14 @@ function drFrom(expected, extra, items) {
 }
 
 /* ---------- daily history and sessions ---------- */
-// account/statsbydate responses -> [{date, s}] oldest first, one entry per day.
-function normDays(responses, id) {
-  const seen = new Map();
-  for (const r of responses) {
-    const pvp = r && r.data && r.data[id] && r.data[id].pvp;
-    if (!pvp) continue;
-    const list = (pvp.battles !== undefined) ? [pvp] : Object.entries(pvp).map(([k, v]) => v && Object.assign({ date: k }, v));
-    for (const e of list) if (e && e.battles != null && e.date) seen.set(String(e.date), core(e));
-  }
-  return [...seen].map(([date, s]) => ({ date, s })).sort((a, b) => a.date < b.date ? -1 : 1);
-}
-// Wargaming keeps about four weeks of daily totals, so the page keeps its own copy and adds to it.
-// hist: { days: [{date, s}] oldest first, spans: [[from, to]] }. A span is a stretch of days the
-// history covers without a hole; `span` is the stretch the fresh `days` were asked for (or null when
-// part of the request failed). Fresh days replace stored ones of the same date.
+// Wargaming's API gives a player's totals as they are now and nothing about past days: account/statsbydate, which
+// did, answers METHOD_NOT_FOUND on every server (found on 19 December 2026). So the history is Deck Log's own, made
+// of readings: the career totals each time the player is loaded.
+// hist: { days: [{date, s}] oldest first, spans: [[from, to]] }. A day holds the totals at its end; a span is a
+// stretch of days for which those are known. Histories saved while Wargaming still gave the days have the same shape.
+const ymdAt = ms => new Date(ms).toISOString().slice(0, 10).replace(/-/g, '');
 const ymdNext = s => new Date(ymdDate(s).getTime() + DAY).toISOString().slice(0, 10).replace(/-/g, '');
+// Days and a stretch of days added to a history. A fresh day replaces a stored one of the same date.
 function mergeHistory(hist, days, span) {
   const by = new Map();
   for (const d of (hist && hist.days) || []) by.set(d.date, d.s);
@@ -155,6 +224,23 @@ function mergeHistory(hist, days, span) {
     if (last && sp[0] <= ymdNext(last[1])) { if (sp[1] > last[1]) last[1] = sp[1]; } else spans.push(sp);
   }
   return { days: [...by].map(([date, s]) => ({ date, s })).sort((a, b) => a.date < b.date ? -1 : 1), spans };
+}
+// One reading added to a history: s the career totals, at when they were read, last the player's last battle (ms, or 0
+// when not known). Nothing was played after that battle, so the totals stood from its day to the day of the reading,
+// and the battles go on its day however much later Deck Log looked. A reading of no battles at all, or of fewer than a
+// day already has (an older answer come late), says nothing about any day and changes nothing.
+function addReading(hist, { s, at, last }) {
+  const h = { days: (hist && hist.days) || [], spans: (hist && hist.spans) || [] }, to = ymdAt(at), from = last > 0 && last < at ? ymdAt(last) : to;
+  if (!(s[0] > 0) || h.days.some(d => d.s[0] > s[0])) return h;
+  return mergeHistory({ days: h.days.filter(d => d.date < from), spans: h.spans }, [{ date: from, s: s.slice() }], [from, to]);
+}
+// The days from before there were readings, from the snapshots of a player's totals kept for sessions ([{ t, tot }]),
+// each a reading of the day it was taken. Days the history has already stay as they are. A snapshot adds up the ships
+// listed; gap is what the career has beyond them.
+function historyFromSnaps(hist, snaps, gap) {
+  const had = (hist && hist.spans) || [], old = snaps.filter(x => x.tot[0] > 0).sort((a, b) => a.t - b.t).reduce((h, x) => addReading(h, { s: add(gap.slice(), x.tot), at: x.t, last: 0 }), null) || { days: [], spans: [] };
+  const days = old.days.filter(d => !had.some(x => x[0] <= d.date && d.date <= x[1]));
+  return mergeHistory({ days, spans: old.spans.concat(had) }, hist && hist.days, null);
 }
 // The session starts after the most recent gap of 4+ hours between snapshots.
 function defaultBase(bases, now) {
@@ -184,7 +270,7 @@ function recentModel(p) {
   const periods = [];
   for (const [n, label] of RECENT_PERIODS) {
     const b = baseAt(n);
-    if (b) periods.push({ label, days: n, from: b.date, s: sub(cur, b.s), before: b.s });
+    if (b && cur[0] >= b.s[0]) periods.push({ label, days: n, from: b.date, s: sub(cur, b.s), before: b.s });
   }
   if (days.length && (!periods.length || days[0].date < periods[periods.length - 1].from)) {
     periods.push({ label: 'Since ' + ymdLabel(days[0].date), from: days[0].date, s: sub(cur, days[0].s), before: days[0].s });
@@ -192,7 +278,7 @@ function recentModel(p) {
   return { acts, periods, days };
 }
 // The same model from battles recorded in replays, with no Wargaming history involved.
-// recs: [{ date: 'YYYY-MM-DDTHH:MM:SS' local time, win, damage, kills, survived }]. Days are
+// recs: [{ date: 'YYYY-MM-DDTHH:MM:SS' local time, win (winShare), damage, kills, survived }]. Days are
 // Wargaming's (UTC), so the two sources line up. A period is compared with the replays before it,
 // and is left out when no replay is older than its first day (the replays do not reach back that
 // far). XP is not counted: a replay holds it only when the player stayed for the results.
@@ -201,7 +287,7 @@ function replayModel(recs, now = Date.now()) {
   for (const r of recs) {
     const ms = Date.parse(r.date);
     if (!Number.isFinite(ms)) continue;
-    const s = [1, r.win ? 1 : 0, +r.damage || 0, +r.kills || 0, 0, r.survived ? 1 : 0], date = key(ms);
+    const s = battleTotals(r), date = key(ms);
     rows.push({ date, s });
     acts.set(date, acts.has(date) ? add(acts.get(date), s) : s.slice());
   }
@@ -219,14 +305,14 @@ function replayModel(recs, now = Date.now()) {
   return { acts, periods, days: [{ date: key(ymdDate(first).getTime() - DAY), s: Z() }], replay: true };
 }
 // A player card counted from replays alone, in the shape fetchPlayer returns: totals, per-ship totals
-// (all, solo, division), the extras the ship breakdown shows, and records. battles: [{ date, ship, win,
+// (all, solo, division), the extras the ship breakdown shows, and records. battles: [{ date, ship, win (winShare),
 // damage, kills, survived, div, shells, hits }]. XP stays zero: a replay has it only now and then.
 function replayCard(battles) {
   const by = new Map(), totals = Z();
   let last = 0, topDmg = null, topKills = null;
   for (const r of battles) {
     const ms = Date.parse(r.date), at = Number.isFinite(ms) ? Math.round(ms / 1000) : 0;
-    const s = [1, r.win ? 1 : 0, +r.damage || 0, +r.kills || 0, 0, r.survived ? 1 : 0];
+    const s = battleTotals(r);
     if (!by.has(r.ship)) by.set(r.ship, { id: r.ship, last: 0, all: Z(), solo: Z(), div: Z(), x: [0, 0, 0, 0, 0, 0, 0, 0] });
     const g = by.get(r.ship);
     add(g.all, s); add(r.div ? g.div : g.solo, s); add(totals, s);
@@ -238,17 +324,58 @@ function replayCard(battles) {
   }
   return { totals, ships: [...by.values()], last, records: [topDmg, topKills].filter(r => r && r[1]) };
 }
-// How a period compares with the battles before it, per measure: { diff, was, dir } where dir is 1
-// (better), -1 (worse) or 0 (within 1 point of win rate or survival, 2% of damage or XP, 0.03 kills).
-// Null for every measure when the period has fewer than `min` battles or nothing came before it.
-function periodChange(s, before, min = 10) {
-  const a = derive(s), b = derive(before || Z()), out = {};
-  for (const k of ['wr', 'dmg', 'fr', 'xp', 'sv']) {
-    if (!(a.b >= min) || !b.b) { out[k] = null; continue; }
-    const diff = a[k] - b[k], tol = k === 'dmg' || k === 'xp' ? b[k] * 0.02 : k === 'fr' ? 0.03 : 1;
-    out[k] = { diff, was: b[k], dir: diff > tol ? 1 : diff < -tol ? -1 : 0 };
-  }
+// How each period of a model (recentModel, replayModel) compares with the battles before it, per measure: { diff, was,
+// dir, blind }, null where the period has fewer than `min` battles or nothing came before it. dir is 1 (better) or -1
+// (worse) only when chance alone would seldom give such a difference, else 0. Only days' totals are known here, so days
+// are what is counted: how much their averages differ, and how alike the battles of one day are (LIKE_AT), tells how far
+// a period can be off by luck. A win or a survival is a yes or a no, which says by itself how much battles differ. blind:
+// too few days to tell. Every mark of the table is tested together (holmTest), as in Targets & compare.
+const CHANGE_KEYS = [['wr', 1, true], ['dmg', 2], ['fr', 3], ['xp', 4], ['sv', 5, true]];      // the figure, its place in the totals, and whether it is a share
+function periodChanges(m, min = 10) {
+  const days = [...m.acts].filter(d => d[1][0] > 0), tests = [], alike = l => l.reduce((t, n) => t + n * n, 0) / l.reduce((t, n) => t + n, 0);
+  const out = m.periods.map(p => {
+    const a = derive(p.s), b = derive(p.before || Z()), c = {}, isIn = d => d[0] > p.from, sets = [days.filter(isIn), days.filter(d => !isIn(d))];
+    const size = sets.map(l => (l.length ? alike(l.map(d => d[1][0])) : 0)), same = [Math.min(a.b, size[0] || a.b), Math.min(b.b, size[1] || size[0] || 1)];      // battles of the same day as a battle, itself included
+    for (const [k, i, share] of CHANGE_KEYS) {
+      if (!(a.b >= min) || !b.b) { c[k] = null; continue; }
+      const g = c[k] = { diff: a[k] - b[k], was: b[k], dir: 0, blind: false };
+      const q = b[k] / 100, S = daySpread(sets.map(l => l.map(d => [d[1][0], d[1][i]])), share ? q * (1 - q) : 0);
+      if (!S) continue;
+      if (S.df < DAYS_MIN) { g.blind = true; continue; }
+      const vs = S.vars.map((v, j) => v * ((1 + LIKE_AT[j] * (same[0] - 1)) / a.b + (1 + LIKE_AT[j] * (same[1] - 1)) / b.b));
+      g.p = chanceOf(Math.abs(g.diff) / (share ? 100 : 1), vs, S.w, share ? a.b - 1 : S.df);
+      tests.push(g);
+    }
+    return c;
+  });
+  holmTest(tests, g => { g.dir = Math.sign(g.diff); });
   return out;
+}
+// How much battles differ, from the days of one or more sets, each day [battles, their total]: { vars (the variance of
+// one battle for each of LIKE_AT), w (how well each fits, adding up to 1), df (days, less one for each set) }. known: that
+// variance when it is known beforehand. null when the days are all alike. A set's own average is taken out first.
+function daySpread(sets, known) {
+  let df = 0;
+  const fits = LIKE_AT.map(rho => {
+    let sum = 0, det = 0; df = 0;
+    for (const days of sets) {
+      let a = 0, b = 0;
+      for (const [n, t] of days) { const v = (1 + (n - 1) * rho) / n; a += t / n / v; b += 1 / v; det += Math.log(v); }
+      if (!days.length) continue;
+      for (const [n, t] of days) sum += (t / n - a / b) ** 2 * n / (1 + (n - 1) * rho);
+      det += Math.log(b); df += days.length - 1;
+    }
+    return { v: known || (df ? sum / df : 0), fit: -(det + (known ? sum / known : df * Math.log(sum || 1))) / 2 };
+  });
+  if (!known && !(fits[0].v > 1e-18) && df >= DAYS_MIN) return null;
+  const top = Math.max(...fits.map(x => x.fit)), w = fits.map(x => Math.exp(x.fit - top)), all = w.reduce((t, v) => t + v, 0);
+  return { vars: fits.map(x => x.v), w: w.map(v => v / all), df };
+}
+// Holm's test over several comparisons, each with its p: clear(g) is called for those that differ by more than chance,
+// so that even one false mark among all of them is a chance of about 1 in 20.
+function holmTest(list, clear) {
+  const order = list.slice().sort((x, y) => x.p - y.p);
+  for (let k = 0; k < order.length && order[k].p <= 0.05 / (order.length - k); k++) clear(order[k]);
 }
 
 /* ---------- the player tab's small figures ---------- */
@@ -326,20 +453,82 @@ function landBetween(land, size, a, b) {
 //   near, nearN     sum and count of distance samples (km) to the nearest spotted enemy
 //   cover, coverN   samples with an island between the ship and that enemy, and samples checked
 //   push            average push toward the enemy spawn, % (or null)
+// and from version 5, for the Targets view:
+//   ship, rated     the ship's id; 1 for a Random or Ranked battle (Personal Rating counts only those)
+//   up, sk          the upgrade in each slot ('' empty) and the captain skills, or null when not recorded
+//   alive           seconds from the start until sunk, or to the end
+//   vol, t1st, sh5, idle, rband    from gunTempo: volleys, first shot, shells in the first five minutes,
+//                   time waited beyond 30 s between volleys, [AP shells, AP hits, HE shells, HE hits] per RBANDS
+//   rib, rdF, heals from resultBits: ribbons, fire and flooding taken, repair parties used and carried
 // Per-salvo values are kept so a period's typical value is the median of all its salvos.
 const TREND_PERIODS = [[1, 'Last 24 hours'], [7, 'Last 7 days'], [14, 'Last 14 days'], [30, 'Last 30 days'], [0, 'All analysed battles']];
 const median = a => { if (!a.length) return null; const s = a.slice().sort((x, y) => x - y), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
 
-function trendStats(recs) {
+// The range bands of the Targets view, km, and its volleys: salvos less than VOLLEY_GAP s after the one
+// before are one volley, the turrets of one broadside firing a moment apart.
+const RBANDS = [[0, 14], [14, 18], [18, 22], [22, Infinity]];
+const VOLLEY_GAP = 2.5;
+// One ship's main-battery fire in a battle: salvos { t, n, hits, ap, rng (m) } and the battle's start (s).
+// -> { vol, t1st (s from the start to the first volley, null when it never fired), sh5 (shells in the
+// first five minutes), idle (s waited beyond 30 s between volleys), rband ([AP shells, AP hits, HE shells,
+// HE hits] per band; salvos with no range are left out) }.
+function gunTempo(salvos, start) {
+  const S = salvos.slice().sort((a, b) => a.t - b.t), vols = [], rband = RBANDS.map(() => [0, 0, 0, 0]);
+  let last = -Infinity, sh5 = 0;
+  for (const s of S) {
+    if (s.t - last > VOLLEY_GAP) vols.push(s.t);
+    last = s.t;
+    if (s.t - start < 300) sh5 += s.n || 0;
+    if (s.rng == null) continue;
+    const i = RBANDS.findIndex(([lo, hi]) => s.rng / 1000 >= lo && s.rng / 1000 < hi);
+    if (i < 0) continue;
+    const j = s.ap ? 0 : 2;
+    rband[i][j] += s.n || 0; rband[i][j + 1] += s.hits || 0;
+  }
+  let idle = 0;
+  for (let i = 1; i < vols.length; i++) idle += Math.max(0, vols[i] - vols[i - 1] - 30);
+  return { vol: vols.length, t1st: vols.length ? Math.round(vols[0] - start) : null, sh5, idle: Math.round(idle), rband };
+}
+// From a player's results screen (p.res, format 5 on) and charges (p.cn, format 7 on), and the battle's
+// consumables [t, ship, name, s]: rib [main-battery hits, penetrations, citadels, overpenetrations,
+// ricochets], rdF [fire and flooding damage taken, all damage taken], heals [repair parties used,
+// carried]. Each null when the summary does not have it; heals null too for a ship with no repair party.
+function resultBits(p, cons) {
+  const rib = p.res && p.res.rib, rd = p.res && p.res.rd, carried = p.cn && p.cn.regenCrew;
+  return {
+    rib: rib ? [rib.MAIN_CALIBER || 0, rib.MAIN_CALIBER_PENETRATION || 0, rib.CITADEL || 0, rib.MAIN_CALIBER_OVER_PENETRATION || 0, rib.MAIN_CALIBER_RICOCHET || 0] : null,
+    rdF: rd ? [(rd.fire || 0) + (rd.flood || 0), Object.values(rd).reduce((t, v) => t + (+v || 0), 0)] : null,
+    heals: carried > 0 ? [(cons || []).filter(c => c[1] === p.e && c[2] === 'regenCrew').length, carried] : null,
+  };
+}
+// expected (parseExpected's map) is needed only for the Personal Rating, pr and its parts prD, prF, prW.
+function trendStats(recs, expected) {
   const n = recs.length, tot = f => recs.reduce((t, r) => t + (f(r) || 0), 0), all = k => recs.flatMap(r => r[k] || []);
   const ratio = (a, b) => b ? a / b * 100 : null, mid = a => a.length >= 5 ? median(a) : null;     // a median needs 5 salvos
+  const has = k => recs.filter(r => r[k] != null), mean = (list, f) => list.length ? list.reduce((t, r) => t + f(r), 0) / list.length : null;
+  const sums = battleSum(recs, expected), pr = sums.pr;
+  const timed = has('alive'), fired = recs.filter(r => r.vol > 0 && r.damage != null), ribs = has('rib'), healed = recs.filter(r => !r.survived && r.heals);
+  const rb = RBANDS.map((_, i) => [0, 1, 2, 3].map(j => tot(r => r.rband && r.rband[i] && r.rband[i][j]))), bandShells = rb.reduce((t, b) => t + b[0] + b[2], 0);
+  const rib = [0, 1, 2, 3, 4].map(i => tot(r => r.rib && r.rib[i]));
+  const targets = {
+    pr: pr ? pr.pr : null, prD: pr ? pr.d : null, prF: pr ? pr.f : null, prW: pr ? pr.w : null,
+    frags: n ? tot(r => r.kills) / n : null,
+    diedEarly: ratio(timed.filter(r => !r.survived && r.alive < 540).length, timed.length),
+    volleys: mean(has('vol'), r => r.vol), dmgPerVolley: fired.length ? fired.reduce((t, r) => t + r.damage, 0) / fired.reduce((t, r) => t + r.vol, 0) : null,
+    firstShot: median(has('t1st').map(r => r.t1st)), sh5: mean(has('sh5'), r => r.sh5), idle: mean(has('idle'), r => r.idle),
+    heShare: ratio(rb.reduce((t, b) => t + b[2], 0), bandShells),
+    rband: rb.map(([as, ah, hs, hh]) => ({ shells: as + hs, hits: ah + hh, rate: ratio(ah + hh, as + hs), apShells: as, apHits: ah, apRate: ratio(ah, as), heShells: hs, heHits: hh, heRate: ratio(hh, hs), share: ratio(as + hs, bandShells) })),
+    citsPer: ribs.length ? rib[2] / ribs.length : null, penRate: ratio(rib[1], rib[0]), overpenRate: ratio(rib[3], rib[0]), ricRate: ratio(rib[4], rib[0]),
+    fireIn: ratio(tot(r => r.rdF && r.rdF[0]), tot(r => r.rdF && r.rdF[1])),
+    unusedHeals: mean(healed, r => Math.max(0, r.heals[1] - r.heals[0])),
+  };
   const shells = tot(r => r.shells), withDamage = recs.filter(r => r.damage != null);
   const taken = [0, 1, 2].map(i => tot(r => r.taken && r.taken[i])), takenN = taken[0] + taken[1] + taken[2];
   const ap = [0, 1, 2].map(i => [0, 1, 2].map(j => tot(r => r.ap && r.ap[i] && r.ap[i][j])));
   const apN = ap.reduce((t, g) => t + g[0] + g[1] + g[2], 0), apBroad = ap[2][0] + ap[2][1] + ap[2][2];
   const steady = all('steady'), turn = all('turn'), push = recs.filter(r => r.push != null), nearN = tot(r => r.nearN);
   return {
-    n, winRate: ratio(recs.filter(r => r.result === 'win').length, recs.filter(r => r.result != null).length),   // left before the end: no result
+    n, open: sums.open, winRate: sums.wr,
     damage: withDamage.length ? tot(r => r.damage) / withDamage.length : null, survived: ratio(recs.filter(r => r.survived).length, n),
     salvos: tot(r => r.salvos), shells, hitRate: ratio(tot(r => r.hits), shells),
     range: [0, 1, 2, 3].map(i => { const s = tot(r => r.range && r.range[i] && r.range[i][0]), h = tot(r => r.range && r.range[i] && r.range[i][1]); return { shells: s, hits: h, rate: ratio(h, s) }; }),
@@ -351,6 +540,7 @@ function trendStats(recs) {
     incBroad: ratio(tot(r => r.incBroad), tot(r => r.inc)),
     near: nearN ? tot(r => r.near) / nearN : null, cover: ratio(tot(r => r.cover), tot(r => r.coverN)),
     push: push.length ? push.reduce((t, r) => t + r.push, 0) / push.length : null,
+    ...targets,
   };
 }
 // Rolling windows back from `now` (ms), like the player card's periods.
@@ -379,6 +569,511 @@ function localDay(offset, now) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 const dayLabel = (key, long) => new Date(key + 'T12:00:00').toLocaleDateString('en-US', long ? { weekday: 'short', month: 'short', day: 'numeric' } : { month: 'short', day: 'numeric' });
+
+/* ---------- targets: the trend measures against goals, for sets of battles side by side ---------- */
+const TG_DASH = '–';
+// How a measure's value and goal are written: [decimals a value is compared to its goal at, format].
+const TG_FMT = {
+  int: [0, v => fmtInt(v)], dec1: [1, v => v.toFixed(1)], dec2: [2, v => v.toFixed(2)], pct0: [0, v => Math.round(v) + '%'], pct1: [1, v => v.toFixed(1) + '%'],
+  sec: [0, v => Math.round(v) + ' s'], m: [0, v => Math.round(v) + ' m'], pm: [0, v => (Math.round(v) > 0 ? '+' : '') + Math.round(v) + ' m'],
+};
+// high: more is better, the goal a least value; low: less is better, a most; abs: nearer zero is better,
+// the goal a largest size either way. info: shown, with no goal.
+const TG_SIGN = { high: '≥', low: '≤', abs: '±' };
+const RBAND_NAMES = ['under 14 km', '14–18 km', '18–22 km', '22 km and beyond'];
+const bandSub = b => {
+  if (!b.shells) return '';
+  const out = [`${fmtInt(b.shells)} sh, ${b.share.toFixed(1)}%`];
+  if (b.apShells && b.heShells) out.push(`AP ${b.apRate.toFixed(1)}%`, `HE ${b.heRate.toFixed(1)}%`);
+  return out.join(' · ');
+};
+const bandBrief = b => (b.apShells && b.heShells ? `AP ${b.apRate.toFixed(1)}%` : '');
+const TARGET_GROUPS = [['results', 'Results'], ['guns', 'Gunnery and range'], ['tempo', 'Tempo'], ['aim', 'Aim and defence']];
+// Every measure the Targets view can show: v reads it from trendStats, sub writes the figures under it
+// and brief fewer of them, for a row of two measures that asks for that.
+const TARGET_METRICS = [
+  { key: 'pr', group: 'results', label: 'PR', dir: 'high', fmt: 'int', v: s => s.pr, sub: s => (s.pr != null ? [s.prD, s.prF, s.prW].map(x => Math.round(x)).join('/') : ''),
+    note: 'Personal Rating of the Random and Ranked battles together; under it, its points from damage, kills and wins' },
+  { key: 'damage', group: 'results', label: 'Damage', dir: 'high', fmt: 'int', v: s => s.damage, note: 'Average damage per battle' },
+  { key: 'frags', group: 'results', label: 'Kills', dir: 'high', fmt: 'dec2', v: s => s.frags, note: 'Average ships sunk per battle' },
+  { key: 'winRate', group: 'results', label: 'Win rate', dir: 'high', fmt: 'pct0', v: s => s.winRate, note: 'Battles won; one with no result counts as part of a win' },
+  { key: 'survived', group: 'results', label: 'Survival', dir: 'high', fmt: 'pct0', v: s => s.survived, note: 'Battles survived' },
+  { key: 'diedEarly', group: 'results', label: 'Sunk in the first 9 min', dir: 'low', fmt: 'pct0', v: s => s.diedEarly, note: 'Battles in which the ship was sunk within nine minutes of the start' },
+  { key: 'hitRate', group: 'guns', label: 'Accuracy', dir: 'high', fmt: 'pct1', v: s => s.hitRate, note: 'Main-battery shells that hit, from the results screen when the battle has one' },
+  ...RBAND_NAMES.map((name, i) => ({ key: 'acc' + i, group: 'guns', label: 'Accuracy ' + name, dir: 'high', fmt: 'pct1', v: s => s.rband[i].rate, sub: s => bandSub(s.rband[i]), brief: s => bandBrief(s.rband[i]),
+    note: `Main-battery shells fired ${name.startsWith('under') ? name : 'at ' + name} that hit, as your client saw them; under it, the shells fired there and their share of all, and the AP and HE hit rates` })),
+  { key: 'heShare', group: 'guns', label: 'HE shells', dir: 'info', fmt: 'pct0', v: s => s.heShare, note: 'Share of the main-battery shells fired that were high explosive' },
+  { key: 'citsPer', group: 'guns', label: 'Citadels per battle', dir: 'high', fmt: 'dec2', v: s => s.citsPer, note: 'Citadel hits per battle with a results screen' },
+  { key: 'dmgPerVolley', group: 'guns', label: 'Damage per volley', dir: 'high', fmt: 'int', v: s => s.dmgPerVolley, note: 'All the damage done, over the main-battery volleys fired' },
+  { key: 'penRate', group: 'guns', label: 'Penetrations', dir: 'high', fmt: 'pct0', v: s => s.penRate, note: 'Share of main-battery hits that penetrated' },
+  { key: 'overpenRate', group: 'guns', label: 'Overpenetrations', dir: 'low', fmt: 'pct0', v: s => s.overpenRate, note: 'Share of main-battery hits that went through' },
+  { key: 'ricRate', group: 'guns', label: 'Ricochets', dir: 'low', fmt: 'pct0', v: s => s.ricRate, note: 'Share of main-battery hits that ricocheted' },
+  { key: 'volleys', group: 'tempo', label: 'Volleys per battle', dir: 'high', fmt: 'dec1', v: s => s.volleys, note: `Main-battery volleys: salvos ${VOLLEY_GAP} s or less apart count as one` },
+  { key: 'firstShot', group: 'tempo', label: 'First shot', dir: 'low', fmt: 'sec', v: s => s.firstShot, note: 'Typical time from the start of the battle to the first volley' },
+  { key: 'sh5', group: 'tempo', label: 'Shells in the first 5 min', dir: 'high', fmt: 'int', v: s => s.sh5, note: 'Main-battery shells fired in the first five minutes, per battle' },
+  { key: 'idle', group: 'tempo', label: 'Idle over 30 s', dir: 'low', fmt: 'sec', v: s => s.idle, note: 'Time per battle waited beyond 30 s between one volley and the next' },
+  { key: 'lead', group: 'aim', label: 'Lead error', dir: 'abs', fmt: 'pm', v: s => s.lead, note: 'Typical distance the salvo centre fell ahead of (+) or behind (−) moving targets; the target is the largest error either way' },
+  { key: 'steady', group: 'aim', label: 'Miss, steady targets', dir: 'low', fmt: 'm', v: s => s.steady, note: 'Typical distance from the centre of targets on a steady course' },
+  { key: 'turning', group: 'aim', label: 'Miss, turning targets', dir: 'low', fmt: 'm', v: s => s.turning, note: 'Typical distance from the centre of turning targets' },
+  { key: 'broad', group: 'aim', label: 'Hits taken broadside', dir: 'low', fmt: 'pct0', v: s => s.broad, note: 'Main-battery hits taken from 60° to 90° off the bow or stern' },
+  { key: 'fireIn', group: 'aim', label: 'Fire and flooding taken', dir: 'low', fmt: 'pct0', v: s => s.fireIn, note: 'Share of the damage taken that came from fire and flooding' },
+  { key: 'unusedHeals', group: 'aim', label: 'Heals unused when sunk', dir: 'low', fmt: 'dec1', v: s => s.unusedHeals, note: 'Repair parties left when the ship was sunk, per battle it was sunk in' },
+];
+// The rows of the table: compact, for coaching, pairs measures in a row; full has every measure. A row
+// with brief writes less under its figures.
+const TARGET_ROWS = {
+  compact: [
+    { keys: ['pr'], label: 'PR', sub: 'damage / kills / wins' },
+    { keys: ['frags', 'survived'], label: 'Kills / survival' },
+    { keys: ['acc1', 'acc2'], label: 'Accuracy 14–18 / 18–22 km', brief: true },
+    { keys: ['acc3'], label: 'Accuracy 22 km and beyond' },
+    { keys: ['citsPer', 'dmgPerVolley'], label: 'Citadels / damage per volley' },
+    { keys: ['volleys', 'idle'], label: 'Volleys / idle over 30 s' },
+  ],
+  full: TARGET_METRICS.map(m => ({ keys: [m.key], label: m.label, group: m.group, sub: m.key === 'pr' ? 'damage / kills / wins' : '' })),
+};
+// Goals until some are set by hand: for every ship, and for battleships those of a coaching plan.
+const DEFAULT_TARGETS = {
+  '*': { pr: 1600, frags: 1, survived: 45 },
+  BB: { frags: 1.25, survived: 50, acc1: 48, acc2: 40, citsPer: 1.2, dmgPerVolley: 7500, volleys: 18, idle: 120 },
+};
+// The goals for a ship, a class or every ship. store holds those set by hand: { '*': {...}, BB: {...},
+// 'ship:<id>': {...} }, key -> number, or null for no goal. Layers, each over the one before: the
+// defaults for every ship and for the class, then the store's for every ship, the class and the ship.
+// upto: 'ship', 'cls' or 'all', the last layer read. -> { key: { v (null: no goal), from } }, from one
+// of 'default', 'all', 'cls', 'ship'.
+function targetsFor(store, cls, ship, upto = 'ship') {
+  const own = k => (store && typeof store === 'object' && Object.hasOwn(store, k) && store[k] && typeof store[k] === 'object' ? store[k] : null);
+  const byCls = upto !== 'all' && cls && Object.hasOwn(DEFAULT_TARGETS, cls);
+  const layers = [['default', DEFAULT_TARGETS['*']], ['default', byCls ? DEFAULT_TARGETS[cls] : null], ['all', own('*')]];
+  if (upto !== 'all' && cls) layers.push(['cls', own(cls)]);
+  if (upto === 'ship' && ship != null && ship !== '') layers.push(['ship', own('ship:' + ship)]);
+  const out = {};
+  for (const [from, o] of layers) {
+    if (!o) continue;
+    for (const m of TARGET_METRICS) if (m.dir !== 'info' && Object.hasOwn(o, m.key) && (o[m.key] === null || Number.isFinite(o[m.key]))) out[m.key] = { v: o[m.key], from };
+  }
+  return out;
+}
+// The store's key for a scope.
+const targetScope = (at, cls, ship) => (at === 'ship' ? 'ship:' + ship : at === 'cls' ? cls : '*');
+// A copy of store with one goal of one scope changed: a number sets it, null sets no goal, undefined
+// takes it away so the wider scope's goal applies again. Anything else leaves the store as it is.
+function targetSet(store, scope, key, v) {
+  const out = Object.assign({}, store && typeof store === 'object' ? store : {});
+  if (v !== undefined && v !== null && !Number.isFinite(v)) return out;
+  const o = Object.assign({}, out[scope] && typeof out[scope] === 'object' ? out[scope] : {});
+  if (v === undefined) delete o[key]; else o[key] = v;
+  if (Object.keys(o).length) out[scope] = o; else delete out[scope];
+  return out;
+}
+function targetReset(store, scope) {
+  const out = Object.assign({}, store && typeof store === 'object' ? store : {});
+  delete out[scope];
+  return out;
+}
+// A value against its goal: 'hit' when it meets it, 'near' when within a tenth of the goal short of it,
+// else 'miss'; null without both, or for a measure with no goal.
+function evalTarget(val, goal, dir) {
+  if (val == null || goal == null || !Number.isFinite(val) || !Number.isFinite(goal)) return null;
+  const tol = Math.abs(goal) * 0.1;
+  if (dir === 'high') return val >= goal ? 'hit' : val >= goal - tol ? 'near' : 'miss';
+  if (dir === 'low') return val <= goal ? 'hit' : val <= goal + tol ? 'near' : 'miss';
+  if (dir === 'abs') { const a = Math.abs(val); return a <= Math.abs(goal) ? 'hit' : a <= Math.abs(goal) + tol ? 'near' : 'miss'; }
+  return null;
+}
+// What these battles can be split by: the upgrade slot whose choice splits them most evenly (the most
+// battles in its second most fitted upgrade; -1 when no slot varies) and the captain skills taken in
+// some of them and not others, nearest half first.
+function splitPicks(recs) {
+  const built = recs.filter(r => Array.isArray(r.up)), slots = built.reduce((m, r) => Math.max(m, r.up.length), 0), ups = [];
+  let slot = -1, best = 0;
+  for (let i = 0; i < slots; i++) {
+    const n = new Map();
+    for (const r of built) { const k = r.up[i] || ''; n.set(k, (n.get(k) || 0) + 1); }
+    const order = [...n].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
+    ups.push(order);
+    if (order.length > 1 && order[1][1] > best) { best = order[1][1]; slot = i; }
+  }
+  const skilled = recs.filter(r => Array.isArray(r.sk)), count = new Map(), half = skilled.length / 2;
+  for (const r of skilled) for (const k of new Set(r.sk)) count.set(k, (count.get(k) || 0) + 1);
+  const skills = [...count].filter(([, c]) => c < skilled.length).sort((a, b) => Math.abs(a[1] - half) - Math.abs(b[1] - half) || (a[0] < b[0] ? -1 : 1));
+  return { slot, slots, ups, skills, built: built.length, skilled: skilled.length };
+}
+/* ---------- how far chance alone moves a figure ---------- */
+// A note typed for a player who may have one already: seen says whether the stored notes could be read when it was typed.
+// If so it takes the old one's place (empty: removes it). If not, the old one was not on screen and stays beside it.
+function noteJoin(old, text, seen) {
+  if (seen || !old) return text;
+  return !text || old.includes(text) ? old : `${old} / ${text}`;
+}
+// A Wargaming account's snapshots that can be true: battles are only ever added, so one with none, or with fewer than
+// one before it, came from a broken answer, and a session counted from it would hold years of battles.
+function snapsGrow(list) {
+  let top = 1;
+  return list.filter(s => { if (!(s.tot[0] >= top)) return false; top = s.tot[0]; return true; });
+}
+// Student's t: how likely a value at least this far from zero, either way, is by chance (tTwo), and the
+// value that far out with probability p (tCrit). tTwo is the incomplete beta function, as a continued fraction.
+function lnGamma(x) {
+  const c = [76.18009172947146, -86.50532032941677, 24.01409824083091, -1.231739572450155, 0.1208650973866179e-2, -0.5395239384953e-5];
+  return (x + 0.5) * Math.log(x + 5.5) - (x + 5.5) + Math.log(2.5066282746310005 * c.reduce((t, v, i) => t + v / (x + 1 + i), 1.000000000190015) / x);
+}
+function tTwo(t, df) {
+  if (!(df > 0) || !Number.isFinite(t)) return t === Infinity || t === -Infinity ? 0 : 1;
+  const tail = (x, a, b) => {
+    if (x <= 0) return 0;
+    const tiny = 1e-300, safe = v => (Math.abs(v) < tiny ? tiny : v);
+    let c = 1, d = 1 / safe(1 - (a + b) * x / (a + 1)), h = d;
+    for (let m = 1; m <= 300; m++) {
+      for (const k of [m * (b - m) * x / ((a + 2 * m - 1) * (a + 2 * m)), -(a + m) * (a + b + m) * x / ((a + 2 * m) * (a + 2 * m + 1))]) {
+        d = 1 / safe(1 + k * d); c = safe(1 + k / c); h *= c * d;
+      }
+      if (Math.abs(c * d - 1) < 1e-12) break;
+    }
+    return Math.exp(lnGamma(a + b) - lnGamma(a) - lnGamma(b) + a * Math.log(x) + b * Math.log(1 - x)) * h / a;
+  };
+  const x = df / (df + t * t), a = df / 2, b = 0.5;
+  return x >= 1 ? 1 : x < (a + 1) / (a + b + 2) ? tail(x, a, b) : 1 - tail(1 - x, b, a);
+}
+function tCrit(p, df) {
+  let lo = 0, hi = 2;
+  while (tTwo(hi, df) > p && hi < 1e6) hi *= 2;
+  for (let i = 0; i < 60; i++) { const m = (lo + hi) / 2; if (tTwo(m, df) > p) lo = m; else hi = m; }
+  return (lo + hi) / 2;
+}
+// What each battle adds to a measure of TARGET_METRICS, by kind, so that battles and not shells are what
+// is counted (the shells of one battle hit or miss together). share: 0 to 1, how far the battle was a yes;
+// ratio: [amount, out of], and the figure is the one total over the other; mid: the values the figure is
+// the median of. null leaves the battle out, as trendStats does. PR has its own sum, in figureSpread.
+const bandParts = (i, f) => r => (r.rband && r.rband[i] ? f(r.rband[i]) : null), ribParts = i => r => (r.rib ? [r.rib[i], r.rib[0]] : null);
+const FIGURE_PARTS = {
+  damage: ['ratio', r => (r.damage != null ? [r.damage, 1] : null)],
+  frags: ['ratio', r => [r.kills || 0, 1]],
+  winRate: ['share', r => winShare(r)],
+  survived: ['share', r => (r.survived ? 1 : 0)],
+  diedEarly: ['share', r => (r.alive != null ? (!r.survived && r.alive < 540 ? 1 : 0) : null)],
+  hitRate: ['ratio', r => [r.hits || 0, r.shells || 0]],
+  ...Object.fromEntries(RBANDS.map((_, i) => ['acc' + i, ['ratio', bandParts(i, b => [b[1] + b[3], b[0] + b[2]])]])),
+  heShare: ['ratio', r => (r.rband ? r.rband.reduce((t, b) => [t[0] + b[2], t[1] + b[0] + b[2]], [0, 0]) : null)],
+  citsPer: ['ratio', r => (r.rib ? [r.rib[2], 1] : null)],
+  dmgPerVolley: ['ratio', r => (r.vol > 0 && r.damage != null ? [r.damage, r.vol] : null)],
+  penRate: ['ratio', ribParts(1)], overpenRate: ['ratio', ribParts(3)], ricRate: ['ratio', ribParts(4)],
+  volleys: ['ratio', r => (r.vol != null ? [r.vol, 1] : null)],
+  firstShot: ['mid', r => (r.t1st != null ? [r.t1st] : null)],
+  sh5: ['ratio', r => (r.sh5 != null ? [r.sh5, 1] : null)],
+  idle: ['ratio', r => (r.idle != null ? [r.idle, 1] : null)],
+  lead: ['mid', r => r.lead], steady: ['mid', r => r.steady], turning: ['mid', r => r.turn],
+  broad: ['ratio', r => (r.taken ? [r.taken[2], r.taken[0] + r.taken[1] + r.taken[2]] : null)],
+  fireIn: ['ratio', r => r.rdF],
+  unusedHeals: ['ratio', r => (!r.survived && r.heals ? [Math.max(0, r.heals[1] - r.heals[0]), 1] : null)],
+};
+// A range needs this many battles that count toward the measure, and a difference as many on both sides.
+const SPREAD_MIN = 5;
+// One measure m of TARGET_METRICS over battles: { v (as trendStats has it), n (battles that count), pull (Map
+// battle -> how far it moved v), more (variance pull does not show) }, and what figureRange reads: kind, pct, and
+// for a median all (the values in order) and se (of the share under it). The variance of v is the sum of the
+// squares of pull, plus more. null with fewer than SPREAD_MIN battles, or when they are all alike.
+function figurePull(recs, m, expected) {
+  const pull = new Map(), pct = m.fmt.startsWith('pct') ? 100 : 1, fix = k => Math.sqrt(k / (k - 1)), sq = () => [...pull.values()].reduce((t, x) => t + x * x, 0);
+  const out = (o, n) => (n >= SPREAD_MIN && sq() + (o.more || 0) > 1e-18 ? Object.assign({ n, pull, more: 0, pct }, o) : null);
+  if (m.key === 'pr') {
+    const list = expected ? recs.filter(r => r.rated !== false && r.rated !== 0 && r.ship != null && r.damage != null && expected.has(r.ship)) : [], n = list.length;
+    if (n < SPREAD_MIN) return null;
+    const due = r => expected.get(r.ship), got = r => [r.damage, r.kills || 0, winShare(r)];
+    const parts = [[700, 0.4], [300, 0.1], [150, 0.7]].map(([pts, floor], j) => {      // prSplit's three
+      const all = list.reduce((t, r) => t + due(r)[j], 0), rate = list.reduce((t, r) => t + got(r)[j], 0) / all;
+      return { rate, pts: pts * Math.max(0, (rate - floor) / (1 - floor)), per: rate > floor ? pts / (1 - floor) / all : 0 };
+    });
+    for (const r of list) { const e = due(r), g = got(r); pull.set(r, fix(n) * parts.reduce((t, p, j) => t + p.per * (g[j] - p.rate * e[j]), 0)); }
+    const more = list.reduce((t, r) => { const s = winShare(r); return t + (r.result ? 0 : parts[2].per ** 2 * s * (1 - s)); }, 0);      // whether it was won is not known
+    return out({ kind: 'ratio', v: parts.reduce((t, p) => t + p.pts, 0), more }, n);
+  }
+  const [kind, f] = FIGURE_PARTS[m.key], list = recs.map(r => [r, f(r)]).filter(([, x]) => (kind === 'share' ? x != null : kind === 'ratio' ? x && x[1] > 0 : x && x.length)), n = list.length;
+  if (n < SPREAD_MIN) return null;
+  if (kind === 'share') {
+    const got = list.reduce((t, x) => t + x[1], 0), p = got / n, q = (got + 1) / (n + 2);
+    for (const [r, y] of list) pull.set(r, fix(n) * 100 * (y - p) / n);
+    return out({ kind, v: p * 100, more: Math.max(0, 1e4 * q * (1 - q) / (n + 2) - sq()) }, n);      // 5 of 5 is not 100% for sure
+  }
+  if (kind === 'ratio') {
+    const all = list.reduce((t, x) => t + x[1][1], 0), rate = list.reduce((t, x) => t + x[1][0], 0) / all;
+    for (const [r, [a, b]] of list) pull.set(r, fix(n) * pct * (a - rate * b) / all);
+    return out({ kind, v: rate * pct }, n);
+  }
+  // A median: how unsure the share of values under it is, battle by battle, turned into values by how close they lie there.
+  const all = list.flatMap(x => x[1]).sort((a, b) => a - b), v = median(all);
+  for (const [r, xs] of list) pull.set(r, fix(n) * (xs.reduce((t, x) => t + (x < v ? 1 : x === v ? 0.5 : 0), 0) - xs.length / 2) / all.length);
+  const se = Math.sqrt(sq()), h = tCrit(0.05, n - 1) * se;
+  if (!se || h >= 0.5) return null;
+  const per = (valueAt(all, 0.5 + h) - valueAt(all, 0.5 - h)) / (2 * h);
+  for (const [r, x] of pull) pull.set(r, -x * per);
+  return out({ kind, v, all, se }, n);
+}
+const valueAt = (all, p) => all[Math.min(all.length - 1, Math.max(0, Math.round(p * all.length - 0.5)))];
+// The battles of one day are alike: the same form, ammunition habits and division. So ten battles of one day
+// say less than ten spread over a week. How much so is a share of all the difference between battles: 0, no more
+// alike than any two, to 1, all the same. A few days cannot tell it well, and a single guess is often 0 by luck,
+// so each value of LIKE_AT gets a weight by how well it fits the battles, none being favoured beforehand, and
+// whatever is worked out from them is the mean over all of them.
+// One figure's battles against each of LIKE_AT: { more (how much larger the spread between battles is than it looks
+// here, as battles of few days differ less from their own average than battles do), fit (the logarithm of how well
+// it fits) }. The restricted likelihood of battles with a share in common for each day.
+const LIKE_AT = Array.from({ length: 20 }, (_, i) => (i + 0.5) / 20 * 0.98), DAYS_MIN = 4;
+const battleDay = r => String(r.date || '').slice(0, 10);
+const dayCounts = recs => { const n = new Map(); for (const r of recs) { const k = battleDay(r); n.set(k, (n.get(k) || 0) + 1); } return n; };
+function dayFit(f) {
+  const days = new Map();
+  let all = 0, within = 0;
+  for (const [r, x] of f.pull) { const k = battleDay(r), d = days.get(k) || [0, 0]; d[0]++; d[1] += x; all += x * x; days.set(k, d); }
+  within = all;
+  for (const [n, t] of days.values()) within -= t * t / n;
+  within = Math.max(within, all * 1e-6);
+  const fits = LIKE_AT.map(rho => {
+    let sum = within / (1 - rho), det = (f.n - days.size) * Math.log(1 - rho), a = 0, b = 0;
+    for (const [n, t] of days.values()) { const by = 1 + (n - 1) * rho; det += Math.log(by); sum += t * t / n / by; a += t / by; b += n / by; }
+    sum -= a * a / b;
+    return { more: sum / all, fit: -(det + Math.log(b) + (f.n - 1) * Math.log(sum)) / 2 };
+  });
+  return all > 1e-18 ? { days: days.size, more: fits.map(x => x.more), fit: fits.map(x => x.fit) } : { days: 0, more: LIKE_AT.map(() => 1), fit: null };
+}
+// From sets of battles that share none (their figurePull): { w (the weights of LIKE_AT, adding up to 1), df (the
+// days they were judged by, less one for each set), rho (the mean) }.
+function dayLikeness(pulls) {
+  const fit = LIKE_AT.map(() => 0);
+  let df = 0;
+  for (const f of pulls) {
+    const x = f && dayFit(f);
+    if (!x || !x.fit) continue;                                        // battles all alike say nothing of days
+    df += x.days - 1; x.fit.forEach((v, i) => { fit[i] += v; });
+  }
+  const top = Math.max(...fit), w = fit.map(v => Math.exp(v - top)), all = w.reduce((t, v) => t + v, 0);
+  return { w: w.map(v => v / all), df, rho: w.reduce((t, v, i) => t + v * LIKE_AT[i], 0) / all };
+}
+// How often chance alone gives a difference of d or more, when its variance is one of vs, weighed by w; and the
+// difference that chance gives with probability p.
+const chanceOf = (d, vs, w, df) => vs.reduce((t, v, i) => (w[i] > 1e-7 ? t + w[i] * tTwo(d / Math.sqrt(v), df) : t), 0);
+function chanceAt(p, vs, w, df) {
+  let lo = 0, hi = Math.sqrt(Math.max(...vs)) * tCrit(p, df);
+  for (let i = 0; i < 24; i++) { const m = (lo + hi) / 2; if (chanceOf(m, vs, w, df) > p) lo = m; else hi = m; }
+  return hi;
+}
+const pullSq = f => [...f.pull.values()].reduce((t, x) => t + x * x, 0), pullSize = f => Math.sqrt(pullSq(f) / f.n);
+// -> { lo, hi }: the range that holds the player's true figure 19 times in 20, going by these battles. null when too
+// few days tell how much days differ.
+function figureRange(f, m, like) {
+  const own = pullSq(f), same = [...dayCounts(f.pull.keys()).values()].reduce((t, x) => t + x * x, 0) / f.n;      // battles of the same day as a battle, itself included
+  if (like.df < DAYS_MIN && same > 1) return null;
+  const far = chanceAt(0.05, dayFit(f).more.map((g, i) => (own * g + f.more) * (1 + LIKE_AT[i] * (same - 1))), like.w, f.n - 1), wide = (far / 1.96) ** 2 / (own + f.more);
+  let lo, hi;
+  if (f.kind === 'share') {                                            // Wilson's, for the battles these are worth
+    const p = f.v / 100, n = f.n / wide, z = 1.96, mid = (p + z * z / (2 * n)) / (1 + z * z / n), h = z / (1 + z * z / n) * Math.sqrt(p * (1 - p) / n + z * z / (4 * n * n));
+    lo = (mid - h) * 100; hi = (mid + h) * 100;
+  } else if (f.kind === 'mid') {
+    const h = 1.96 * f.se * Math.sqrt(wide);
+    lo = valueAt(f.all, 0.5 - h); hi = valueAt(f.all, 0.5 + h);
+  } else { lo = f.v - far; hi = f.v + far; }
+  return { lo: m.fmt === 'pm' ? lo : Math.max(0, lo), hi: f.pct === 100 ? Math.min(100, hi) : hi };
+}
+// b's figure against a's, from their figurePull: { d (b less a), p (how often chance alone gives a difference
+// this large), vs, w, df (for chanceAt), blind (true: too few days tell how much days differ, and these columns
+// hang on it, so p is 1) }. A battle in both columns counts only for what it does differently, a day on both
+// sides only for how unevenly, and neither column is taken to be steadier than the other shows battles to be: a
+// few can look alike by luck. null when one has too few battles or they are the same battles.
+function figureGap(a, b, like) {
+  if (!a || !b || (a.n === b.n && [...a.pull.keys()].every(r => b.pull.has(r)))) return null;
+  const pa = pullSq(a), pb = pullSq(b), ga = dayFit(a).more, gb = dayFit(b).more, da = dayCounts(a.pull.keys()), db = dayCounts(b.pull.keys());
+  let cross = 0, both = 0, aa = 0, bb = 0, ab = 0;
+  for (const [r, x] of a.pull) if (b.pull.has(r)) { both++; cross += x * b.pull.get(r); }
+  for (const k of new Set([...da.keys(), ...db.keys()])) { const x = da.get(k) || 0, y = db.get(k) || 0; aa += x * x; bb += y * y; ab += x * y; }
+  const apart = aa / a.n ** 2 + bb / b.n ** 2 - 2 * ab / (a.n * b.n) - (1 / a.n + 1 / b.n - 2 * both / (a.n * b.n));      // by how much days add to it: 0 or less when they fall on both sides alike
+  const vs = LIKE_AT.map((rho, i) => {
+    const va = pa * ga[i] + a.more, vb = pb * gb[i] + b.more, each = Math.max(va * a.n, vb * b.n);      // how much one battle differs from another
+    return each / a.n + each / b.n - 2 * cross * Math.sqrt(ga[i] * gb[i]) + Math.max(0, rho * apart) * each;
+  });
+  const va = pa + a.more, vb = pb + b.more, d = b.v - a.v;
+  const df = Math.max((va + vb) ** 2 / (va * va / (a.n - 1) + vb * vb / (b.n - 1)), (va * a.n >= vb * b.n ? a.n : b.n) - 1);      // the battles "each" is known from
+  const blind = like.df < DAYS_MIN && apart > 1e-9;
+  return { d, vs, w: like.w, df, blind, p: blind ? 1 : chanceOf(d, vs, like.w, df) };
+}
+// How two sets of battles differ besides what they were split by (skip: { slot, skill }; null for a split that is not by
+// build, where only the kind of battle is looked at). A quarter of the battles or more must differ: kinds: { a, b }, each
+// [the most frequent kind, its share], or null; ships: true; slots: [{ slot, a, b }], a and b each [most fitted, share of the battles];
+// skills: [{ id, a, b }], the shares that had it, largest difference first; later: the share of pairs in which
+// b's battle came after a's, 0.5 for two sets mixed in time.
+const MIX_MIN = 0.25;
+function cohortMix(a, b, skip) {
+  const shares = (recs, f) => { const n = new Map(); let t = 0; for (const r of recs) for (const k of f(r) || []) n.set(k, (n.get(k) || 0) + 1); for (const r of recs) if (f(r)) t++; return { t, of: k => (t ? (n.get(k) || 0) / t : 0), keys: [...n].sort((x, y) => y[1] - x[1] || (x[0] < y[0] ? -1 : 1)).map(x => x[0]) }; };
+  const apart = (x, y) => (x.t && y.t ? [...new Set(x.keys.concat(y.keys))].reduce((t, k) => t + Math.abs(x.of(k) - y.of(k)), 0) / 2 : 0);
+  const kind = [a, b].map(l => shares(l, r => (r.mode ? [r.mode] : null))), kinds = apart(...kind) >= MIX_MIN ? { a: [kind[0].keys[0], kind[0].of(kind[0].keys[0])], b: [kind[1].keys[0], kind[1].of(kind[1].keys[0])] } : null;
+  if (!skip) return { kinds, ships: false, slots: [], skills: [], later: 0.5 };
+  const ship = [a, b].map(l => shares(l, r => (r.ship != null ? [r.ship] : null))), slots = [];
+  const most = Math.max(0, ...[...a, ...b].map(r => (Array.isArray(r.up) ? r.up.length : 0)));
+  for (let i = 0; i < most; i++) {
+    if (i === skip.slot) continue;
+    const [x, y] = [a, b].map(l => shares(l, r => (Array.isArray(r.up) && i < r.up.length ? [r.up[i] || ''] : null)));
+    if (apart(x, y) >= MIX_MIN) slots.push({ slot: i, a: [x.keys[0], x.of(x.keys[0])], b: [y.keys[0], y.of(y.keys[0])] });
+  }
+  const [x, y] = [a, b].map(l => shares(l, r => (Array.isArray(r.sk) ? [...new Set(r.sk)] : null)));
+  const skills = x.t && y.t ? [...new Set(x.keys.concat(y.keys))].filter(k => k !== skip.skill).map(id => ({ id, a: x.of(id), b: y.of(id) })).filter(s => Math.abs(s.a - s.b) >= MIX_MIN).sort((s, t) => Math.abs(t.a - t.b) - Math.abs(s.a - s.b)) : [];
+  const times = l => l.map(r => Date.parse(r.date)).filter(Number.isFinite).sort((p, q) => p - q), ta = times(a), tb = times(b);
+  let i = 0, pairs = 0;
+  for (const t of tb) { while (i < ta.length && ta[i] < t) i++; pairs += i; }
+  return { kinds, ships: apart(...ship) >= MIX_MIN, slots, skills, later: ta.length && tb.length ? pairs / (ta.length * tb.length) : 0.5 };
+}
+// Gives each column of cohortSplit its figures' ranges (figs: key -> { lo, hi }, for those that have one) and
+// each after the first its comparison with it: vs: { gaps: key -> figureGap with clear, of (measures compared),
+// blind (those that could not be, with too few days), clear (the keys of those that differ by more than chance),
+// mix (cohortMix) }. With 27 measures one or two often pass a 1 in 20 test by chance alone,
+// so the test is Holm's: the chance of even one false mark in a column is about 1 in 20. others: more battles of
+// the same player, with those of the columns or without: they too show how alike the battles of one day are, which
+// columns of a few days cannot. They are taken by ship and kind of battle, so that a change of either is not taken for a day's form.
+function cohortCompare(cohorts, expected, skip, others) {
+  const pulls = new Map(), own = [], seen = new Set();
+  for (const c of cohorts.slice().sort((a, b) => b.recs.length - a.recs.length)) if (c.recs.length && !c.recs.some(r => seen.has(r))) { own.push(c); c.recs.forEach(r => seen.add(r)); }
+  const rest = new Map();
+  for (const r of others || []) if (!seen.has(r)) { const k = `${r.ship} ${r.mode}`; rest.set(k, (rest.get(k) || []).concat(r)); }
+  for (const m of TARGET_METRICS) {
+    const f = new Map(cohorts.map(c => [c, figurePull(c.recs, m, expected)]));
+    pulls.set(m.key, { f, like: dayLikeness(own.map(c => f.get(c)).concat([...rest.values()].map(l => figurePull(l, m, expected)))) });
+  }
+  cohorts.forEach((c, i) => {
+    c.figs = new Map();
+    for (const m of TARGET_METRICS) { const { f, like } = pulls.get(m.key); const g = f.get(c) && figureRange(f.get(c), m, like); if (g) c.figs.set(m.key, g); }
+    if (!i) return;
+    const gaps = new Map();
+    for (const m of TARGET_METRICS) { const { f, like } = pulls.get(m.key), g = figureGap(f.get(cohorts[0]), f.get(c), like); if (g) gaps.set(m.key, g); }
+    const told = [...gaps.values()].filter(g => !g.blind), of = told.length;
+    holmTest(told, g => { g.clear = true; });
+    c.vs = { gaps, of, blind: gaps.size - of, clear: [...gaps.keys()].filter(key => gaps.get(key).clear), mix: cohortMix(cohorts[0].recs, c.recs, skip && /^(up|sk):/.test(c.id) ? skip : null) };
+  });
+  return cohorts;
+}
+// The columns of the Targets view, from the battles chosen (trend records with date and id).
+// spec: { by: 'slot' | 'skill' | 'periods' | 'session', slot (0 to 5), skill (its name), add: '' | 'today'
+// | 'session' (a column after the others), ids (the session's battle ids), names (the game's, for
+// labels), most (columns for builds, 3) }; others: all the player's battles, for cohortCompare (else recs).
+// -> [{ id, label, sub, recs, s, figs, vs }], s from trendStats and figs and vs from cohortCompare.
+function cohortSplit(recs, spec, now, expected, others) {
+  spec = spec || {};
+  const out = [], col = (id, label, sub, list) => out.push({ id, label, sub, recs: list, s: trendStats(list, expected) });
+  const ids = new Set(spec.ids || []), today = localDay(0, now), within = days => r => now - Date.parse(r.date) <= days * DAY;
+  const todays = () => recs.filter(r => String(r.date || '').slice(0, 10) === today), session = () => recs.filter(r => ids.has(r.id));
+  if (spec.by === 'slot') {
+    const i = Math.max(0, spec.slot | 0), by = new Map();
+    for (const r of recs) if (Array.isArray(r.up) && i < r.up.length) { const k = r.up[i] || ''; if (!by.has(k)) by.set(k, []); by.get(k).push(r); }
+    for (const [k, list] of [...by].sort((a, b) => b[1].length - a[1].length || (a[0] < b[0] ? -1 : 1)).slice(0, spec.most || 3)) {
+      const name = k ? buildLabel(spec.names, 'up', k) : '';
+      col('up:' + k, k ? `${buildCode(name)} slot ${i + 1}` : `Slot ${i + 1} empty`, name, list);
+    }
+  } else if (spec.by === 'skill') {
+    const k = spec.skill || '', name = k ? buildLabel(spec.names, 'sk', k) : '', known = recs.filter(r => Array.isArray(r.sk));
+    if (k) {
+      col('sk:+', 'With ' + name, '', known.filter(r => r.sk.includes(k)));
+      col('sk:-', 'Without ' + name, '', known.filter(r => !r.sk.includes(k)));
+    }
+  } else if (spec.by === 'periods') {
+    col('today', 'Today', dayLabel(today), todays());
+    col('d7', 'Last 7 days', '', recs.filter(within(7)));
+    col('d30', 'Last 30 days', '', recs.filter(within(30)));
+    col('all', 'All', '', recs);
+  } else if (spec.by === 'session') {
+    col('session', 'Session', '', session());
+    col('all', 'All', '', recs);
+  }
+  if (spec.add === 'today' && !out.some(c => c.id === 'today')) col('today', 'Today', dayLabel(today), todays());
+  if (spec.add === 'session' && !out.some(c => c.id === 'session')) col('session', 'Session', '', session());
+  return cohortCompare(out, expected, spec.by === 'slot' ? { slot: Math.max(0, spec.slot | 0) } : spec.by === 'skill' ? { skill: spec.skill } : null, others || recs);
+}
+// Differences and ranges in words: shares differ by points, and a range is written with its unit once.
+const tgBy = (m, d) => { const a = Math.abs(d), [dp] = TG_FMT[m.fmt], n = a.toFixed(dp); return m.fmt.startsWith('pct') ? `${n} point${+n === 1 ? '' : 's'}` : TG_FMT[m.fmt === 'pm' ? 'm' : m.fmt][1](a); };
+const tgDiff = (m, d) => `${d > 0 ? '+' : '−'}${tgBy(m, d)}`;
+const tgRange = (m, g) => { const [a, b] = [g.lo, g.hi].map(TG_FMT[m.fmt][1]), unit = (/(%| s| m)$/.exec(a) || [''])[0]; return (unit ? a.slice(0, -unit.length) : a) + (m.fmt === 'pm' ? ' to ' : '–') + b; };
+const andList = a => (a.length > 1 ? a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1] : a.join(''));
+// What else changed, for cohortSay (long) or a cell of the copied table.
+function mixSay(mix, spec, long) {
+  if (!mix) return '';
+  const up = k => (k ? buildCode(buildLabel(spec.names, 'up', k)) : 'empty'), of100 = x => Math.round(x[1] * 100) + '%';
+  const what = [], when = mix.later >= 0.95 ? 'later' : mix.later <= 0.05 ? 'earlier' : '', sk = mix.skills;
+  if (mix.kinds) { const { a, b } = mix.kinds; what.push('the kind of battle' + (long ? ` (${battleKind(b[0])} in ${of100(b)} against ${a[0] === b[0] ? '' : battleKind(a[0]) + ' in '}${of100(a)})` : '')); }
+  if (mix.ships) what.push('the ships sailed');
+  for (const s of mix.slots) what.push(`slot ${s.slot + 1}` + (long ? ` (${up(s.b[0])} in ${of100(s.b)} against ${s.a[0] === s.b[0] ? '' : up(s.a[0]) + ' in '}${of100(s.a)})` : ''));
+  if (sk.length && long) { const names = sk.slice(0, sk.length > 3 ? 2 : 3).map(x => buildLabel(spec.names, 'sk', x.id)); what.push(`the captain skill${sk.length > 1 ? 's' : ''} ${andList(sk.length > 3 ? names.concat(`${sk.length - 2} more`) : names)}`); }
+  else if (sk.length) what.push(`${sk.length} captain skill${sk.length > 1 ? 's' : ''}`);
+  if (!long) return what.concat(when ? [`${when} battles`] : []).join(', ');
+  if (spec.by !== 'slot' && spec.by !== 'skill') return what.length ? `They also differ in ${andList(what)}, which can be behind a difference.` : '';
+  const it = spec.by === 'slot' ? `slot ${(spec.slot | 0) + 1}` : 'that skill', all = mix.later === 0 || mix.later === 1 ? 'all' : 'nearly all';
+  return [what.length ? `More than ${it} changed between them: also ${andList(what)}.` : '', when ? `Its battles ${all} came ${when}, so your form, your opponents and the game’s version may differ too.` : '',
+    what.length || when ? 'Any of these can be behind a difference.' : ''].filter(Boolean).join(' ');
+}
+// What the comparison with the first column shows, in sentences: [{ about, text, also }], a line for each column,
+// those with too few battles or days together on the last. also: what else changed between the two, or ''.
+function cohortSay(cohorts, spec) {
+  const first = cohorts[0], out = [], few = [], days = [], byKey = new Map(TARGET_METRICS.map(m => [m.key, m]));
+  for (const c of cohorts.slice(1)) {
+    if (!c.vs || !c.recs.length) continue;
+    const { gaps, of, blind, clear, mix } = c.vs, about = `${c.label} against ${first.label}`;
+    if (!of && !blind && c.recs.length >= SPREAD_MIN && c.recs.length === first.recs.length && c.recs.every(r => first.recs.includes(r))) { out.push({ about, text: 'They hold the same battles.', also: '' }); continue; }
+    if (!of) { (blind ? days : few).push(c.label); continue; }
+    // the first step of Holm's test: how far apart two figures must be to pass it
+    const need = [['pr', d => `PR would have to differ by about ${fmtInt(Math.ceil(d / 10) * 10)}`], ['hitRate', (d, i) => `accuracy ${i ? '' : 'would have to differ '}by ${tgBy(byKey.get('hitRate'), d)}`]]
+      .filter(([k]) => gaps.has(k) && !gaps.get(k).blind).map(([k, f], i) => { const g = gaps.get(k); return f(chanceAt(0.05 / of, g.vs, g.w, g.df), i); });
+    const list = clear.slice().sort((a, b) => gaps.get(a).p - gaps.get(b).p).map(k => `${byKey.get(k).label} ${tgDiff(byKey.get(k), gaps.get(k).d)}`);
+    const text = clear.length ? `${clear.length} of ${of} measures ${clear.length === 1 ? 'differs' : 'differ'} by more than chance can explain: ${andList(list.length > 6 ? list.slice(0, 5).concat(`${list.length - 5} more`) : list)}.`
+      : `None of the ${of} measures differs by more than chance can explain.${need.length ? ` With this many battles, ${need.join(' or ')} to tell.` : ''}`;
+    out.push({ about, text, also: mixSay(mix, spec, true) });
+  }
+  if (few.length) out.push({ about: `${andList(few)} against ${first.label}`, text: `Too few battles to tell a difference from chance: it takes ${SPREAD_MIN} in each column.`, also: '' });
+  if (days.length) out.push({ about: `${andList(days)} against ${first.label}`, text: 'Too few days to tell a difference from chance: the battles of one day are alike, and it takes more days of play to know how much.', also: '' });
+  return out;
+}
+// The Targets table: a row per entry of rows (TARGET_ROWS), a cell per column, each measure of a cell
+// written, judged against its goal and, after the first column, set against the first.
+// -> { head, rows: [{ label, sub, group, keys, goals: [{ key, label, text, set }], target, cells: [{ parts:
+// [{ key, v, text, status, title, range, mark }], range, sub }] }] }. range is the figure's (figureRange), '' with
+// none, and mark is ▲ or ▼ when it differs from the first column by more than chance.
+const TG_SAY = { hit: 'Target met', near: 'Within a tenth of the target', miss: 'Short of the target' };
+function targetTable(cohorts, rows, targets) {
+  const byKey = new Map(TARGET_METRICS.map(m => [m.key, m])), T = targets || {};
+  const goalOf = m => (m.dir !== 'info' && T[m.key] && T[m.key].v != null ? T[m.key].v : null);
+  const goalText = m => { const g = goalOf(m); return g == null ? TG_DASH : `${TG_SIGN[m.dir]} ${TG_FMT[m.fmt === 'pm' ? 'm' : m.fmt][1](m.dir === 'abs' ? Math.abs(g) : g)}`; };
+  const valOf = (c, m) => { const v = c.s.n ? m.v(c.s) : null; return v != null && Number.isFinite(v) ? v : null; };
+  return {
+    head: ['Measure', 'Target'].concat(cohorts.map(c => `${c.label} (${c.s.n})`)),
+    rows: rows.map(row => {
+      const ms = row.keys.map(k => byKey.get(k)).filter(Boolean);
+      return {
+        label: row.label, sub: row.sub || '', group: row.group || '', keys: ms.map(m => m.key),
+        goals: ms.map(m => ({ key: m.key, label: m.label, text: goalText(m), set: goalOf(m) != null, none: m.dir === 'info' })),
+        target: ms.map(goalText).join(' / '),
+        cells: cohorts.map((c, ci) => ({
+          parts: ms.map(m => {
+            const v = valOf(c, m), [dp, f] = TG_FMT[m.fmt], g = goalOf(m), status = v == null ? null : evalTarget(Math.round(v * 10 ** dp) / 10 ** dp, g, m.dir);
+            const base = ci ? valOf(cohorts[0], m) : null, gap = c.vs && c.vs.gaps.get(m.key), fig = c.figs && c.figs.get(m.key);
+            const sure = !c.vs ? '' : !gap ? ', too few battles to tell' : gap.blind ? ', too few days to tell' : gap.clear ? ', more than chance' : ', which may be chance';
+            const vs = v == null || base == null ? '' : tgBy(m, v - base) === tgBy(m, 0) ? `the same as ${cohorts[0].label}` : `${tgDiff(m, v - base)} against ${cohorts[0].label}${sure}`;
+            return { key: m.key, v, text: v == null ? TG_DASH : f(v), status, title: [status ? `${TG_SAY[status]} (${goalText(m)})` : '', vs].filter(Boolean).join('; '),
+              range: v != null && fig ? tgRange(m, fig) : '', mark: gap && gap.clear ? (gap.d > 0 ? '▲' : '▼') : '' };
+          }),
+          range: '',
+          sub: c.s.n ? ms.map(m => { const f = row.brief && m.brief ? m.brief : m.sub; return f ? f(c.s) : ''; }).filter(Boolean).join(' / ') : '',
+        })).map(c => (c.parts.some(p => p.range) ? Object.assign(c, { range: c.parts.map(p => p.range || TG_DASH).join(' / ') }) : c)),
+      };
+    }),
+  };
+}
+// The same as plain rows of text, the headings first, for toMarkdown and toCsv: with the ranges, and at
+// the end what the comparison shows, so that a table passed on does not leave it out.
+function targetTableRows(cohorts, rows, targets, spec) {
+  const T = targetTable(cohorts, rows, targets), byKey = new Map(TARGET_METRICS.map(m => [m.key, m]));
+  const out = [T.head].concat(T.rows.map(r => [r.label + (r.sub ? ` (${r.sub})` : ''), r.target]
+    .concat(r.cells.map(c => c.parts.map(p => (p.mark ? p.mark + ' ' : '') + p.text).join(' / ') + (c.sub ? ` (${c.sub})` : '') + (c.range ? `; 95% range ${c.range}` : '')))));
+  if (!cohorts.slice(1).some(c => c.vs)) return out;
+  const line = (label, f) => [label, ''].concat(cohorts.map((c, i) => (i && c.vs ? f(c.vs) : '')));
+  out.push(line(`Differs from ${cohorts[0].label} by more than chance`, v => (!v.of ? (v.blind ? 'too few days' : 'too few battles') : v.clear.length ? v.clear.map(k => byKey.get(k).label).join(', ') : `none of ${v.of}`)));
+  if (cohorts.some(c => c.vs && mixSay(c.vs.mix, spec || {}, false))) out.push(line('Also changed', v => mixSay(v.mix, spec || {}, false)));
+  return out;
+}
 
 /* ---------- trend plots ---------- */
 // keys: day keys oldest first, starting span - 1 days before the first day plotted. pool(keys) gives
@@ -520,15 +1215,13 @@ function groupBattles(items, by, allModes) {
   if (by === 'ship') out.sort((x, y) => y.items.length - x.items.length || (x.name < y.name ? -1 : 1));
   return out;
 }
-// items: battles { ship (id), shipName, result, damage, kills, mc, net, gross, fxp }. -> totals and a row per ship,
-// most played first. PR is the Personal Rating of the battles together; MC the mean of the battles that have one.
+// items: battles { ship (id), shipName, result, survived, rated, damage, kills, mc, mce, net, gross, fxp }. -> totals and a row
+// per ship, most played first. The win rate and PR are battleSum's, MC is mcSum's (mcs: all it says) over the battles PR counts.
 function sessionStats(items, expected) {
   const tally = list => {
-    const done = list.filter(x => x.result === 'win' || x.result === 'loss'), w = done.filter(x => x.result === 'win').length, dm = list.filter(x => x.damage != null), mcs = list.filter(x => x.mc != null);
-    const by = new Map();
-    for (const x of dm) { const s = by.get(x.ship) || [0, 0, 0, 0]; s[0]++; s[1] += x.result === 'win' ? 1 : 0; s[2] += x.damage; s[3] += x.kills || 0; by.set(x.ship, s); }
-    return { n: list.length, w, l: done.length - w, wr: done.length ? w / done.length * 100 : null, dmg: dm.length ? dm.reduce((t, x) => t + x.damage, 0) / dm.length : null,
-      kills: dm.length ? dm.reduce((t, x) => t + (x.kills || 0), 0) / dm.length : null, pr: prFrom(expected, [...by].map(([id, s]) => ({ id, s }))), mc: mcs.length ? mcs.reduce((t, x) => t + x.mc, 0) / mcs.length : null };
+    const t = battleSum(list, expected), dm = list.filter(x => x.damage != null), mcs = mcSum(list.filter(x => x.rated !== false && x.rated !== 0));
+    return { n: t.n, w: t.w, l: t.l, open: t.open, wr: t.wr, dmg: dm.length ? dm.reduce((t, x) => t + x.damage, 0) / dm.length : null,
+      kills: dm.length ? dm.reduce((t, x) => t + (x.kills || 0), 0) / dm.length : null, pr: t.pr ? t.pr.pr : null, mc: mcs.mc, mcs };
   };
   const all = tally(items), ships = new Map(), total = k => { const l = items.filter(x => x[k] != null); return l.length ? l.reduce((t, x) => t + x[k], 0) : null; };
   for (const x of items) { const k = x.ship || x.shipName; if (!ships.has(k)) ships.set(k, []); ships.get(k).push(x); }
@@ -603,7 +1296,8 @@ function buildCode(label) {
 // A row: si/id/sn/c/t identify the ship, me marks the recording player, w is 1 won / 0 lost / null,
 // dmg, k, sh and h (main-battery shells fired and hit), ld/ln and ms/mn (median lead and miss in metres
 // with the salvos behind them), tk (hits taken bow-on, angled, broadside), b the build (up, sk, co),
-// nm the player's name and tm 1 on the recorder's team. A record's id and d are the battle's.
+// nm the player's name and tm 1 on the recorder's team; sv, on the recorder's own row, 1 afloat / 0 sunk,
+// so a battle of theirs with no result counts as winShare says. A record's id and d are the battle's.
 // -> one entry per ship, most battles first; ups is per slot [[name, count]], sks and cos [[name, count]],
 // games each time it was sailed { id, d, nm, me, tm, w, dmg, k }, newest first.
 function shipTable(records, opt = {}) {
@@ -617,6 +1311,7 @@ function shipTable(records, opt = {}) {
     s.n++;
     s.games.push({ id: rec.id || '', d: rec.d || '', nm: r.nm || '', me: !!r.me, tm: r.tm ? 1 : 0, w: r.w === 1 || r.w === 0 ? r.w : null, dmg: typeof r.dmg === 'number' ? r.dmg : null, k: r.k || 0 });
     if (r.w === 1 || r.w === 0) { s.decided++; s.wins += r.w; }
+    else if (r.me && r.sv != null) { s.decided++; s.wins += winShare({ survived: !!r.sv }); }
     if (typeof r.dmg === 'number') { s.dmg += r.dmg; s.dmgN++; s.kills += r.k || 0; }
     if (r.sh > 0) { s.shots += r.sh; s.hits += r.h || 0; }
     if (r.ld != null && r.ln > 0) { s.lead += r.ld * r.ln; s.leadN += r.ln; }
@@ -797,18 +1492,46 @@ function divisionLetters(players) {
 }
 // Commander skill points: 0-9 bad, 10-12 warning, 13-16 caution, 17 and up good.
 function skillTone(points, warning) { return warning || points <= 9 ? 'bad' : points <= 12 ? 'warn' : points <= 16 ? 'caution' : 'good'; }
+// What the game calls a kind of battle (a replay's matchGroup), in a word that goes before "battles".
+const BATTLE_KINDS = { pvp: 'Random', cooperative: 'Co-op', ranked: 'Ranked', pve: 'Operation', clan: 'Clan', brawl: 'Brawl', event: 'Event' };
+const battleKind = mode => (Object.hasOwn(BATTLE_KINDS, mode) ? BATTLE_KINDS[mode] : mode ? tidyName(mode) : 'Unknown');
 const ratedBattle = type => /^(random|ranked|oldranked|pvp)/i.test(String(type || '').replace(/battle$/i, ''));
 const randomBattle = type => /^(random|pvp)/i.test(String(type || '').replace(/battle$/i, ''));
-// Match Contribution over many battles, as the stats page shows it beside PR: the mean of the battles
-// that have one. battles: [{ ship, mc, div }]; mode 'all', 'solo' or 'div'; ships: a Set of ship ids, or
-// nothing for every ship. -> { mc, n }, mc null when no battle counts.
-function mcMean(battles, mode = 'all', ships = null) {
-  let s = 0, n = 0;
-  for (const b of battles || []) {
-    if (!b || typeof b.mc !== 'number' || (mode === 'solo' && b.div) || (mode === 'div' && !b.div) || (ships && !ships.has(b.ship))) continue;
-    s += b.mc; n++;
+// The Match Contribution of a battle without its full results (the player was sunk and left, or an older
+// Deck Log read it), from what is known all the same. b: { ship (id), cls, damage, kills, alive (seconds),
+// mates (the ship ids of the player's team) }. -> points, null without the ship's averages.
+// Damage and kills count as in matchContribution. The rest of it goes with the class, the minutes alive and
+// the damage beside what the team's ships do on average. Those figures were fitted on 3,998 players in 169
+// Random battles with their results: tried on battles left out of the fit they explain 98% of the differences
+// in MC, 134 points off for one battle and 12 (give or take 22) too low on average for the recording player.
+// That is good enough in a mean over battles, never as the MC of one. Fit them again when matchContribution changes.
+const MC_REST = { DD: [10, 24], CA: [70, 11], BB: [100, 5], CV: [170, -1], SS: [0, 16] }, MC_TEAM = 230;
+function mcEstimate(b, expected) {
+  const e = expected && expected.get(b.ship), rest = MC_REST[b.cls];
+  if (!e || !(e[0] > 0) || !(e[1] > 0) || !rest || typeof b.damage !== 'number' || !(b.alive >= 0)) return null;
+  const team = (b.mates || []).map(id => (expected.get(id) || [0])[0]).filter(v => v > 0), avg = team.length ? team.reduce((t, v) => t + v, 0) / team.length : e[0];
+  return mcDamage(b.damage, e[0]) + mcKills(b.kills || 0, e[1]) + rest[0] + rest[1] * b.alive / 60 + MC_TEAM * b.damage / avg;
+}
+// The mean Match Contribution of battles that can have one: each counts with its own (mc), else with the
+// estimate (mce). Without those a player's worst battles drop out, the ones they were sunk in and left. Every
+// mean of MC comes from here. -> { mc, n, est, out }: the mean (null for none), the battles in it, how many of
+// those are estimated, and how many have neither.
+function mcSum(battles) {
+  const t = { mc: null, n: 0, est: 0, out: 0 };
+  let s = 0;
+  for (const b of battles) {
+    const own = typeof b.mc === 'number', v = own ? b.mc : b.mce;
+    if (typeof v !== 'number') { t.out++; continue; }
+    s += v; t.n++;
+    if (!own) t.est++;
   }
-  return { mc: n ? s / n : null, n };
+  if (t.n) t.mc = s / t.n;
+  return t;
+}
+// The same for the stats page. battles: [{ ship, mc, mce, div }]; mode 'all', 'solo' or 'div'; ships: a Set
+// of ship ids, or nothing for every ship.
+function mcMean(battles, mode = 'all', ships = null) {
+  return mcSum((battles || []).filter(b => b && !(mode === 'solo' && b.div) && !(mode === 'div' && !b.div) && !(ships && !ships.has(b.ship))));
 }
 // Personal Rating of one battle with its three parts. won: whether the recording player won.
 function prParts(expected, shipId, damage, kills, won) {
@@ -846,17 +1569,24 @@ function spotScore(ratio) {
   return ratio <= 1 ? 1150 * ratio : ratio <= 2 ? 1150 + (ratio - 1) * 600 : ratio <= 7 / 3 ? 1750 + (ratio - 2) * 3 * 700 : 2450 + (ratio - 7 / 3) * 975;
 }
 // Match Contribution (version 6 of the toolkit's formula) for one player: { total, parts } or { none: reason }.
-// The torpedo-warning bonus needs torpedo ranges from the game files and is left out.
+// The torpedo-warning bonus needs torpedo ranges from the game files and is left out. Two parts use the ship's
+// averages, damage and kills, and the others do not: mcInputs works those out, and mcFrom adds the two to them,
+// so a battle's MC can be worked out again from what it keeps (mcKept) with the averages of the day it is shown.
 function matchContribution(p, ctx, expected, opt = {}) {
+  return mcFrom(mcInputs(p, ctx, opt), p && p.ship, expected);
+}
+const mcDamage = (w, e) => 550 * Math.max(0, (w / e - 0.4) / 0.6);
+const mcKills = (k, e) => 150 * Math.max(0, (k / e - 0.1) / 0.9);
+// -> { w, k, rest, parts } or { none: reason }: the damage that counts (destroyer and submarine damage 1.2 times),
+// the kills, the sum of the parts that do not use the averages, and those parts.
+function mcInputs(p, ctx, opt = {}) {
   if (!opt.rated) return { none: 'Match contribution applies only to Random and Ranked battles' };
   if (!opt.ended) return { none: 'The recording ended before the battle did' };
-  const r = p && p.res, e = expected && expected.get(p.ship), t = r && ctx.team.get(p.team);
-  if (!r || typeof r.dmg !== 'number' || !(p.hp > 0) || !(p.cls in MC_PENALTY) || !e || !(e[0] > 0) || !(e[1] > 0) || !t) return { none: '' };
+  const r = p && p.res, t = r && ctx.team.get(p.team);
+  if (!r || typeof r.dmg !== 'number' || !(p.hp > 0) || !(p.cls in MC_PENALTY) || !t) return { none: '' };
   const parts = [], pot = r.pot || 0;
   const priority = (r.vs || []).reduce((s, x) => { const v = ctx.by.get(x[0]); return s + (v && (v.cls === 'DD' || v.cls === 'SS') ? x[1] : 0); }, 0);
   const weighted = r.dmg + 0.2 * priority;
-  parts.push({ label: 'Damage', pts: 550 * Math.max(0, (weighted / e[0] - 0.4) / 0.6), avg: 550, basis: 'Dynamic', detail: `${fmtInt(weighted)} vs ${fmtInt(e[0])} expected, destroyer and submarine damage x1.2` });
-  parts.push({ label: 'Kills', pts: 150 * Math.max(0, ((r.kills || 0) / e[1] - 0.1) / 0.9), avg: 150, basis: 'Dynamic', detail: `${r.kills || 0} vs ${e[1].toFixed(2)} expected` });
   if (t.dmg > 0) {
     const share = r.dmg / t.dmg, even = 1 / t.dealers;
     parts.push({ label: 'Share of team damage', pts: 200 * share / even, avg: 200, basis: 'Dynamic', detail: `${(share * 100).toFixed(1)}% of the team's damage to enemies, ${(even * 100).toFixed(1)}% is an even share` });
@@ -892,8 +1622,28 @@ function matchContribution(p, ctx, expected, opt = {}) {
     const items = cb.slice().sort((a, b) => b[1] - a[1]).map(x => { const v = ctx.by.get(x[0]); return `${Math.round(x[1] * 100)}% of ${(v && (opt.shipName ? opt.shipName(v) : v.shipName)) || 'a ship'} ${x[2] < 1 ? 'at once' : 'in ' + Math.round(x[2]) + ' s'}`; });
     parts.push({ label: 'Critical bursts', pts: 25 * cb.length, basis: 'Static', bonus: true, detail: `${cb.length} critical burst${cb.length === 1 ? '' : 's'}: ${items.join(', ')}. Seen only for ships near the recording player` });
   }
+  return { w: weighted, k: r.kills || 0, rest: parts.reduce((s, x) => s + x.pts, 0), parts };
+}
+// mcInputs' answer with the ship's averages: matchContribution's answer.
+function mcFrom(m, ship, expected) {
+  if (!m || m.none != null) return m || { none: '' };
+  const e = expected && expected.get(ship);
+  if (!e || !(e[0] > 0) || !(e[1] > 0)) return { none: '' };
+  const parts = [{ label: 'Damage', pts: mcDamage(m.w, e[0]), avg: 550, basis: 'Dynamic', detail: `${fmtInt(m.w)} vs ${fmtInt(e[0])} expected, destroyer and submarine damage x1.2` },
+    { label: 'Kills', pts: mcKills(m.k, e[1]), avg: 150, basis: 'Dynamic', detail: `${m.k} vs ${e[1].toFixed(2)} expected` }].concat(m.parts || []);
   const shown = parts.filter(x => !x.bonus || x.pts > 0).sort((a, b) => b.pts - a.pts);
-  return { total: parts.reduce((s, x) => s + x.pts, 0), parts: shown };
+  return { total: parts[0].pts + parts[1].pts + m.rest, parts: shown };
+}
+// The MC of a battle in the list, worked out with the averages given, the same figure as its Scoreboard's. b: the
+// list entry, with the ship, and mi: [w, k, rest] from mcInputs when the battle has its results, else mx: { al, mt },
+// the seconds alive and the team's ships, for the estimate (mcEstimate) when the battle is rated. -> { mc, mce }.
+function mcKept(b, expected) {
+  if (Array.isArray(b.mi)) {
+    const e = expected && expected.get(b.ship);
+    return { mc: e && e[0] > 0 && e[1] > 0 ? mcDamage(b.mi[0], e[0]) + mcKills(b.mi[1], e[1]) + b.mi[2] : null, mce: null };
+  }
+  const x = b.mx;
+  return { mc: null, mce: x ? mcEstimate({ ship: b.ship, cls: b.cls, damage: b.damage, kills: b.kills, alive: x.al, mates: x.mt }, expected) : null };
 }
 // The credits and experience of the recording player from the raw figures the engine stores
 // ({ prem, init, com, sub }): the game client's own sums. null when a figure is missing.
@@ -1462,10 +2212,11 @@ function tabsLoad(raw) {
 }
 
 if (typeof module === 'object' && module.exports) {
-  module.exports = { HOUR, DAY, PR_BANDS, WR_STEPS, CORE, Z, core, add, sub, derive, bandOf, wrBand, ymd, ymdDate, ymdLabel, parseExpected, prFrom, normDays, ymdNext, mergeHistory, defaultBase, RECENT_PERIODS, recentModel, replayModel, replayCard, periodChange, bandPos, vsBar, pairBar, sessionShare, landBetween,
-    TREND_PERIODS, median, trendStats, trendPeriods, trendByDay, trendDays, localDay, dayLabel, trendSeries, trendSpan, niceStep, trendDomain, scoreValue, tidyName, mapTitle, metLog, classMeans, teamBars, battlePr, groupBattles, sessionStats, replayQuery, DETAIL, detailLines, detailSum, MIX, mixKind, damageMix, relevantHits, divisionLetters, skillTone, ratedBattle, prParts, mcContext, spotScore, matchContribution, economics, toTsv, toMarkdown, toCsv, seriesAt, battleState, teamAdvantage, TL_KINDS, matchTimeline, gameName, buildLabel, buildCode, shipTable, buildMatrix,
+  module.exports = { HOUR, DAY, PR_BANDS, WR_STEPS, CORE, Z, core, add, sub, derive, bandOf, wrBand, ymd, ymdDate, ymdLabel, parseExpected, prFrom, openMeta, readingKeep, OPEN_WIN, winShare, battleTotals, battleSum, ymdAt, ymdNext, mergeHistory, addReading, historyFromSnaps, defaultBase, RECENT_PERIODS, recentModel, replayModel, replayCard, periodChanges, daySpread, holmTest, noteJoin, snapsGrow, battleKind, bandPos, vsBar, pairBar, sessionShare, landBetween,
+    TREND_PERIODS, median, trendStats, prSplit, RBANDS, VOLLEY_GAP, gunTempo, resultBits, TG_FMT, TG_SIGN, TARGET_GROUPS, TARGET_METRICS, TARGET_ROWS, DEFAULT_TARGETS, targetsFor, targetScope, targetSet, targetReset, evalTarget, splitPicks, tTwo, tCrit, SPREAD_MIN, figurePull, figureRange, figureGap, dayLikeness, cohortMix, cohortCompare, cohortSplit, cohortSay, targetTable, targetTableRows,
+    trendPeriods, trendByDay, trendDays, localDay, dayLabel, trendSeries, trendSpan, niceStep, trendDomain, scoreValue, tidyName, mapTitle, metLog, classMeans, teamBars, battlePr, groupBattles, sessionStats, replayQuery, DETAIL, detailLines, detailSum, MIX, mixKind, damageMix, relevantHits, divisionLetters, skillTone, ratedBattle, prParts, mcContext, spotScore, matchContribution, mcInputs, mcFrom, mcKept, economics, toTsv, toMarkdown, toCsv, seriesAt, battleState, teamAdvantage, TL_KINDS, matchTimeline, gameName, buildLabel, buildCode, shipTable, buildMatrix,
     BAL, shellFly, shellTable, shellAt, rawPen, rayPlates, zoneInside, shellThrough, shellOutcome, shellDir, hitPlates, shellBounce, hitRun, armorAimed, armorGrid,
-    HEAT_N, heatRecord, heatMaps, heatSum, heatBlur, heatTop, heatSquares, randomBattle, mcMean,
+    HEAT_N, heatRecord, heatMaps, heatSum, heatBlur, heatTop, heatSquares, randomBattle, mcMean, mcSum, mcEstimate,
     RATE, rate, rateBattles, sampleAdd, sampleExpected, DR_PARTS, drFrom,
     TAB_PINS, TAB_MAX, TAB_V, tabId, tabsNew, tabFind, tabOrder, tabShow, tabOpen, tabClose, tabMove, tabSet, tabStep, tabAt, tabsGone, tabsSave, tabsLoad,
     tabSideId, tabHost, tabAll, tabTwo, tabJoin, tabPart, tabSwap, tabTrade };

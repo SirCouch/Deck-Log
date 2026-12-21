@@ -209,19 +209,22 @@ function frSync() {
   for (const id of [t.id, tabSideId(t)]) { const c = id && FR.ctx.get(id); if (c) FR.strip = tabSet(FR.strip, id, { view: c.tab }); }
 }
 // The sample player and a battle that was only looked at, not kept, have nothing to come back to.
-const frLasting = t => t.kind === 'battle' ? RP.list.some(x => x.id === t.key) : /^(na|eu|asia):\d{1,15}$|^rp:./.test(t.key);
+const frLasting = t => t.kind === 'battle' ? RP.unread || RP.list.some(x => x.id === t.key) : /^(na|eu|asia):\d{1,15}$|^rp:./.test(t.key);
 function frKeep() {
   if (!FR.ready) return;
   frSync();
   const S = FR.strip, v = tabsSave({ list: S.list.filter(frLasting), on: S.on, n: S.n }), text = JSON.stringify(v);
   if (text !== FR.kept) { FR.kept = text; LS.set('tabs', v); }
 }
+// Until storage has been read the app takes no input (#fr is inert in index.html): what was opened before that would
+// be closed again here, and filling a lost database (backup.js) takes seconds.
+for (const type of ['keydown', 'dragover', 'drop']) window.addEventListener(type, e => { if (!FR.ready) { e.stopImmediatePropagation(); if (type !== 'keydown') e.preventDefault(); } }, true);
 function frBoot(desk) {
   FR.version = (desk && desk.version) || '';
   const raw = LS.get('tabs', null);
   let S = FR.start === 'same' ? tabsLoad(raw) : tabsNew();
   for (const t of S.list) if (!frLasting(t)) S = tabClose(S, t.id);
-  FR.strip = S; FR.ready = true;
+  FR.strip = S; FR.ready = true; $('#fr').inert = false;
   if (!raw && FR.start === 'same') {            // the first start with tabs: the player that used to load by itself gets one
     const last = LS.get('recent', [])[0];
     if (last && last.replay) { openReplayPlayer(last.nick); return; }
@@ -262,8 +265,18 @@ function frDay(sec) {
   const d = new Date(sec * 1000);
   return d.toDateString() === new Date().toDateString() ? 'today' : d.toLocaleDateString('en-US', Object.assign({ month: 'short', day: 'numeric' }, d.getFullYear() === new Date().getFullYear() ? null : { year: 'numeric' }));
 }
+// What the status bar says while something could not be stored (DB.problem).
+function frProblem() {
+  const why = DB.problem;
+  if (!why) return '';
+  const [text, more] = why === 'open' ? ['Saved data not opened', 'Deck Log could not open what it keeps on this computer, so your saved battles are not shown and nothing is being saved. Make sure the disk has room, then restart Deck Log.']
+    : why === 'read' ? ['Saved data not read', 'Deck Log could not read part of what it keeps on this computer, so that part is not shown. It stays as it is: nothing is written over it. Restart Deck Log to try again.']
+    : [why === 'room' ? 'Not saved: the disk is full' : 'Not saved', `Deck Log could not save to this computer, because ${SAVE_WHY[why]}. A battle that was not saved stays in the replay folder and can be analysed again. Anything else is tried again every half minute while Deck Log is open.`];
+  return `<span class="fr-bad" title="${esc(more)}">${text}</span>`;
+}
+DB.onProblem = () => { if (FR.ready) frStatus(); };
 function frStatus() {
-  const d = RP.desk, bits = [`<span>${d.folder ? 'Watching ' + esc(d.folder) : 'No replay folder set'}</span>`, `<span>${plural(RP.list.length, 'battle')} analysed</span>`];
+  const d = RP.desk, bits = [frProblem(), bkStatus(), `<span>${d.folder ? 'Watching ' + esc(d.folder) : 'No replay folder set'}</span>`, RP.unread ? '' : `<span>${plural(RP.list.length, 'battle')} analysed</span>`, !RP.unread && rpHeld().length ? `<span title="${esc(rpHeldSay())}">${plural(rpHeld().length, 'battle')} waiting for parser data</span>` : ''];
   if (RP.pending) bits.push(`<span><i class="spin"></i>${esc(RP.status || 'Working')}${RP.pending > 1 ? `, ${RP.pending} files left` : ''}</span>`);
   if (state.demo) bits.push('<span>Sample data</span>');
   else bits.push(`<span>${state.expectedAt ? 'Server averages from ' + frDay(state.expectedAt) : state.expected ? 'Server averages loaded' : 'No server averages yet'}</span>`);
@@ -442,7 +455,7 @@ const SET_SEGS = { 's-region': 'region', 's-theme': 'theme', 's-start': 'start' 
 function setSeg(id, v) { for (const b of $('#' + id).children) b.setAttribute('aria-pressed', String(b.dataset.v === v)); }
 function setClose() { const d = $('#settings'); if (d.close) d.close(); else d.removeAttribute('open'); }
 function setFolder() {
-  const d = RP.desk, known = new Set(RP.list.map(x => x.file));
+  const d = RP.desk, known = rpKnownFiles();
   $('#s-folder').textContent = d.folder || 'Not set';
   $('#s-folder-btn').textContent = d.folder ? 'Change' : 'Choose';
   $('#s-folder-n').textContent = d.folder ? `${plural(d.files.length, 'replay')} in the folder, ${int(d.files.filter(f => known.has(f.name)).length)} analysed.`
@@ -456,11 +469,13 @@ async function setDefs(check) {
   const say = v => v ? `up to game ${(v[v.length - 1] === 0 && v.length > 2 ? v.slice(0, -1) : v).join('.')}` : 'none found';
   if (check) { btn.disabled = true; el.textContent = '· checking'; }
   try {
-    const before = check ? JSON.parse(btn.dataset.have || '[]') : [];
-    const r = await fetch('replay/defs/index.json' + (check ? '?recheck' : ''), { cache: 'no-store' }), have = ((r.ok && (await r.json()).versions) || []).map(String);
-    const added = have.filter(v => !before.includes(v)).length;
-    btn.dataset.have = JSON.stringify(have);
-    el.textContent = `· ${say(newest(have))}${check ? (added ? ` · ${added} new` : ' · nothing newer') : ''}`;
+    const before = check ? JSON.parse(btn.dataset.have || '{}') : {};
+    const r = await fetch('replay/defs/index.json' + (check ? '?recheck=now' : ''), { cache: 'no-store' }), idx = (r.ok && await r.json()) || {}, have = (idx.versions || []).map(String), files = idx.files || {};
+    const added = have.filter(v => !(v in before)).length, fixed = have.filter(v => v in before && before[v] !== (files[v] || '')).length;
+    btn.dataset.have = JSON.stringify(Object.fromEntries(have.map(v => [v, files[v] || ''])));
+    const found = [added ? `${added} new` : '', fixed ? `${fixed} corrected` : ''].filter(Boolean).join(', ');
+    el.textContent = `· ${say(newest(have))}${check ? ` · ${found || (idx.checked === false ? 'could not look for newer ones, try again later' : 'nothing newer')}` : ''}`;
+    if (check && found) rpHeldRetry().then(rpDeskUpgrade);
   } catch (e) { el.textContent = '· could not be read'; }
   btn.disabled = false;
 }
@@ -475,7 +490,7 @@ function openSettings() {
   $('#s-auto').checked = !!RP.desk.auto;
   const auto = hoAuto();
   $('#s-home').value = LS.get('homeName', ''); $('#s-home').placeholder = auto ? `${auto}, from the newest replay` : 'As it shows in battle';
-  setFolder(); setDefs(false);
+  setFolder(); setDefs(false); bkSettings();
   $('#s-clear').textContent = 'Clear saved stats';
   $('#s-about').textContent = `Deck Log${FR.version ? ' ' + FR.version : ''} · Ctrl , opens this`;
   if (d.showModal) d.showModal(); else d.setAttribute('open', '');
@@ -513,15 +528,21 @@ for (const id of ['#s-app', '#s-home']) $(id).addEventListener('keydown', e => {
 $('#s-close').addEventListener('click', setClose);
 $('#s-x').addEventListener('click', setClose);
 $('#s-clear').addEventListener('click', async () => {
-  await DB.clear();
+  const done = rpHalt();                 // no battle is stored or removed meanwhile (replays.js)
+  try { await frClear(); } finally { done(); }
+});
+async function frClear() {
+  if (!(await mtNotes()) || !(await DB.clear())) { $('#s-clear').textContent = 'Could not clear'; return; }
+  RP.era++;                              // a battle analysed before is not stored after
+  const copy = await bkClear();
   await DB.set('notes', MT.notes); MT.met = null;                   // notes are written by hand: they stay
-  const stay = ['decklog:appId', 'decklog:theme', 'decklog:tabsStart', 'decklog:homeName'];
+  const stay = ['decklog:appId', 'decklog:theme', 'decklog:tabsStart', 'decklog:homeName', 'decklog:targets', 'decklog:noteEdits'];      // and the Trends targets, also set by hand
   try { Object.keys(localStorage).filter(k => k.startsWith('decklog:') && !stay.includes(k)).forEach(k => localStorage.removeItem(k)); } catch (e) { /* ignore */ }
-  $('#s-clear').textContent = 'Cleared';
+  $('#s-clear').textContent = copy ? 'Cleared' : 'Cleared, but not the copy'; bkSettings();
   state.demo = false; state.ships = new Map(); state.shipsAt = 0; state.expected = null; state.expectedAt = null;
-  RP.list = []; RP.cur = null; RP.desk.dismissed = new Set(); RP.trends = null;
+  RP.list = []; RP.unread = false; RP.cur = null; RP.desk.dismissed = new Set(); RP.trends = null;
   hoForget();
   frReset();
   render();
   loadExpected().then(render);
-});
+}

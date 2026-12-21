@@ -1,5 +1,6 @@
 """Builds the replay/ folder of the Deck Log app: analysis engine, parser data per game version, Pyodide runtime."""
 import datetime
+import hashlib
 import io
 import json
 import os
@@ -16,9 +17,17 @@ from make_pi import pi_words  # noqa: E402
 
 
 def zip_write(zf, arcname, data):
+    # Every file here is text, and its line ends are made plain: a Windows checkout of the parser project has them as
+    # CRLF, the daily job's on Linux as LF, and each change of a file's bytes makes every installed app fetch it and read
+    # its battles again.
+    if isinstance(data, str):
+        data = data.encode('utf-8')
+    if b'\0' not in data:
+        data = data.replace(b'\r\n', b'\n')
     info = zipfile.ZipInfo(arcname, date_time=(2020, 1, 1, 0, 0, 0))     # fixed timestamps: identical input, identical zip
     info.compress_type = zipfile.ZIP_DEFLATED
     info.external_attr = 0o644 << 16
+    info.create_system = 3                 # Unix, as on the daily job's Linux: Python writes down the system it runs on
     zf.writestr(info, data)
 
 
@@ -62,6 +71,7 @@ def build(upstream, out, pyodide_dir=None, keep_versions=12):
     for old in os.listdir(os.path.join(out, 'defs')):
         if old.endswith('.zip') and old[:-4] not in versions:
             os.remove(os.path.join(out, 'defs', old))
+    files = {}                               # each file's SHA-256: an installed app fetches the ones that have changed
     for v in versions:
         vdir = os.path.join(vroot, v)
         buf = io.BytesIO()
@@ -78,8 +88,9 @@ def build(upstream, out, pyodide_dir=None, keep_versions=12):
             zip_write(zf, 'items.json', json.dumps(items, separators=(',', ':'), sort_keys=True))
         with open(os.path.join(out, 'defs', v + '.zip'), 'wb') as f:
             f.write(buf.getvalue())
+        files[v] = hashlib.sha256(buf.getvalue()).hexdigest()
     with open(os.path.join(out, 'defs', 'index.json'), 'w') as f:
-        json.dump({'versions': versions, 'engine': decklog_replay.ENGINE_VERSION, 'parser': 'Monstrofil/replays_unpack'}, f)
+        json.dump({'versions': versions, 'files': files, 'engine': decklog_replay.ENGINE_VERSION, 'parser': 'Monstrofil/replays_unpack'}, f)
 
     # ---- worker modules ---------------------------------------------------------
     import base64

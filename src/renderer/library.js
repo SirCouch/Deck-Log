@@ -6,18 +6,24 @@
    replay folder when none is; the inspector belongs to the views that have one (Ships, Maps). Also the
    session: a set of battles added up overall and by ship. The sums are groupBattles and sessionStats
    in calc.js. */
-const LIB_V = 1;                          // raise when libExtra changes: stored list entries are rebuilt from their summaries
+const LIB_V = 4;                          // raise when libExtra changes: stored list entries are rebuilt from their summaries (2 added the kills some early entries lack, and the result with the false draws out, 3 the estimate of MC, 4 what MC is worked out from in place of the figure)
 const LIB_STATS = [['dmg', 'Avg damage'], ['wr', 'Win rate'], ['kills', 'Avg frags'], ['pr', 'PR'], ['mc', 'MC'], ['n', 'Battles']];
-const LIB = { group: LS.get('libGroup', 'date'), allModes: !!LS.get('libAllModes', false), shut: new Set(),
+const LIB = { unread: new Set(), group: LS.get('libGroup', 'date'), allModes: !!LS.get('libAllModes', false), shut: new Set(),
   opened: Date.now(), ses: Object.assign({ mode: 'manual', ids: [] }, LS.get('libSession', {})), div: 'all', stat: 'dmg', job: null, pickT: 0, side: '' };
 const libSaveSes = () => LS.set('libSession', LIB.ses);
-// What the list keeps about a battle beyond rpStore's entry: figures that need the whole summary.
+// What the list keeps about a battle beyond rpStore's entry: figures that need the whole summary. Of MC it keeps what
+// MC is worked out from, mi (mcInputs) or for the estimate mx, never the figure: libMc works it out with the averages
+// of the day it shows, as the Scoreboard does, so one battle has one MC everywhere.
 function libExtra(cur) {
   const a = cur.raw, m = a.meta, me = cur.P.get(m.me);
   cur.inD = null;
   const D = inData(cur), row = me && D.by.get(me.e), eco = D.eco;
   cur.inD = null;                                                    // built before names and averages may have loaded: not kept
-  return { x: LIB_V, xe: !!(state.expected && state.expected.size), mode: m.gameType || m.mode || '', rated: D.rated, mc: row && row.v.mc != null ? Math.round(row.v.mc) : null,
+  const kills = me ? (me.res ? me.res.kills : (a.deaths || []).filter(d => d[2] === me.e).length) : null;
+  const mi = row && row.mi && row.mi.none == null ? [row.mi.w, row.mi.k, row.mi.rest] : null;
+  const mx = me && !mi && D.rated ? { al: (me.died != null ? me.died : m.end) - m.start, mt: a.players.filter(p => p.team === me.team).map(p => p.ship) } : null;
+  return { result: m.result || null, kills, mi, mx, mc: undefined, mce: undefined, xe: undefined,
+    x: LIB_V, mode: m.gameType || m.mode || '', rated: D.rated,
     div: me && me.div ? a.players.filter(p => p.div === me.div && p.team === me.team && p.e !== me.e).map(p => p.name) : [], dur: Math.round(m.end - m.start), surv: me ? me.died == null : null,
     bxp: row && row.v.bxp != null ? row.v.bxp : null, net: eco ? eco.credits.net : null, gross: eco ? eco.credits.gross : null, fxp: eco ? eco.experience.free : null };
 }
@@ -27,22 +33,28 @@ function libJoin(entry) {
   if (isNaN(t) || t + (entry.dur || 0) * 1000 < LIB.opened - 60000 || LIB.ses.ids.includes(entry.id)) return;
   LIB.ses.ids.push(entry.id); libSaveSes();
 }
-const libStale = r => r.x !== LIB_V || (!r.xe && r.rated && state.expected && state.expected.size > 0);
+const libStale = r => !LIB.unread.has(r.id) && r.x !== LIB_V;
+// A battle's MC and estimate (mcKept) with the averages of now. An entry not rebuilt yet (libBackfill) shows what it kept.
+const libMc = r => (r.x === LIB_V ? mcKept(r, state.expected) : { mc: r.mc != null ? r.mc : null, mce: r.mce != null ? r.mce : null });
 function libBackfill() {
   if (LIB.job || !RP.list.some(libStale)) return;
   LIB.job = (async () => {
+    const era = RP.era;
     for (const r of RP.list.filter(libStale)) {
-      try { const a = await DB.get('rp:' + r.id); if (a && rpKnown(a)) Object.assign(r, libExtra(rpHydrate(a))); else Object.assign(r, { x: LIB_V, xe: true }); }
-      catch (e) { Object.assign(r, { x: LIB_V, xe: true }); }
+      let a;
+      try { a = await DB.get('rp:' + r.id); } catch (e) { LIB.unread.add(r.id); continue; }            // left as it is until the next start
+      try { if (a && rpKnown(a)) Object.assign(r, libExtra(rpHydrate(a))); else Object.assign(r, { x: LIB_V, mc: undefined, mce: undefined }); }
+      catch (e) { Object.assign(r, { x: LIB_V, mc: undefined, mce: undefined }); }
     }
-    await DB.set('rp:index', RP.list);
+    if ((await rpCalm()) === era) await DB.set('rp:index', RP.list);      // never the list of before Clear saved stats
   })().finally(() => { LIB.job = null; if (rpHost() && (RP.tab === 'list' || RP.tab === 'session')) rpRedraw(); else if (state.view === 'stats') render(); });
 }
 
 /* ---------- the list ---------- */
-const libPr = r => (r.rated !== false && r.kills != null && r.damage != null ? (prParts(state.expected, r.ship, r.damage, r.kills, r.result === 'win') || {}).total : null);
-const rpLibItem = r => ({ r, id: r.id, map: r.mapName, ship: rpShipName(r), shipName: rpShipName(r), name: r.name, cls: r.cls, tier: r.tier, result: r.result, damage: r.damage, kills: r.kills, hit: r.hit, date: r.date,
-  mode: r.mode || '', div: r.div || [], rated: r.rated !== false, mc: r.mc != null ? r.mc : null, pr: (() => { const v = libPr(r); return v != null ? v : null; })() });
+const libBattle = r => ({ ship: r.ship, result: r.result, survived: r.surv, damage: r.damage, kills: r.kills, rated: r.rated !== false });        // as battleSum reads it
+const libPr = r => (r.kills != null ? (battleSum([libBattle(r)], state.expected).pr || {}).pr : null);
+const rpLibItem = r => ({ r, id: r.id, map: r.mapName, ship: rpShipName(r), shipName: rpShipName(r), name: r.name, cls: r.cls, tier: r.tier, result: r.result, survived: r.surv, damage: r.damage, kills: r.kills, hit: r.hit, date: r.date,
+  mode: r.mode || '', div: r.div || [], rated: r.rated !== false, ...libMc(r), pr: (() => { const v = libPr(r); return v != null ? v : null; })() });
 const libMode = s => String(s || '').replace(/Battle$/, '').replace(/([a-z])([A-Z])/g, '$1 $2');
 const LIB_RESULT = { win: 'Victory', loss: 'Defeat', draw: 'Draw' };
 const libTime = d => d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
@@ -88,12 +100,13 @@ function rpLibRows() {
   return { rows, count, found };
 }
 // The battles found, added up for the overview in the middle.
+const libMcSum = found => mcSum(found.filter(x => x.rated));
 function libSum(found) {
-  const done = found.filter(x => x.result === 'win' || x.result === 'loss'), dmg = found.filter(x => x.damage != null), rated = found.filter(x => x.pr != null), mcs = found.filter(x => x.mc != null && x.rated);
+  const t = battleSum(found.map(x => libBattle(x.r)), state.expected), dmg = found.filter(x => x.damage != null), mc = libMcSum(found);
   const dd = (label, v, band) => `<div><dt>${label}</dt><dd>${v}${band ? `<i class="dot" style="--c:${band.c}" title="${band.name}"></i>` : ''}</dd></div>`;
-  const pr = rated.length ? sum(rated, x => x.pr) / rated.length : null, mc = mcs.length ? sum(mcs, x => x.mc) / mcs.length : null;
-  return dd('Battles', int(found.length)) + dd('Won', done.length ? share(done.filter(x => x.result === 'win').length, done.length) : dash) + dd('Avg damage', dmg.length ? int(sum(dmg, x => x.damage) / dmg.length) : dash)
-    + dd('Avg kills', dmg.length ? dec(sum(dmg, x => x.kills || 0) / dmg.length) : dash) + dd('PR', pr != null ? int(pr) : dash, pr != null ? PR_BANDS[bandOf(pr)] : null) + dd('MC', mc != null ? int(mc) : dash, mc != null ? PR_BANDS[bandOf(mc)] : null);
+  const pr = t.pr ? t.pr.pr : null;
+  return dd('Battles', int(found.length)) + dd('Won', t.wr != null ? pct(t.wr, 0) : dash) + dd('Avg damage', dmg.length ? int(sum(dmg, x => x.damage) / dmg.length) : dash)
+    + dd('Avg kills', dmg.length ? dec(sum(dmg, x => x.kills || 0) / dmg.length) : dash) + dd('PR', pr != null ? int(pr) : dash, pr != null ? PR_BANDS[bandOf(pr)] : null) + dd('MC', mcNum(mc), mc.mc != null ? PR_BANDS[bandOf(mc.mc)] : null);
 }
 // Typing in the search: the rows, the count and the overview follow, the search box itself is left alone.
 function libFound() {
@@ -101,11 +114,12 @@ function libFound() {
   set('rp-rows', el => { el.innerHTML = x.rows; });
   set('rp-count', el => { el.textContent = x.count; });
   set('rp-sum', el => { el.innerHTML = libSum(x.found); });
+  set('rp-sum-n', el => { el.textContent = mcSay(libMcSum(x.found)); });
   set('rp-sum-h', el => { el.textContent = RP.q.trim() ? 'The battles found' : 'Every battle'; });
 }
 // A pick moves only the marks, until the battle has been read.
 function libMarkRows() { document.querySelectorAll('#fr-left .bl-row').forEach(el => el.setAttribute('aria-current', String(el.dataset.v === RP.pick))); }
-const LIB_HELP = 'Any word looks in the map, ship and player. Also: win, loss, a class (dd, ca, bb, cv, ss), map: ship: player: mode: div: tier: date:2026-12, and damage, kills, hit, pr, mc with &gt;=, &lt;=, &gt;, &lt; or =. PR and MC are worked out as on the battle’s scoreboard and apply to Random and Ranked battles.';
+const LIB_HELP = 'Any word looks in the map, ship and player. Also: win, loss, a class (dd, ca, bb, cv, ss), map: ship: player: mode: div: tier: date:2026-12, and damage, kills, hit, pr, mc with &gt;=, &lt;=, &gt;, &lt; or =. PR and MC are worked out as on the battle’s scoreboard and apply to Random and Ranked battles; one you left before its end has no MC to look for.';
 
 /* ---------- the Battles tab ---------- */
 const LIB_VIEWS = [['list', 'Battles'], ['ships', 'Ships'], ['maps', 'Maps'], ['trends', 'Trends'], ['session', 'Session']];
@@ -113,12 +127,12 @@ const LIB_VIEWS = [['list', 'Battles'], ['ships', 'Ships'], ['maps', 'Maps'], ['
 function libDraw() {
   const v = RP.tab, picked = v === 'list' && RP.pick ? RP.list.find(x => x.id === RP.pick) : null;
   let bt = null;                                     // the battle picked, laid out for the middle and the inspector (replays.js)
-  const main = v === 'ships' ? shView() : v === 'maps' ? hmView() : v === 'trends' ? rpTrendsView() : v === 'session' ? libSessionView()
-    : RP.cur ? (bt = rpBattle()).main : picked ? rpOpening(picked.mapName || 'Battle') : libHome();
+  const main = RP.unread ? `<div class="bl-mh"><h1>Battles</h1></div>${rpUnread()}` : v === 'ships' ? shView() : v === 'maps' ? hmView() : v === 'trends' ? rpTrendsView() : v === 'session' ? libSessionView()
+    : RP.cur ? (bt = rpBattle()).main : picked ? rpOpening(picked.mapName || 'Battle', picked.id) : libHome();
   libLeftDraw();
-  app.innerHTML = main;
+  app.innerHTML = (RP.cur ? '' : bkNote()) + main;
   $('.fr-page').classList.add('fit');
-  libSide(v === 'ships' ? shSide() : v === 'maps' ? hmSide() : bt && bt.side ? { key: bt.sideKey, html: bt.side, label: bt.sideLabel } : null);
+  libSide(RP.unread ? null : v === 'ships' ? shSide() : v === 'maps' ? hmSide() : v === 'trends' ? tgSide() : bt && bt.side ? { key: bt.sideKey, html: bt.side, label: bt.sideLabel } : null);
   document.title = RP.cur ? `${RP.cur.raw.meta.mapName} replay - Deck Log` : 'Battles - Deck Log';
 }
 // The inspector of the view showing, { key, html, label } or null; another key starts it at the top.
@@ -131,7 +145,7 @@ function libSide(s) {
 // The left pane: the views, then the view's own controls and list. Its top stays put while the list
 // scrolls under it; the pane itself scrolls, so the frame keeps its place per tab.
 function libLeftDraw() {
-  const v = RP.tab, x = v === 'ships' ? shLeft() : v === 'maps' ? hmLeft() : v === 'trends' ? rpTrendsLeft() : v === 'session' ? libSessionLeft() : libListLeft();
+  const v = RP.tab, x = RP.unread ? {} : v === 'ships' ? shLeft() : v === 'maps' ? hmLeft() : v === 'trends' ? rpTrendsLeft() : v === 'session' ? libSessionLeft() : libListLeft();
   const nav = `<nav class="bl-nav" aria-label="Replay views">${LIB_VIEWS.map(([k, l]) => `<button type="button" data-act="rp-tab" data-v="${k}"${RP.tab === k ? ' aria-current="page"' : ''}>${l}</button>`).join('')}</nav>`;
   frPane('fr-left', `<div class="bl-pane"><div class="bl-top">${nav}${x.head ? `<div class="bl-head">${x.head}</div>` : ''}</div>${x.list || ''}${x.foot ? `<p class="bl-foot">${x.foot}</p>` : ''}</div>`, 'Battles');
   const top = $('#fr-left .bl-top');
@@ -161,6 +175,7 @@ function libHome() {
     <div class="drop" id="drop"><button class="btn" data-act="rp-add">Add replay files</button><span>or drop them anywhere on this window</span>
       <button class="btn" data-act="rp-sample">Open the sample battle</button></div>
     ${RP.list.length ? `<section class="pl-sec"><h2 id="rp-sum-h">${RP.q.trim() ? 'The battles found' : 'Every battle'}</h2><dl class="pl-stats" id="rp-sum">${libSum(found)}</dl>
+      <p class="pl-note" id="rp-sum-n">${mcSay(libMcSum(found))}</p>
       <p class="pl-note">Pick a battle on the left to see it here. Double-click it, or press Open in a tab beside it, for a tab of its own. Right-click a battle or a day for its menu.</p></section>
       <section class="pl-sec"><h2>Searching the list</h2><p class="pl-note">${LIB_HELP}${LIB.job ? ' <i class="spin"></i>Working out the ratings of older battles.' : ''}</p></section>` : ''}`;
 }
@@ -172,7 +187,7 @@ function libSessionItems() {
 }
 const libSince = () => new Date(LIB.opened).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
 function libSessionTable(S) {
-  return [['Ship', 'Battles', 'Win rate', 'Avg damage', 'Avg frags', 'PR', 'MC']].concat(S.ships.map(x => [x.name, String(x.n), x.wr != null ? x.wr.toFixed(0) + '%' : '-', x.dmg != null ? int(x.dmg) : '-', x.kills != null ? x.kills.toFixed(2) : '-', x.pr != null ? x.pr.toFixed(0) : '-', x.mc != null ? x.mc.toFixed(0) : '-']));
+  return [['Ship', 'Battles', 'Win rate', 'Avg damage', 'Avg frags', 'PR', 'MC', 'MC estimated for']].concat(S.ships.map(x => [x.name, String(x.n), x.wr != null ? x.wr.toFixed(0) + '%' : '-', x.dmg != null ? int(x.dmg) : '-', x.kills != null ? x.kills.toFixed(2) : '-', x.pr != null ? x.pr.toFixed(0) : '-', x.mc != null ? x.mc.toFixed(0) : '-', String(x.mcs.est)]));
 }
 const libSeg = (act, cur, list, label) => `<div class="seg" role="group" aria-label="${label}">${list.map(x => `<button data-act="${act}" data-v="${x[0]}" aria-pressed="${cur === x[0]}"${x[2] ? ` title="${esc(x[2])}"` : ''}>${x[1]}</button>`).join('')}</div>`;
 // The left pane: which battles make the session, copying it, and its battles.
@@ -196,24 +211,39 @@ function libSessionView() {
     <p class="pl-sub">A set of battles added up from the recording player’s side: overall and by ship.</p>`;
   if (!S.n) return head + `<section class="pl-sec"><h2>No battles in this session yet</h2><p class="pl-note">${manual ? 'Battles you play join the session as they finish. You can also set or add battles from the menu of a battle or a day in the Battles list.' : `Battles that start after ${libSince()} join the session as they finish.`}</p></section>`;
   return head + `<dl class="pl-stats">${dd('Battles', int(S.n))}${dd(S.wr != null ? `Won–lost, ${S.wr.toFixed(0)}%` : 'Won–lost', `${S.w}–${S.l}`)}${dd('Avg damage', S.dmg != null ? int(S.dmg) : dash)}${dd('Avg frags', S.kills != null ? S.kills.toFixed(2) : dash)}
-      ${dd(S.pr != null ? `PR, ${PR_BANDS[bandOf(S.pr)].name}` : 'PR', S.pr != null ? S.pr.toFixed(0) : dash, S.pr)}${dd(S.mc != null ? `MC, ${PR_BANDS[bandOf(S.mc)].name}` : 'MC', S.mc != null ? S.mc.toFixed(0) : dash, S.mc)}</dl>
+      ${dd(S.pr != null ? `PR, ${PR_BANDS[bandOf(S.pr)].name}` : 'PR', S.pr != null ? S.pr.toFixed(0) : dash, S.pr)}${dd(S.mc != null ? `MC, ${PR_BANDS[bandOf(S.mc)].name}` : 'MC', S.mc != null ? (S.mcs.est ? '~' : '') + S.mc.toFixed(0) : dash, S.mc)}</dl>
     <p class="lib-facts">${S.best ? `<span>Best: ${esc(S.best.name)} (${S.best.kills} ${S.best.kills === 1 ? 'frag' : 'frags'})</span>` : ''}${S.max ? `<span>Max DMG: ${esc(S.max.name)} (${int(S.max.damage)})</span>` : ''}
       ${S.fxp != null ? `<span>Free XP: ${int(S.fxp)}</span>` : ''}${S.gross != null ? `<span>Credits Earned: ${int(S.gross)}</span>` : ''}${S.net != null ? `<span>Net Credits: ${int(S.net)}</span>` : ''}</p>
+    ${S.open ? `<p class="pl-note">${openSay(S.open)}</p>` : ''}${mcSay(S.mcs) ? `<p class="pl-note">${mcSay(S.mcs)}</p>` : ''}
     <section class="pl-sec"><h2>Ships</h2><table class="pl-t"><thead><tr><th>Ship</th><th>Battles</th><th>Win rate</th><th>Avg damage</th><th>Avg frags</th><th>PR</th><th>MC</th></tr></thead>
-      <tbody>${S.ships.map(x => `<tr><td><b>${esc(x.name)}</b></td><td>${int(x.n)}</td><td>${x.wr != null ? x.wr.toFixed(0) + '%' : dash}</td><td>${fmt('dmg', x.dmg)}</td><td>${fmt('kills', x.kills)}</td><td>${prChip(x.pr)}</td><td>${inChip(x.mc)}</td></tr>`).join('')}</tbody></table></section>
+      <tbody>${S.ships.map(x => `<tr><td><b>${esc(x.name)}</b></td><td>${int(x.n)}</td><td>${x.wr != null ? x.wr.toFixed(0) + '%' : dash}</td><td>${fmt('dmg', x.dmg)}</td><td>${fmt('kills', x.kills)}</td><td>${prChip(x.pr)}</td><td>${mcChip(x.mcs)}</td></tr>`).join('')}</tbody></table></section>
     <section class="pl-sec"><div class="pl-hrow"><h2>Chart</h2>${libSeg('lib-stat', stat, LIB_STATS, 'Statistic')}</div>
-      ${top > 0 ? `<div class="lib-chart">${S.ships.map(x => `<div class="lib-barrow"><span>${esc(x.name)}</span><div class="lib-track"><i style="width:${((x[stat] || 0) / top * 100).toFixed(1)}%"></i></div><b>${fmt(stat, x[stat])}</b></div>`).join('')}</div>` : '<p class="pl-note">Nothing to plot for the current filters.</p>'}</section>`;
+      ${top > 0 ? `<div class="lib-chart">${S.ships.map(x => `<div class="lib-barrow"><span>${esc(x.name)}</span><div class="lib-track"><i style="width:${((x[stat] || 0) / top * 100).toFixed(1)}%"></i></div><b>${stat === 'mc' && x.mcs.est ? '~' : ''}${fmt(stat, x[stat])}</b></div>`).join('')}</div>` : '<p class="pl-note">Nothing to plot for the current filters.</p>'}</section>`;
 }
 
 /* ---------- menus and controls ---------- */
-function libRemove(id) {
-  const gone = RP.list.find(x => x.id === id);
-  RP.list = RP.list.filter(x => x.id !== id); DB.set('rp:index', RP.list); DB.del('rp:' + id); DB.del('rp:tr:' + id); DB.del('rp:ros:' + id); DB.del('rp:sh:' + id); DB.del('rp:hm:' + id);
+// Removes a battle: its row, the battle and its records, and that its file was removed, in one step, so that neither a row
+// without its battle nor a battle that comes back is left. The file is marked at once, so an analysis of it under way does not
+// store it again (rpStore). When the disk refuses, the battle stays, and the app says so.
+async function libRemove(id) {
+  while (RP.halt) await RP.halt;                     // not while saved stats are cleared
+  const gone = RP.list.find(x => x.id === id), era = RP.era, d = RP.desk.dismissed;
+  if (!gone) return;
+  const mark = rpFiles(gone).filter(f => !d.has(f));          // every replay of it (a battle rejoined has more than one)
+  RP.list = RP.list.filter(x => x.id !== id);
+  mark.forEach(f => d.add(f));
+  if (RP.pick === id) rpUnpick();
+  frClose(tabId('battle', id));
+  const why = await DB.save([['rp:index', RP.list], ['rp:dismissed', [...d].slice(-500)]].concat(['rp:', 'rp:tr:', 'rp:ros:', 'rp:sh:', 'rp:hm:'].map(k => [k + id, undefined])));
+  if (why) {
+    if (RP.era === era && !RP.list.some(x => x.id === id)) RP.list = [gone].concat(RP.list).sort((p, q) => (p.date < q.date ? 1 : -1));
+    mark.forEach(f => d.delete(f));
+    inToast(`Not removed, because ${SAVE_WHY[why]}`);
+    if (rpHost()) rpRedraw(); else render();
+    return;
+  }
   if (SH.recs) SH.recs.delete(id); if (HM.recs) HM.recs.delete(id); if (typeof MT !== 'undefined') MT.met = null; if (RP.trends) RP.trends.delete(id);
   LIB.ses.ids = LIB.ses.ids.filter(x => x !== id); libSaveSes();
-  if (RP.pick === id) rpUnpick();
-  if (gone) rpDismiss(gone.file, true);
-  frClose(tabId('battle', id));
 }
 function libRowMenu(id, x, y) {
   const r = RP.list.find(q => q.id === id); if (!r) return;

@@ -48,13 +48,19 @@ analysed as soon as it ends.
 - Trends: win rate, damage, kills, survival or XP plotted over four weeks, 90 days, 180 days or
   everything saved, each day and over the days up to it, against your career, with the other
   figures as small lines to chart instead; battles per day, where a day picked shows in the
-  inspector beside its week and your career, with the days before and after; and Recent, 7, 30, 90 and 180 day totals, each marked better or worse than the battles before
-  that period. Wargaming keeps only about four weeks of daily history, so Deck Log saves it on
-  your computer each time a player is opened or refreshed, and the longer periods appear as that
-  saved history grows. If a player is not opened for more than four weeks, the days in between
-  are a gap, and periods that would start inside it are left out.
+  inspector beside its week and your career, with the days before and after; and Recent, 7, 30, 90 and 180 day totals, each with its
+  difference from the battles before that period. ▲ better and ▼ worse stand only beside a difference
+  larger than chance explains, going by how much your days differ; a difference without a mark can be
+  chance. A week of 30 battles shows a gain of 30% in damage about three times in four, and hardly ever
+  one in win rate. Wargaming's API no longer says anything about past days, so Deck Log keeps its own
+  daily totals: each time it loads a player it saves their career totals on your computer, and the
+  battles since the time before go on the day of the last one. The history therefore starts when
+  Deck Log first loaded the player. Your own account (the one Home is about) is loaded at every
+  start and every half hour; another player only when you open or refresh them. A period is left
+  out when the totals of the day it starts from are not known.
 - Trends from your own replays: when the open player has analysed replays, the Trends tab can
-  count battles from **My replays** instead of Wargaming's history. That uses no Wargaming
+  count battles from **My replays** instead of the saved daily totals; until you choose, it uses
+  whichever knows more battles of the last four weeks. My replays uses no Wargaming
   request: win rate, damage, kills and survival of the Random battles you recorded (XP is left
   out, and battles with no analysed replay are missing).
 - Home: your own account at a glance. This session's figures and its ships, the battle being
@@ -62,14 +68,15 @@ analysed as soon as it ends.
   your last four weeks (win rate, damage or kills, each day and over seven days, with the battles
   per day), your latest battles and the players you opened before. Home is about the name set in
   Settings (**Your name in the game**), or when that is empty the player who recorded the newest
-  analysed replay. With an application ID the career and the four weeks come from Wargaming;
-  without one, from that player's analysed replays.
+  analysed replay. With an application ID the career comes from Wargaming, and the four weeks from
+  the saved daily totals or the analysed replays, whichever knows more; without one, both come
+  from that player's analysed replays.
 - Your own stats with no application ID: a card for any player who recorded analysed replays
   (from Home, or the find box), the same card (overview, ships, PR, Solo / Division, Trends,
   Session) counted from those replays alone. Only Random battles with an analysed replay are in
   it, XP is left out, and ship names are the game's internal ones until an application ID is added.
-- Session tracking: what you played this session, per ship, with PR, marked better or worse than
-  your career, beside the last seven days; a ship picked shows its session beside its career and
+- Session tracking: what you played this session, per ship, with PR and the difference from
+  your career (▲ and ▼ again only beyond chance), beside the last seven days; a ship picked shows its session beside its career and
   its share of the session. **Start a new session**
   counts from zero; until you press it the first time, a session starts after your last break
   of four hours or more.
@@ -115,14 +122,32 @@ too.
 - **Watches the replay folder** and analyses each battle when it ends, then
   refreshes your stats. Replays from the last 24 hours that arrived while the
   app was closed are analysed at start. Replays you remove from the library are
-  not imported again by themselves.
+  not imported again by themselves, also when one was being analysed again as
+  you removed it. **Clear saved stats** stops the analysis under way, and the
+  replays left wait in the folder.
 - **Downloads the Personal Rating averages** from
   [WoWS Numbers](https://wows-numbers.com/personal/rating) at most once a day.
-- **Picks up parser data for new game versions** from this repository's
-  `replay/defs` folder, at start and again when a replay from an unknown
-  version arrives, so a game patch does not need a new installer. This needs
-  the repository to be public. A patch that changes the parser's core code
-  (`replay/engine.zip`) does need a new installer.
+- **Picks up parser data for new game versions**, and corrections to what it
+  has, from this repository's `replay/defs` folder: at start, and again when a
+  replay cannot be read with the data that is here. So a game patch does not
+  need a new installer. This needs the repository to be public. A patch that
+  changes the parser's core code (`replay/engine.zip`) does need a new
+  installer.
+- **Does not add a battle its parser data does not fit.** Each replay names its
+  ships in plain text; when the analysis does not find them, or the results
+  screen has more or fewer figures a row than the parser data has names for
+  them, the battle waits in the replay folder, the Battles tab and the status bar
+  say so, and Deck Log tries again at each start and as soon as it has corrected
+  data. So it does when the results screen disagrees with what the replay itself
+  recorded: kills the kill feed does not show, your damage far from your own
+  client's count, or a winner the battle did not announce. That is what parser
+  data with two names swapped looks like.
+- **Reads a battle again when the parser data that read it is corrected**, as
+  long as its replay is still in the folder. Each battle keeps which file of
+  parser data read it. The new reading takes the place of the old one only when
+  it changes none of the players, their kills and damage or the result, or when
+  it agrees better with what the replay recorded. Otherwise the battle keeps what
+  it had, and the Battles tab says so.
 
 The page inside the app has no Node or file-system access. It can ask the main
 process for exactly nine things (list and read `.wowsreplay` files inside the
@@ -152,7 +177,8 @@ Double-click a player, or press **Open in a tab**, to open their full stats in a
   chosen at the top of the window.
 - Times met counts the analysed replays a player appears in, so it grows as replays are analysed.
 - Notes are kept on your computer per server and player name, so a player who changes name
-  loses theirs. **Clear saved stats** leaves them alone.
+  loses theirs. If the saved notes cannot be read at the moment, what you write is kept, also over a
+  restart, and joins them once they can. **Clear saved stats** leaves them alone.
 - Clans are not shown, and bots and hidden profiles have no stats.
 
 ## Replays
@@ -198,8 +224,17 @@ damage counted 1.2 times, kills, share of the team's damage, fire drawn, spottin
 points, anti-air and critical bursts, about 1,130 for an average battle. The toolkit's
 torpedo-warning bonus is left out, so a destroyer that spotted torpedoes for its team scores a
 little lower here. Most of this comes from the results the game sends at the end of the battle,
-so it is missing when the recording stopped before then; observed damage, heals, consumables and
-bursts hold only what the recorder's client saw.
+so a battle has no MC when the recording stopped before then; observed damage, heals, consumables
+and bursts hold only what the recorder's client saw. It uses the same averages as PR, the ones
+Deck Log has now, on every screen. So a battle's MC is the same in the list, in Session, on Home and
+on its Scoreboard, and all of them move a little when the WoWS Numbers averages are updated.
+
+A mean of MC over several battles counts those too, with an estimate: damage and kills as above,
+and the rest from the class, the minutes alive and the damage against what the team's ships average.
+Without them the mean would leave out the battles you were sunk in and left, usually the worst ones.
+A **~** before the figure says there are estimates in it, and the text beside it how many. Tried on
+battles with their results, the estimate is typically 134 points off for one battle, and near the
+truth over many.
 
 **DR** (Deck Rating) is Deck Log's own rating in the manner of WN8 in World of Tanks: the player's
 own performance first, on the same scale and colour bands as PR (1,150 is average). Each part is
@@ -213,10 +248,11 @@ once it has been seen on five accounts, and those three parts weigh in by the sh
 they are known for, so DR starts as damage, kills and wins and fills out with use. It is on the
 Stats page beside PR (overall, by class, by tier, by ship) and in the Match view.
 
-The Stats page shows MC as an account figure beside PR: the mean MC of the Random battles that
+The Stats page shows MC as an account figure beside PR: the mean over the Random battles that
 player recorded and Deck Log analysed, overall, by ship class, by tier and by ship, following the
 All / Solo / Division switch. Unlike PR it has no win term. Wargaming's API cannot supply it, so it
-covers only battles with a replay here, and other players' cards do not have it.
+covers only battles with a replay here, and other players' cards do not have it. "About the
+ratings" gives the PR of the same battles, to compare it with.
 
 A battle has five tabs: Scoreboard, Replay, Builds, Armour and Compare two players.
 
@@ -305,6 +341,49 @@ are analysed again by themselves when their replay file is still in the folder.
 Rating formula applied to the battle's damage, kills and result against the ship's server
 averages, with the recording player's result used for every player in the battle.
 
+**Battles with no result.** When you leave a battle, nearly always after being sunk, the game writes its
+replay then, and adds the result to the same file when the battle ends, minutes later, if the game is
+still running. Deck Log reads the battle again when its replay changes, also at the next start when
+it changed while Deck Log was closed, as long as the replay is still in the folder. A battle whose
+replay never got its result, or was read by an older Deck Log and is gone from the folder, has none.
+Such a battle still counts everywhere your recorded battles are
+added up (the battle list's totals, Session, Home, Trends, Targets, Ships and a card counted from
+replays): its damage and kills as they are, and as 35% of a win, which is how often the team of a
+sunk player won (3,003 players in 196 Random battles), or half a win if the ship was still afloat.
+Session, Home, Trends, Targets and the card say how many there are. Leaving them out would drop your worst battles and make PR read
+too high.
+
+**A battle you rejoined.** When the game loses its connection and you go back into the battle, it
+writes a second replay of it, with its own start time. Deck Log counts the two as one battle, by the
+game's own number of the battle in each replay: it keeps the replay that has the result, else the
+later one, and does not analyse the other again; removing the battle removes both. Battles an older
+Deck Log stored twice become one at the next start, when the same players are in both with the same
+ships.
+
+**When the disk is full.** Deck Log needs about half a megabyte for each analysed battle. If something
+cannot be saved, the status bar says *Not saved* in red until saving works again. A battle that could
+not be saved is not added to the list: its replay stays waiting in the folder, and you can analyse it
+again once there is room. Notes and the like are tried again every half minute while Deck Log is open.
+
+**When saved battles cannot be read.** The status bar says *Saved data not read* in red, and the Battles
+tab and Home offer *Try again*. Nothing stored is changed meanwhile, and no new battle is added to it. A
+single battle, the list, your notes and the rest are taken from the copy described next where it has
+them. A battle damaged in both stays in the list and says so when you open it; notes or totals damaged
+in both are gone, and Home and Battles say so.
+
+**When the saved data itself is lost.** A power cut can damage the database Deck Log runs on, and the
+browser engine then empties it. So Deck Log also keeps a copy of what cannot be had again, in the
+`backup` folder of `%APPDATA%\Deck Log`: the analysed battles and their list, your notes, the daily
+totals, the session snapshots and the averages behind DR. It is written a moment after each change and
+takes about 0.2 MB a battle. When the database is found damaged or missing, the next start fills it
+again from the copy (a few seconds for 300 battles), and Home and Battles say what was put back and
+what was not until you press OK. The same happens when only a part is missing or the last changes are,
+which is what a power cut leaves more often: at each start Deck Log compares the database with the
+copy, and puts back what the copy knows better. Settings shows how many battles the copy holds and when it was last
+written. It is on the same disk, so it does not help when the disk itself fails; to be safe from that,
+copy the folder elsewhere now and then. **Clear saved stats** empties it too, except for your notes.
+The settings, the application ID and the targets are not in it.
+
 **Battles** lists every analysed battle in the left pane: grouped by date or by ship (or not at
 all) under headings with the number of battles and the win-loss record, which counts Random and
 Ranked battles unless you choose all modes from a heading's menu. A row shows the map, the
@@ -313,8 +392,8 @@ result; point at it for the mode, PR and MC, division mates, the battle's length
 ship survived. Click a battle to see it in the middle, or
 move along the list with ↑ and ↓; with none picked the middle has the replay folder, the totals
 and the search help. Right-click a battle to open it in a tab on a chosen view, set or add it to
-the session, copy its name, or remove it; right-click a heading to put the whole group in the
-session.
+the session, copy its name, or remove it (when the disk refuses the removal, the battle stays and
+Deck Log says so); right-click a heading to put the whole group in the session.
 
 **Session** adds a set of battles up: battles, wins and losses, average damage and frags, PR
 and MC, the best game by kills and by damage, free XP, credits earned and net credits, then a
@@ -366,11 +445,24 @@ measures, for every ship the recording player's client could see:
 - **Trends.** The Trends view adds up the battles you recorded over the last 24
   hours, 7, 14 and 30 days and all time, like the player card's Trends tab:
   results, aim (hit rate, lead, miss distance, hit rate by range), turning
-  targets from the salvo review, angling and positioning. Filter by class or
+  targets from the salvo review, angling and positioning. It adds up one kind of battle
+  (Random, Operation, Co-op, Ranked and so on), the one you play most until you pick another or
+  all of them, and says how many battles that leaves out. Filter by class or
   ship, pick a measure in the left pane to plot it over 30 days, 90 days or everything (each day, a line
   over the 7, 14 or 30 days up to each day, and all analysed battles for
   comparison), and read a day-by-day table. Typical values are medians over
   every salvo in the period, not averages of battles.
+- **Targets & compare.** In Trends, the same measures and more as a table, each judged against a target
+  you can change for a ship, a class or every ship, with your battles split into columns by an upgrade
+  slot, a captain skill, periods or the session. Under each figure is its range: the true figure would be
+  in it 19 times in 20, going by how much your battles differ from each other and from day to day. ▲ and ▼
+  mark a difference from the first column too large for chance, allowing for how many measures are
+  compared; with no mark it can be chance. Above the table it says what is clear, how large a difference
+  would have to be to show, and what else changed between two builds, such as another slot, a skill, the kind of battle or the
+  date. The battles of one day are alike, so with only a few days of play it marks nothing and says so. To
+  test an upgrade fairly, change only that and play both on the same days: a gain of 7 points of accuracy
+  then shows with about 85 battles of each. With whole days of one and whole days of the other, that many
+  show it only half the time. Copy the table as Markdown or CSV.
 - **Maps.** The Maps view adds up where ships spent their time on each map over
   every analysed battle, as a heatmap over the map with a layer for each ship
   type: one colour per type, or the shown types together. The maps are listed
@@ -449,7 +541,8 @@ Layout:
 
 ```
 src/main/       Electron main process: decklog:// file server, replay folder watcher, downloads,
-                gamefiles.js (reads map images out of the game's archives)
+                gamefiles.js (reads map images out of the game's archives),
+                backup.js (the copy of the saved battles and notes)
 src/preload/    the nine-method bridge the page may call
 src/renderer/   the page: index.html, app.css, calc.js (pure maths), app.js (stats), frame.js (tab strip,
                 status bar, find box, Settings), replays.js, match.js,
@@ -480,14 +573,17 @@ AA allows against what is behind it.
 `node tools/ui/walk.js` opens players and battles in tabs the way a person
 would, with Wargaming's API answered by the script: two players loading at
 once, a battle finishing while another tab shows, closing tabs, a restart,
-the keyboard, dragging a tab, Settings, Clear saved stats. Both need Playwright,
+the keyboard, dragging a tab, Settings, a lost database, Clear saved stats. Both need Playwright,
 which is not installed with the app:
 `npm install --no-save playwright && npx playwright install chromium`. The
 Test workflow runs both on every pull request.
 
 Releases: run the **Build desktop app** workflow from the Actions tab, or push
-a tag like `v0.3.0`. It runs the tests, builds the installer and a portable
-zip, and publishes a release. The workflow points the build at this
+a tag like `v0.3.0`. It runs the whole Test workflow, builds the installer and a
+portable zip, starts the built app and has it read a test battle, and then
+publishes a release; when any of that fails, nothing is published. To check a
+build of your own: `node tools/ui/packaged.js "dist/win-unpacked/Deck Log.exe"`
+(needs Playwright, but no browser). The workflow points the build at this
 repository's `replay/` folder for parser updates; if `replay/` ever moves, move
 that URL with it, or installed copies stop receiving new game versions.
 

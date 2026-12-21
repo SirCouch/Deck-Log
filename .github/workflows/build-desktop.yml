@@ -2,6 +2,9 @@ name: Build desktop app
 
 # Builds the Windows installer for Deck Log and attaches it to a release.
 # Run it by hand from the Actions tab, or push a tag such as v0.3.0.
+#
+# Nothing is published unless everything before it passed: the whole Test workflow, the test suites again on
+# Windows, and the built app, which has to start and read a battle.
 
 on:
   workflow_dispatch:
@@ -9,11 +12,26 @@ on:
     tags: ["v*"]
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+
   windows:
+    needs: test
     runs-on: windows-latest
+    permissions:
+      contents: write         # for the release
+    # Not PowerShell, the default on Windows: it goes on after a command that failed, and only the last one of
+    # a step counts, so a failed test would not keep the installer from being published.
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Installed apps download parser data for new game versions from replay/defs on the default branch.
+      # Keep this in step with where update-replay-parser.yml writes.
+      UPDATE_BASE: https://raw.githubusercontent.com/${{ github.repository }}/${{ github.event.repository.default_branch }}/replay
     steps:
       - uses: actions/checkout@v4
 
@@ -25,23 +43,26 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Test
-        run: |
-          npm test
-          python -m unittest discover -s test -p "test_*.py"
+      - name: JavaScript
+        run: npm test
 
-      # Installed apps download parser data for new game versions from replay/defs on the
-      # default branch. Keep this URL in step with where update-replay-parser.yml writes.
+      - name: Replay engine
+        run: python -m unittest discover -s test -p "test_*.py"
+
       - name: Point the app at this repository for parser updates
-        shell: bash
         run: |
-          node -e "const fs=require('fs');const p=require('./package.json');p.decklog={updateBase:'https://raw.githubusercontent.com/${{ github.repository }}/${{ github.event.repository.default_branch }}/replay'};fs.writeFileSync('package.json',JSON.stringify(p,null,2))"
+          node -e "const fs=require('fs');const p=require('./package.json');p.decklog={updateBase:process.env.UPDATE_BASE};fs.writeFileSync('package.json',JSON.stringify(p,null,2))"
 
       - name: Install
         run: npm ci
 
       - name: Build installer and portable zip
         run: npx electron-builder --win --publish never
+
+      - name: The built app starts and reads a battle
+        run: |
+          npm install --no-save playwright
+          node tools/ui/packaged.js "dist/win-unpacked/Deck Log.exe" "$UPDATE_BASE"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -51,7 +72,6 @@ jobs:
             dist/*.zip
 
       - name: Publish a release
-        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

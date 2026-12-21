@@ -70,6 +70,103 @@ class ContainerTest(unittest.TestCase):
             dr.split_container(b'PK\x03\x04 not a replay')
 
 
+class CheckRosterTest(unittest.TestCase):
+    HEAD = {'vehicles': [{'name': 'p%d' % i, 'shipId': 100 + i, 'relation': 2} for i in range(6)]}
+
+    def read(self, n, wrong=0):
+        return [{'name': 'p%d' % i, 'ship': 100 + i if i >= wrong else 7} for i in range(n)]
+
+    def test_lets_a_battle_through_that_is_the_one_in_its_header(self):
+        dr.check_roster(self.HEAD, self.read(6))
+        dr.check_roster(self.HEAD, self.read(6) + [{'name': 'a bot that came later', 'ship': 9}])
+        dr.check_roster(self.HEAD, self.read(3))                    # some are missing: the definitions can still read it
+        dr.check_roster({}, self.read(1))
+
+    def test_refuses_one_that_came_out_empty_or_as_something_else(self):
+        for players in ([], self.read(2), self.read(6, wrong=4), [{'name': b'p0', 'ship': None}] * 6):
+            with self.assertRaises(dr.WrongDefinitions):
+                dr.check_roster(self.HEAD, players)
+        for head in ({}, {'vehicles': None}, {'vehicles': ['odd']}):
+            with self.assertRaises(dr.WrongDefinitions):
+                dr.check_roster(head, [])
+
+
+class CheckResultsTest(unittest.TestCase):
+    """The results come as rows of bare values; a row one value longer or shorter than its names shifts every figure after the gap."""
+    class Consts:
+        CLIENT_PUBLIC_RESULTS = ('account_db_id', 'name', 'interactions', 'damage')
+        CLIENT_VEH_INTERACTION_DETAILS = ('damage_main_ap', 'is_killed')
+        COMMON_RESULTS = ('winner_team_id', 'duration_sec')
+        PLAYER_PRIVATE_RESULTS = ('init_economics', 'subtotal_economics')
+        INIT_ECONOMICS = ('credits', 'exp', 'free_exp')
+        SUBTOTAL_ECONOMICS = ('credits',)
+
+    def results(self, public=None, inter=None, common=None, private=None, init=None):
+        row = public or [1, 'p1', {'2': inter or [100, 0]}, 5000]
+        return {'playersPublicInfo': {'1': row, '2': [2, 'p2', {}, 0]}, 'commonList': common or [1, 900],
+                'privateDataList': private or [init or [1, 2, 3], [{}]]}
+
+    def test_lets_rows_through_that_are_as_long_as_their_names(self):
+        dr.check_results(self.Consts, self.results())
+        dr.check_results(self.Consts, None)                          # no results screen: the recorder left early
+        dr.check_results(self.Consts, {'playersPublicInfo': {}, 'commonList': None})
+
+    def test_passes_over_a_list_the_parser_data_does_not_have(self):
+        class Old:                                                   # games 15.0 and 15.1: nothing of the results is read
+            pass
+        dr.check_results(Old, self.results())
+
+    def test_refuses_a_row_one_value_out(self):
+        for kind, results in (('CLIENT_PUBLIC_RESULTS', self.results(public=[1, 'p1', {}, 5000, 'new'])),
+                              ('CLIENT_VEH_INTERACTION_DETAILS', self.results(inter=[100])),
+                              ('COMMON_RESULTS', self.results(common=[1, 900, 'new'])),
+                              ('PLAYER_PRIVATE_RESULTS', self.results(private=[[1, 2, 3]])),
+                              ('INIT_ECONOMICS', self.results(init=[1, 2, 3, 4]))):
+            with self.assertRaises(dr.WrongDefinitions) as err:
+                dr.check_results(self.Consts, results)
+            self.assertIn(kind, str(err.exception))
+
+
+class CheckEvidenceTest(unittest.TestCase):
+    """The results screen against what the replay itself recorded: the kill feed, the recorder's damage counter, the winner."""
+    # ships 1 to 3 on team 0, 4 to 6 on team 1; 1 sank 4 and 5, 2 sank 6, 4 sank 3
+    DEATHS = [(100.0, 4, 1, 0), (200.0, 5, 1, 0), (300.0, 6, 2, 0), (400.0, 3, 4, 0)]
+
+    def players(self, kills=None, dmg=None):
+        kills = {1: 2, 2: 1, 4: 1, **(kills or {})}
+        return [{'e': e, 'team': 0 if e < 4 else 1, 'res': {'kills': kills.get(e, 0), 'dmg': (dmg or {}).get(e, 30000)}} for e in range(1, 7)]
+
+    def check(self, mode='pvp', kills=None, dmg=None, ended=True, counted=30000, said=0, won=0):
+        ps = self.players(kills, dmg)
+        dr.check_evidence(mode, ps, self.DEATHS, ps[0], ended, counted, said, won)
+
+    def test_lets_a_battle_through_that_agrees_with_its_replay(self):
+        self.check()
+        self.check(kills={1: 3})                             # more kills than the feed shows: the recorder may have left before them
+        self.check(kills={1: 1})                             # one player short: not two names swapped, which moves every row
+        self.check(dmg={1: 30400})                           # the counter and the results differ a little
+        self.check(dmg={1: 40000}, ended=False)             # fires and floods burn on after the recorder left
+        self.check(counted=5000, dmg={1: 100})               # too little damage to tell anything by
+        self.check(counted=None)                             # no counter read
+        self.check(said=None, won=1)                         # no winner announced: the recorder left before the end
+        self.check(mode='pve_premium', kills={1: 0, 2: 0, 4: 0})      # a kind of battle the kill feed was not measured on
+
+    def test_refuses_kills_the_feed_does_not_bear_out(self):
+        with self.assertRaisesRegex(dr.WrongDefinitions, '3 of the 3 players who sank a ship fewer kills'):
+            self.check(kills={1: 0, 2: 0, 4: 0})
+        with self.assertRaisesRegex(dr.WrongDefinitions, '2 of the 3 players'):
+            self.check(kills={1: 0, 2: 0})
+        with self.assertRaisesRegex(dr.WrongDefinitions, 'more kills than there were ships against them'):
+            self.check(kills={1: 40, 2: 25, 4: 31})
+
+    def test_refuses_damage_and_winners_far_from_the_replays_own(self):
+        for dmg, ended in ((660, True), (14000, False), (52000, True), (130000, False)):
+            with self.assertRaisesRegex(dr.WrongDefinitions, 'the recorder %d damage where their client counted 30000' % dmg):
+                self.check(dmg={1: dmg}, ended=ended)
+        with self.assertRaisesRegex(dr.WrongDefinitions, 'team 13 the winner where the battle announced team 0'):
+            self.check(won=13)
+
+
 class TorpedoPathTest(unittest.TestCase):
     def test_thin_path_drops_fixes_a_straight_run_already_gives(self):
         straight = [(float(t), 2.0 * t, 0.0) for t in range(11)]

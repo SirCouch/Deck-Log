@@ -68,56 +68,175 @@ const LS = {
   get(k, d) { try { const v = localStorage.getItem('decklog:' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
   set(k, v) { try { localStorage.setItem('decklog:' + k, JSON.stringify(v)); } catch (e) { /* private mode */ } },
 };
+// A write counts as done when its transaction completes: on a full disk each request succeeds and the
+// transaction is then taken back. set, put, del and clear answer false when nothing was stored, and save says
+// why. What set could not store waits in late and is tried again, so a note is not lost to a disk that was
+// full for a while. Writes go one after the other (turn), so a value tried again never lands on a newer one.
+// A read that fails is not "nothing stored": get, read and range throw (after three tries), and what is only
+// ever added to (GROWS) is not written again until it has been read, or the little on screen would replace
+// all of it. A value damaged on the disk reads as null, without an error: a power cut can leave the file of a large one full
+// of zeros. The app never stores null, so that is a failed read too, one that trying again does not help.
+// A database opened for the first time in a run goes through DB.fill before it is used, and what is stored or deleted is told
+// to DB.onStored: the copy that is kept, and put back when the database was lost or has lost its last changes (backup.js).
+// What cannot be read comes from that copy (DB.spare). Writes that change what the copy holds are flushed to the disk and
+// carry the record DB.sign gives them, in the same step: how many changes there were, and which the copy does not have yet.
+// DB.problem is '' or what is wrong: 'read', or why the last write failed. The status bar shows it.
+const GROWS = /^(rp:index|rp:dismissed|notes|dr:sample)$|^(hist|snaps):/;
 const DB = (() => {
-  const mem = new Map();
-  let opening;
+  const mem = new Map(), late = new Map(), unread = new Set(), wrote = new Map();
+  let opening, born = '', had = false, patient = true, timer = 0, wrong = '', wipes = 0, line = Promise.resolve();
+  const times = k => wipes + ':' + (wrote.get(k) || 0);      // how often a key was written or deleted in this run
+  const turn = fn => (line = line.then(fn, fn));
   function open() {
     if (!opening) {
       opening = new Promise(res => {
         try {
           const rq = indexedDB.open('decklog', 1);
-          rq.onupgradeneeded = () => rq.result.createObjectStore('kv');
-          rq.onsuccess = () => res(rq.result);
+          rq.onupgradeneeded = e => { born = e.dataLoss === 'total' ? 'damaged' : 'new'; rq.result.createObjectStore('kv'); };
+          rq.onsuccess = () => { had = true; rq.result.onclose = () => { opening = null; }; res(rq.result); };      // closed from outside: opened again for the next call
           rq.onerror = rq.onblocked = () => res(null);
         } catch (e) { res(null); }
+      }).then(async db => {
+        if (db) try { await api.fill(db, born); born = ''; } catch (e) { db.close(); db = null; }        // not whole: as good as unread
+        if (!db && had) opening = null;  // it did open in this run: it is tried again
+        return db;
       });
     }
     return opening;
   }
-  function tx(mode, fn) {
-    return open().then(db => new Promise(res => {
-      if (!db) return res(undefined);
+  const unreadable = () => Object.assign(new Error('reading from the disk failed'), { code: 'UNREAD' });
+  // One read: fn makes its requests and returns what collects their results. null when there is no storage at
+  // all, so the app runs from memory. Once a read has failed for good the next ones are tried once each.
+  async function look(fn) {
+    for (let left = patient ? 2 : 0; ; left--) {
       try {
-        const rq = fn(db.transaction('kv', mode).objectStore('kv'));
-        rq.onsuccess = () => res(rq.result);
-        rq.onerror = () => res(undefined);
-      } catch (e) { res(undefined); }
+        const db = await open();
+        if (!db && !had) { tell('open'); return null; }
+        const v = await new Promise((res, rej) => {
+          const t = db.transaction('kv', 'readonly'), got = fn(t.objectStore('kv'));
+          t.oncomplete = () => res(got()); t.onabort = () => rej(t.error);
+        });
+        patient = true;
+        return v;
+      } catch (e) {
+        if (left <= 0) { patient = false; throw unreadable(); }
+        await new Promise(r => setTimeout(r, left === 2 ? 50 : 300));
+      }
+    }
+  }
+  async function fetchOne(k) {
+    const was = times(k);
+    let got = null, err = null, v;
+    try { got = await look(s => { const rq = s.get(k); return () => [rq.result]; }); } catch (e) { err = e; }
+    if (!got && !err) return undefined;      // no storage at all
+    const how = err ? 'fails' : got[0] === null ? 'damaged' : got[0] === undefined ? 'gone' : '';
+    if (!how) v = got[0];
+    else {
+      try { v = await api.spare(k, how); } catch (e) { err = err || unreadable(); }
+      if (v !== undefined) { err = null; turn(() => (times(k) === was ? run(s => s.put(v, k)) : '')); }      // whole again, unless it was written or removed meanwhile
+    }
+    if (err) { if (GROWS.test(k)) { unread.add(k); show(); } throw err; }
+    if (unread.delete(k)) show();
+    return v;
+  }
+  // One transaction, all of it or nothing. -> '' once it is stored, else 'room' (the disk is full), 'open'
+  // (there is no storage to write to: the app runs from memory) or 'other'. changed: [key, whether it is deleted] of what fn
+  // writes, left out when it changes nothing; cleared: everything there was is deleted.
+  function run(fn, changed, cleared) {
+    return open().then(db => new Promise(res => {
+      if (!db) return res(had ? 'other' : 'open');
+      let t, why = null;
+      const failed = e => res(e && e.name === 'QuotaExceededError' ? 'room' : 'other');
+      try {
+        const sign = changed ? api.sign(changed, cleared) : null;
+        t = db.transaction('kv', 'readwrite', sign && (changed.length || cleared) ? { durability: 'strict' } : {});
+        t.oncomplete = () => { if (cleared) wipes++; for (const [k] of changed || []) wrote.set(k, (wrote.get(k) || 0) + 1); if (sign) api.signed(sign); res(''); };
+        t.onabort = () => failed(why || t.error);
+        fn(t.objectStore('kv'));
+        if (sign) t.objectStore('kv').put(sign, 'mark');
+      } catch (e) { why = e; try { t.abort(); } catch (e2) { failed(e); } }
     }));
   }
-  return {
-    async get(k) { if (mem.has(k)) return mem.get(k); const v = await tx('readonly', s => s.get(k)); if (v !== undefined) mem.set(k, v); return v; },
-    async read(k) { return mem.has(k) ? mem.get(k) : tx('readonly', s => s.get(k)); },      // without keeping it in memory
-    async put(k, v) {                    // for large values: stored, not kept in memory
-      if (!(await open())) { mem.set(k, v); return; }
-      mem.delete(k); await tx('readwrite', s => s.put(v, k));
-    },
-    async range(prefix) {                // [key, value] for every key starting with prefix, in one read, not kept in memory
-      const db = await open();
-      if (!db) return [...mem].filter(([k]) => k.startsWith(prefix));
-      return new Promise(res => {
-        try {
-          const st = db.transaction('kv', 'readonly').objectStore('kv'), r = IDBKeyRange.bound(prefix, prefix + '\uffff');
-          const keys = st.getAllKeys(r), vals = st.getAll(r);
-          vals.onsuccess = () => res(keys.result.map((k, i) => [k, vals.result[i]]));
-          keys.onerror = vals.onerror = () => res([]);
-        } catch (e) { res([]); }
+  function show() {
+    const now = unread.size ? 'read' : wrong;
+    if (api.problem === now) return;
+    api.problem = now;
+    api.onProblem();
+  }
+  function tell(why) {                   // a write's problem stands until a write succeeds, a read's until the read does
+    if (late.size && !timer) timer = setTimeout(again, 30000);
+    wrong = why;
+    show();
+  }
+  async function again() {               // one by one, so that a small value is stored where a large one does not fit
+    clearTimeout(timer); timer = 0;
+    if (!late.size) return;
+    let why = '';
+    for (const k of [...late.keys()]) {
+      const w = await turn(async () => {
+        if (!late.has(k)) return '';     // stored, replaced or cleared since
+        const x = await run(s => s.put(late.get(k), k), [[k, false]]);
+        if (!x) { late.delete(k); api.onStored(k); }
+        return x;
       });
+      if (w) why = w;
+    }
+    tell(late.size ? why || wrong : '');
+  }
+  const settle = async why => { if (!why && late.size) await again(); else tell(why); return why; };      // never inside a turn: again takes turns itself
+  const api = {
+    problem: '', onProblem() {}, onStored() {}, async fill() {}, async spare() {}, sign() { return null; }, signed() {}, again,
+    note() { return turn(() => run(() => {}, [])); },      // the record of DB.sign as it is now, with no change
+    async get(k) { if (mem.has(k)) return mem.get(k); const v = await fetchOne(k); if (v !== undefined) mem.set(k, v); return v; },
+    async read(k) { return mem.has(k) ? mem.get(k) : fetchOne(k); },      // without keeping it in memory
+    async peek(k) { const v = await look(s => { const rq = s.get(k); return () => rq.result; }); return v === null ? undefined : v; },      // what is on the disk. Says nothing about who has read it: a key that is unread stays so
+    cached(k) { return api.get(k).catch(() => undefined); },              // a copy of what can be fetched again: one that cannot be read is as good as none
+    // Several [key, value] in one step, an undefined value deleting its key: '' when all of it is stored,
+    // else why none of it is. Not kept in memory.
+    async save(pairs) {
+      if (pairs.some(([k]) => unread.has(k))) return 'read';
+      const why = await turn(async () => {
+        const w = await run(s => { for (const [k, v] of pairs) if (v === undefined) s.delete(k); else s.put(v, k); }, pairs.map(([k, v]) => [k, v === undefined]));
+        for (const [k, v] of pairs) { if (w === 'open' && v !== undefined) mem.set(k, v); else if (!w || w === 'open') { mem.delete(k); late.delete(k); } }
+        if (!w) for (const [k, v] of pairs) api.onStored(k, v === undefined);
+        return w;
+      });
+      await settle(why);
+      return why === 'open' ? '' : why;  // kept for this run, which is all there is
     },
-    async set(k, v) { mem.set(k, v); await tx('readwrite', s => s.put(v, k)); },
-    async del(k) { mem.delete(k); await tx('readwrite', s => s.delete(k)); },
-    async clear() { mem.clear(); await tx('readwrite', s => s.clear()); },
+    async put(k, v) { return !(await api.save([[k, v]])); },               // for large values: stored, not kept in memory
+    async range(prefix) {                // [key, value] for every key starting with prefix, in one read, not kept in memory
+      const all = await look(s => {
+        const r = IDBKeyRange.bound(prefix, prefix + '\uffff'), keys = s.getAllKeys(r), vals = s.getAll(r);
+        return () => keys.result.map((k, i) => [k, vals.result[i]]);
+      });
+      return all ? all.filter(([, v]) => v !== null) : [...mem].filter(([k]) => k.startsWith(prefix));      // a damaged one (null) is as good as not there: these are made again from the battles
+    },
+    async set(k, v) {
+      if (unread.has(k)) return false;
+      mem.set(k, v);
+      return !(await settle(await turn(async () => {
+        const w = await run(s => s.put(v, k), [[k, false]]);
+        if (!w) { late.delete(k); api.onStored(k); } else if (w !== 'open') late.set(k, v);
+        return w;
+      })));
+    },
+    async del(k) { return !(await settle(await turn(async () => { mem.delete(k); late.delete(k); const w = await run(s => s.delete(k), [[k, true]]); if (!w) api.onStored(k, true); return w; }))); },
+    async keys() { return (await look(s => { const rq = s.getAllKeys(); return () => rq.result; })) || [...mem.keys()]; },
+    async clear() {
+      const why = await turn(async () => {
+        const w = await run(s => { s.clear(); s.put({ at: Date.now(), join: false }, 'whole'); }, [], true);      // empty because it was cleared, not lost
+        if (!w || w === 'open') { mem.clear(); late.clear(); unread.clear(); }
+        return w;
+      });
+      await settle(why);
+      return !why || why === 'open';
+    },
   };
+  return api;
 })();
+
+const SAVE_WHY = { room: 'there is no room left on the disk', other: 'writing to the disk failed (it may be full)', read: 'what is stored already could not be read' };      // a full disk can come as room or as other
 
 /* ---------- state ---------- */
 const state = {
@@ -136,7 +255,7 @@ const state = {
   demo: false,           // the sample player is open: ships and expected are made up until its tab closes
   trendMetric: LS.get('trendMetric', 'wr'),
   trendRange: String(LS.get('trendRange', '27')),
-  trendSrc: LS.get('trendSrc', 'wg'),      // 'wg': Wargaming's daily history, 'rp': this player's own replays
+  trendSrc: LS.get('trendSrc', ''),        // 'wg': the daily totals kept from Wargaming, 'rp': this player's own replays, '': whichever knows more (fullerModel)
   ctx: null,             // what the tab showing holds; the fields below read and write it
 };
 if (!REGIONS[state.region]) state.region = 'na';
@@ -217,7 +336,9 @@ function explain(e) {
   if (c === 'REQUEST_LIMIT_EXCEEDED') return 'Wargaming is rate-limiting requests right now. Wait a few seconds and refresh.';
   if (c === 'SOURCE_NOT_AVAILABLE') return 'Wargaming’s API is not responding right now. Try again in a minute.';
   if (c === 'NETWORK') return 'Could not reach Wargaming’s API. Check the internet connection.';
+  if (c === 'UNREAD') return 'Your saved battles could not be read from this computer. Restart Deck Log to try again.';
   if (c === 'NOT_FOUND') return 'No player with that name on this server.';
+  if (c === 'NO_SHIPS') return 'Wargaming sent this player’s totals without their ships, so nothing was updated. Try again in a minute.';
   if (c === 'NO_REPLAYS') return 'No analysed Random battles recorded by that player. Analyse some of their replays in the Battles tab first.';
   if (c === 'NOT_ENOUGH_SEARCH_LENGTH') return 'Type at least 3 characters to search.';
   return 'Wargaming returned an error' + (c ? ` (${c})` : '') + '.';
@@ -225,7 +346,7 @@ function explain(e) {
 
 /* ---------- ship encyclopedia (names, tiers, classes), cached on the device ---------- */
 async function bootShips(region) {
-  const c = await DB.get('enc:' + region);
+  const c = await DB.cached('enc:' + region);
   if (c && c.ships) { state.ships = new Map(c.ships); state.shipsAt = c.at; } else { state.ships = new Map(); state.shipsAt = 0; }
 }
 let shipsJob = null;
@@ -260,7 +381,7 @@ const shipInfo = id => state.ships.get(id) || replayShip(id) || { n: 'Ship ' + i
 
 /* ---------- expected values for Personal Rating ---------- */
 async function loadExpected() {
-  const cached = await DB.get('expected');
+  const cached = await DB.cached('expected');
   if (cached && !state.demo) { state.expected = parseExpected(cached); state.expectedAt = cached.time || null; }
   try {
     const r = await fetch('data/expected.json', { cache: 'no-cache' });
@@ -271,7 +392,7 @@ async function loadExpected() {
       const changed = !state.expected || state.expectedAt !== (raw.time || null);
       state.expected = m; state.expectedAt = raw.time || null;
       DB.set('expected', raw);
-      if (changed && state.player) render();
+      if (changed && FR.ready) render();                // PR and MC on every tab use them, Home's too
     }
   } catch (e) { /* PR stays unavailable until the shell has downloaded the averages */ }
 }
@@ -294,21 +415,32 @@ function drLearn(region, id, ships) {
 function drOf(items) { const d = drFrom(state.expected, state.extra, items); return d ? d.total : null; }
 // Match Contribution on the stats page. Wargaming's API has nothing to work it out from (it needs a
 // battle's whole results), so it is the mean over the Random battles this player recorded and Deck Log
-// analysed: the MC kept with each entry of the battle list (libExtra).
-const mcBattles = p => recentMine(p).filter(r => r.mc != null && randomBattle(r.mode)).map(r => ({ ship: r.ship, mc: r.mc, div: (r.div || []).length > 0 }));
-const mcOf = (B, items) => mcMean(B, state.mode, items ? new Set(items.map(it => it.id)) : null).mc;
+// analysed: each battle's MC worked out with the averages of now from what its entry of the battle list keeps, or
+// its estimate where the results are missing (libMc, mcSum). None of them when no battle has either.
+function mcBattles(p) {
+  const B = recentMine(p).filter(r => randomBattle(r.mode)).map(r => Object.assign(libBattle(r), libMc(r), { div: (r.div || []).length > 0 }));
+  return mcSum(B).n ? B : [];
+}
+const mcOf = (B, items) => mcMean(B, state.mode, items ? new Set(items.map(it => it.id)) : null);
+// A mean MC (mcSum's answer) as a figure, as a chip, the battles behind it, and what a screen says about those
+// without full results, nothing when there are none. ~ marks a mean with estimated battles in it.
+const mcNum = m => (m.mc != null ? (m.est ? '~' : '') + int(m.mc) : dash);
+const mcOver = m => `${plural(m.n, 'recorded battle')}${m.est ? `, ${int(m.est)} estimated` : ''}`;
+const mcChip = m => inChip(m.mc, m.est, m.mc != null ? `Mean of ${mcOver(m)}` : '');
+function mcSay(m) {
+  if (m.mc == null) return '';
+  const est = m.est ? `${m.est === m.n ? (m.n === 1 ? 'The battle' : `All ${int(m.n)} battles`) : `${int(m.est)} of the ${int(m.n)} battles`} in MC ${m.est === 1 ? 'has' : 'have'} no full results, because the player left early or an older Deck Log read ${m.est === 1 ? 'it' : 'them'}. ${m.est === 1 ? 'Its' : 'Their'} MC is estimated from damage, kills and time alive; ~ marks a mean with such battles in it.` : '';
+  const out = !m.out ? '' : LIB.job ? `${plural(m.out, 'battle')} ${m.out === 1 ? 'is' : 'are'} still being worked out for MC.` : `${plural(m.out, 'battle')} ${m.out === 1 ? 'is' : 'are'} not in MC, because the server averages for the ship are missing.`;
+  return [est, out].filter(Boolean).join(' ');
+}
 
 /* ---------- loading a player ---------- */
 async function fetchPlayer(region, id) {
   const t0 = performance.now();
-  const dates = Array.from({ length: 27 }, (_, i) => ymd(-(i + 1)));
-  const chunks = [dates.slice(0, 10), dates.slice(10, 20), dates.slice(20)];
-  const soft = p => p.catch(() => null);
-  const [info, stats, clan, ...days] = await Promise.all([
+  const [info, stats, clan] = await Promise.all([
     wg('account/info', { account_id: id, fields: INFO_FIELDS }, region),
     wg('ships/stats', { account_id: id, extra: 'pvp_solo,pvp_div2,pvp_div3', fields: SHIP_FIELDS }, region),
-    soft(wg('clans/accountinfo', { account_id: id, extra: 'clan' }, region)),
-    ...chunks.map(c => soft(wg('account/statsbydate', { account_id: id, dates: c.join(',') }, region))),
+    wg('clans/accountinfo', { account_id: id, extra: 'clan' }, region).catch(() => null),
   ]);
   const a = info.data && info.data[id];
   if (!a) throw new AppError('NOT_FOUND');
@@ -325,6 +457,8 @@ async function fetchPlayer(region, id) {
       x: [p.planes_killed || 0, p.max_damage_dealt || 0, p.max_frags_battle || 0, p.max_xp || 0, mb.hits || 0, mb.shots || 0, tp.hits || 0, tp.shots || 0],
     });
   }
+  // Now and then Wargaming answers with no ships at all. Kept, that would be a player who has played nothing.
+  if (pvp && pvp.battles > 0 && !ships.length) throw new AppError('NO_SHIPS');
   const c = clan && clan.data && clan.data[id] && clan.data[id].clan;
   const rec = pvp ? [
     ['Most damage', pvp.max_damage_dealt, pvp.max_damage_dealt_ship_id],
@@ -336,7 +470,7 @@ async function fetchPlayer(region, id) {
     region, id, nick: a.nickname, clan: c && c.tag ? { tag: c.tag, name: c.name } : null,
     created: a.created_at || 0, last: a.last_battle_time || 0,
     hidden: !!a.hidden_profile || !pvp,
-    totals: core(pvp), records: rec, ships, days: normDays(days, id), daysOk: days.every(Boolean),
+    totals: core(pvp), records: rec, ships, days: [],          // the days come from keepHistory
     at: Date.now(), ms: Math.round(performance.now() - t0),
   };
 }
@@ -367,10 +501,10 @@ async function openPlayer(region, id, nick, quiet) {
   if (region !== state.region) { state.region = region; LS.set('region', region); await bootShips(region); if (!live()) return; }
   if (fresh) {
     c.sess = LS.get(`sess:${region}:${id}`, null);
-    const cached = await DB.get(`player:${region}:${id}`);
+    const cached = await DB.cached(`player:${region}:${id}`);
     if (!live()) return;
     if (cached) {
-      c.player = cached; c.stale = true; c.snaps = (await DB.get(`snaps:${region}:${id}`)) || [];
+      c.player = cached; c.stale = true; c.snaps = await snapsKept(region, id);
       if (!live()) return;
       frName(c); draw();
     }
@@ -425,7 +559,7 @@ async function openReplayPlayer(nick, quiet) {
   c.error = null; c.loading = true;
   if (!quiet || fresh) draw(); else if (frOn(c)) renderStatus();
   try {
-    if (fresh) { c.sess = LS.get(`sess:${region}:${id}`, null); c.snaps = (await DB.get(`snaps:${region}:${id}`)) || []; }
+    if (fresh) { c.sess = LS.get(`sess:${region}:${id}`, null); c.snaps = await snapsKept(region, id); }
     const p = await replayPlayer(region, nick);
     if (!live()) return;
     if (!p) throw new AppError('NO_REPLAYS');
@@ -461,29 +595,45 @@ async function openByName(region, name) {
 }
 
 /* ---------- daily history, kept on this device ---------- */
-// Wargaming answers for the last four weeks only. Each refresh adds what it returned to the stored
-// history of this player, and the player then carries the whole history.
+// Wargaming says nothing about past days, so each load is a reading of the player's totals, added to the history
+// kept for them (addReading), and the player then carries the whole history. The first time, it starts from the
+// snapshots kept for sessions. A history that cannot be read is said so (unread) and not written to.
 async function keepHistory(p) {
   if (p.hidden) return p;
   const key = `hist:${p.region}:${p.id}`;
-  const h = mergeHistory(await DB.read(key), p.days, p.daysOk ? [ymd(-27), ymd(0)] : null);
-  if (h.days.length) await DB.put(key, h);
-  p.days = h.days;
-  if (h.spans.length) p.spans = h.spans;
+  let h, own;
+  try { h = await DB.read(key); } catch (e) { p.unread = true; return p; }
+  own = !!(h && h.own);
+  if (!own && p.ships.length) {
+    try {
+      const snaps = await DB.read(`snaps:${p.region}:${p.id}`);
+      if (snaps) h = historyFromSnaps(h, snaps, sub(p.totals, p.ships.reduce((t, s) => add(t, s.all), Z())));
+      own = true;
+    } catch (e) { /* the next load tries again */ }
+  }
+  h = addReading(h, { s: p.totals, at: p.at, last: p.last * 1000 });
+  if (h.days.length) await DB.put(key, Object.assign({ own }, h));
+  p.days = h.days; p.spans = h.spans;
   return p;
 }
 
 /* ---------- session tracking: local snapshots of per-ship totals ---------- */
+// A card counted from replays counts battles with no result since SNAP_V 2, and how many were won, lost and
+// have none since 3. Its older totals are dropped: set against them, every such battle would look as if it
+// had just been played.
+const SNAP_V = 3;
+const snapsKept = async (region, id) => { const list = (await DB.cached(`snaps:${region}:${id}`)) || []; return String(id).startsWith('rp:') ? list.filter(s => s.v === SNAP_V) : snapsGrow(list); };
 async function recordSnapshot(c, p) {
   if (p.hidden) { c.snaps = []; return; }
   const key = `snaps:${p.region}:${p.id}`;
-  let list = (await DB.get(key)) || [];
+  let list = await snapsKept(p.region, p.id);
   const tot = p.ships.reduce((t, s) => add(t, s.all), Z());
   const last = list[list.length - 1];
+  if (!p.replay && !(tot[0] >= (last ? last.tot[0] : 1))) { c.snaps = list; return; }            // a broken or an older answer (snapsGrow)
   if (!last || last.tot[0] !== tot[0]) {
     const ships = {};
     for (const s of p.ships) ships[s.id] = s.all;
-    list.push({ t: p.at, tot, ships });
+    list.push({ t: p.at, v: SNAP_V, tot, ships });
     if (list.length > 60) {         // keep the newest 40, then one a day
       const old = list.slice(0, -40), keep = [];
       let day = '';
@@ -497,11 +647,12 @@ async function recordSnapshot(c, p) {
 // A session started by hand counts from the totals on screen at that moment.
 function startSession(p) {
   const tot = p.ships.reduce((t, s) => add(t, s.all), Z());
+  if (!(tot[0] > 0)) return;
   let last = state.snaps[state.snaps.length - 1];
   if (!last || last.tot[0] !== tot[0]) {
     const ships = {};
     for (const s of p.ships) ships[s.id] = s.all;
-    last = { t: Date.now(), tot, ships };
+    last = { t: Date.now(), v: SNAP_V, tot, ships };
     state.snaps = state.snaps.concat(last);
     if (!state.demo) DB.set(`snaps:${p.region}:${p.id}`, state.snaps);
   }
@@ -521,6 +672,7 @@ const TYPE_ONE = { DD: 'Destroyer', CA: 'Cruiser', BB: 'Battleship', CV: 'Aircra
 const tierName = k => k ? (k === 11 ? 'Superships' : 'Tier ' + ROMAN[k]) : 'Unlisted ships';
 const shipLine = (i, no) => `<span class="shipline">${no === 'tier' ? '' : `<span class="tier">${ROMAN[i.t] || '?'}</span>`}${no === 'cls' ? '' : `<span class="cls">${i.y}</span>`}<span class="nm">${esc(i.n)}</span></span>`;      // no: 'tier' or 'cls' to leave one out
 const lossWord = n => `${int(n)} loss${n === 1 ? '' : 'es'}`;
+const wonSay = d => `${int(d.w)} won${d.open ? `, ${int(d.open)} with no result` : ''}`;                // d from derive: the real results, never the part of a win an open battle counts as
 
 // The tab strip and status bar first (frame.js), then the tab showing, then the frame puts the panes'
 // scroll back where this tab had them.
@@ -536,7 +688,7 @@ function renderView() {
     if (rpHost()) { libDraw(); rpStatus(); return; }     // the Battles tab: its list, its views and the battle picked (library.js)
     const wait = RP.cur ? '' : frWaiting();          // a battle tab whose battle is still being read
     document.title = RP.cur ? `${RP.cur.raw.meta.mapName} replay - Deck Log` : `${wait} - Deck Log`;
-    if (wait) { frPanes(); app.innerHTML = rpOpening(wait); }
+    if (wait) { frPanes(); app.innerHTML = rpOpening(wait, tabFind(FR.strip, FR.strip.on).key); }
     else {                                           // its name and views across the tab, then the view in the panes (replays.js)
       const v = rpBattle();
       frPanes({ head: v.head, headLabel: 'Battle', left: v.left ? `<div class="bt-pane">${v.left}</div>` : '', leftLabel: v.leftLabel, fit: true });
@@ -551,7 +703,7 @@ function renderView() {
   const p = state.player;
   document.title = p && p.nick && !p.pending ? `${p.nick} - Deck Log` : 'Deck Log';
   if (!p || p.pending) { frPanes(); app.innerHTML = plWaiting(p); return; }
-  if (!p.hidden && recentMine(p).length) libBackfill();      // battles stored before the server averages arrived get their MC now
+  if (!p.hidden && recentMine(p).length) libBackfill();      // list entries of an older LIB_V are made again from their summaries
   // a player's tab: the rail on the left, the view picked in the middle and its inspector on the right
   frPane('fr-left', plRail(p), 'Player');
   $('.fr-page').classList.add('fit');
@@ -577,7 +729,7 @@ function renderBanner() {
 const RATE_TITLE = {
   PR: 'Personal Rating',
   DR: 'Deck Rating: the player’s own performance first, win rate under a tenth of it',
-  MC: 'Match Contribution: the mean over the Random battles this player recorded',
+  MC: 'Match Contribution: the mean over the Random battles this player recorded; ~ when some are estimated',
 };
 function plMeta(p) {
   const bits = [];
@@ -587,11 +739,11 @@ function plMeta(p) {
   bits.push(p.replay ? '<span>From your replays</span>' : `<span>${REGIONS[p.region].label} server</span>`);
   return bits.join('');
 }
-// One rating: its number and band, where it sits on the band scale, and a line under it.
-function rlRate(v, unit, sub) {
+// One rating: its number and band, where it sits on the band scale, and a line under it. est: estimated battles are in it.
+function rlRate(v, unit, sub, est) {
   if (v == null) return `<div class="rl-rate none"><div class="rl-top"><b class="rl-v">${dash}</b><span class="rl-u" title="${esc(RATE_TITLE[unit])}">${unit}</span></div><p class="rl-sub">${sub}</p></div>`;
   const i = bandOf(Math.max(0, v)), b = PR_BANDS[i];
-  return `<div class="rl-rate"><div class="rl-top"><b class="rl-v">${int(v)}</b><span class="rl-u" title="${esc(RATE_TITLE[unit])}">${unit}</span><span class="rl-band">${b.name}</span></div>
+  return `<div class="rl-rate"><div class="rl-top"><b class="rl-v">${est ? '~' : ''}${int(v)}</b><span class="rl-u" title="${esc(RATE_TITLE[unit])}">${unit}</span><span class="rl-band">${b.name}</span></div>
     <div class="rl-sc" role="img" aria-label="${esc(RATE_TITLE[unit].split(':')[0])} ${int(v)}, ${b.name}">${PR_BANDS.map((x, j) => `<i${j === i ? ' class="on"' : ''} style="--c:${x.c}"></i>`).join('')}<s style="left:${bandPos(v).toFixed(1)}%"></s></div>
     <p class="rl-sub">${sub}</p></div>`;
 }
@@ -617,11 +769,11 @@ function plFigures(p) {
   const next = pr != null ? PR_BANDS[bandOf(pr) + 1] : null;
   const rates = rlRate(pr, 'PR', pr == null ? none : next ? `${int(Math.ceil(next.min - pr))} to ${next.name.toLowerCase()}` : 'The top band')
     + rlRate(dr ? dr.total : null, 'DR', dr ? dr.parts.map(x => `${esc(x.label)} ${int(x.pts)}`).join(' · ') : none)
-    + rlRate(mc.mc, 'MC', mc.mc != null ? `Mean of ${plural(mc.n, 'recorded battle')}` : !recorded ? 'Counted from this player’s own replays'
-      : mc.n === 0 && state.mode !== 'all' ? `No ${MODES[state.mode].toLowerCase()} battle among the replays has one` : 'None of the replays has one yet');
+    + rlRate(mc.mc, 'MC', mc.mc != null ? `Mean of ${mcOver(mc)}` : !recorded ? 'Counted from this player’s own replays'
+      : mc.n === 0 && state.mode !== 'all' ? `No ${MODES[state.mode].toLowerCase()} battle among the replays has one` : 'None of the replays has one yet', mc.est);
   const st = (label, v, band) => `<div><dt>${label}</dt><dd>${v}${band ? `<i class="dot" style="--c:${band.c}" title="${band.name}"></i>` : ''}</dd></div>`;
   const S = sessionNow(p), sd = S && S.tot[0] ? derive(S.tot) : null;
-  const count = { ships: int(items.length), session: sd ? `${int(sd.w)}${dash}${int(sd.b - sd.w)}` : '' };
+  const count = { ships: int(items.length), session: sd ? `${int(sd.w)}${dash}${int(sd.l)}` : '' };
   return { d,
     rates,
     stats: `${st('Battles', int(d.b || 0))}${st('Win rate', d.b ? pct(d.wr, 2) : dash, d.b ? PR_BANDS[wrBand(d.wr)] : null)}${st('Avg damage', d.b ? int(d.dmg) : dash)}${st('Avg kills', d.b ? dec(d.fr) : dash)}${st('Kills per death', d.b && d.kd != null ? dec(d.kd) : dash)}${st('Survived', d.b ? pct(d.sv) : dash)}`,
@@ -657,6 +809,7 @@ const sdHead = (title, sub, extra, x = 'sd-x') => `<div class="sd-head"><div cla
 const sdSec = (title, body) => body ? `<section class="sd-sec"><h3>${title}</h3>${body}</section>` : '';
 const sdKv = rows => { rows = rows.filter(Boolean); return rows.length ? `<dl class="sd-kv">${rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl>` : ''; };
 const sdChip = (label, v, chip) => { const b = v != null ? PR_BANDS[bandOf(Math.max(0, v))] : null; return `<div class="sd-chip"><span class="sd-lbl">${label}</span>${(chip || prChip)(v)}${b ? `<small>${b.name}</small>` : ''}</div>`; };
+const mcSide = m => sdChip('MC', m.mc, () => mcChip(m));
 const sdActs = list => { list = list.filter(Boolean); return list.length ? `<div class="sd-acts">${list.join('')}</div>` : ''; };
 const sdBars = rows => { const max = Math.max(1, ...rows.map(r => r[1])); return `<div class="sd-bars">${rows.map(([l, n, t]) => `<div title="${esc(t || '')}"><span>${l}</span><i><b style="width:${(n / max * 100).toFixed(1)}%"></b></i><em>${int(n)}</em></div>`).join('')}</div>`; };
 // a figure against the server's average for it, with a bar that puts the average always at the same place
@@ -667,10 +820,10 @@ function sdVs(label, mine, avg, fmt, diff) {
     <div class="sd-vs-bar" title="Server average ${fmt(avg)}"><b style="width:${bar.mine.toFixed(1)}%"></b><s style="left:${bar.avg}%"></s></div></div>`;
 }
 const signed = (v, fmt) => (v >= 0 ? '+' : '−') + fmt(Math.abs(v));
-// a change against the battles before, as an arrow under the figure (periodChange)
+// The difference from the battles before, under the figure: with an arrow when it is larger than chance explains (periodChanges).
 const CH = { wr: v => dec(v, 1) + ' pts', sv: v => dec(v, 1) + ' pts', dmg: int, xp: int, fr: v => dec(v) };
 const WAS = { wr: pct, sv: pct, dmg: int, xp: int, fr: v => dec(v) };
-const chgMark = (c, k, before) => !c || !c.dir ? '' : `<small class="chg ${c.dir > 0 ? 'up' : 'down'}" title="${WAS[k](c.was)} ${before || 'before this period'}">${c.dir > 0 ? '▲ +' : '▼ −'}${CH[k](Math.abs(c.diff))}</small>`;
+const chgMark = (c, k, before) => !c ? '' : `<small class="chg${c.dir ? c.dir > 0 ? ' up' : ' down' : ''}" title="${WAS[k](c.was)} ${before || 'before this period'}. ${c.dir ? 'The difference is larger than chance explains' : c.blind ? 'Too few days of play to tell the difference from chance' : 'The difference can be chance'}.">${c.dir ? c.dir > 0 ? '▲ ' : '▼ ' : ''}${c.diff >= 0 ? '+' : '−'}${CH[k](Math.abs(c.diff))}</small>`;
 const thSort = (k, l, cls) => `<th${cls ? ` class="${cls}"` : ''}><button data-act="sort" data-v="${k}">${l}</button></th>`;
 
 /* ----- overview: the battles by ship class and by tier ----- */
@@ -689,30 +842,31 @@ function ovTable(title, sub, groups, O, B) {
     const d = derive(g.s);
     return `<tr class="row" data-act="ov-pick" data-v="${g.key}" tabindex="0" aria-current="${g === O.pick}"><td>${g.label}</td>
       <td class="pl-sh"><span class="pl-share"><i style="width:${(d.b / max * 100).toFixed(1)}%"></i></span>${pct(d.b / O.total * 100)}</td>
-      <td>${int(d.b)}</td><td>${wrCell(d.wr)}</td><td>${int(d.dmg)}</td><td class="nw">${dec(d.fr)}</td><td class="wd">${pct(d.sv)}</td><td>${prChip(prOf(g.items))}</td><td>${prChip(drOf(g.items))}</td>${B.length ? `<td>${inChip(mcOf(B, g.items))}</td>` : ''}</tr>`;
+      <td>${int(d.b)}</td><td>${wrCell(d.wr)}</td><td>${int(d.dmg)}</td><td class="nw">${dec(d.fr)}</td><td class="wd">${pct(d.sv)}</td><td>${prChip(prOf(g.items))}</td><td>${prChip(drOf(g.items))}</td>${B.length ? `<td>${mcChip(mcOf(B, g.items))}</td>` : ''}</tr>`;
   }).join('');
   return `<section class="pl-sec"><h2>${title}</h2>${sub ? `<p class="pl-sub">${sub}</p>` : ''}
     <table class="pl-t"><thead><tr><th>${title === 'By tier' ? 'Tier' : 'Class'}</th><th class="pl-sh">Share of battles</th><th>Battles</th><th>Win rate</th><th>Damage</th><th class="nw">Kills</th><th class="wd">Survived</th><th title="${esc(RATE_TITLE.PR)}">PR</th><th title="${esc(RATE_TITLE.DR)}">DR</th>${B.length ? `<th title="${esc(RATE_TITLE.MC)}">MC</th>` : ''}</tr></thead><tbody>${rows}</tbody></table></section>`;
 }
-// The last seven days against every battle before them, from Wargaming's daily history.
+// The last seven days against every battle before them, from the daily totals kept.
 function weekBlock(p) {
   if (p.replay || !p.days || !p.days.length) return '';
-  const w = recentModel(p).periods.find(x => x.days === 7);
+  const m = recentModel(p), w = m.periods.find(x => x.days === 7);
   if (!w) return '';
-  const d = derive(w.s), c = periodChange(w.s, w.before);
+  const d = derive(w.s), c = periodChanges(m)[m.periods.indexOf(w)];
   const body = d.b ? sdKv([['Battles', int(d.b)], ['Win rate', pct(d.wr) + chgMark(c.wr, 'wr')], ['Avg damage', int(d.dmg) + chgMark(c.dmg, 'dmg')], ['Avg kills', dec(d.fr) + chgMark(c.fr, 'fr')]])
     : '<p class="pl-note">No Random battles in the last seven days.</p>';
-  return `<section class="pl-box"><h3>Last seven days against all battles before</h3>${body}<p class="pl-note">All groupings. An arrow needs 10 battles in the week.</p><button class="btn" data-act="tab" data-v="recent">Open Trends</button></section>`;
+  return `<section class="pl-box"><h3>Last seven days against all battles before</h3>${body}<p class="pl-note">All groupings, from 10 battles in the week. ▲ and ▼ mark a difference larger than chance explains.</p><button class="btn" data-act="tab" data-v="recent">Open Trends</button></section>`;
 }
 function aboutRatings(p, items) {
-  const pr = prOf(items), d = drFrom(state.expected, state.extra, items), recorded = recentMine(p).length, mc = mcMean(mcBattles(p), state.mode);
+  const pr = prOf(items), d = drFrom(state.expected, state.extra, items), recorded = recentMine(p).length, B = mcBattles(p), mc = mcMean(B, state.mode);
   const prText = pr != null ? 'Personal Rating sets damage, kills and wins in each ship against the server’s averages for that ship, from WoWS Numbers, and adds the ships up by battles played.'
     : state.expected ? 'Personal Rating needs at least one battle in a ship with known server averages.' : 'Personal Rating is waiting for its server averages from WoWS Numbers. They download when Deck Log starts; check the connection and reopen it.';
   const drText = !d ? '' : 'Deck Rating puts the player’s own play first: win rate is under a tenth of it. ' + (d.parts.length > 3
     ? `Spotting, potential damage and objectives are set against averages from the ${plural(state.seen.size, 'account')} Deck Log has looked up; they are known for ${pct(d.cover * 100, 0)} of these battles and weigh in by that share.`
     : `Damage, kills and win rate only so far. Spotting, potential damage and objectives join in once Deck Log has seen a ship on five accounts; it has looked up ${plural(state.seen.size, 'account')}. Each Match line-up adds up to 24.`);
-  const mcText = mc.mc != null ? `Match Contribution is the mean of ${plural(mc.n, 'recorded battle')}, with no win or loss in it.`
-    : recorded ? 'Match Contribution needs a Random battle recorded to its results screen, in a ship with known server averages. None of this player’s analysed replays has one yet.'
+  const same = p.replay ? null : battleSum(B.filter(b => state.mode === 'all' || (state.mode === 'div') === b.div), state.expected).pr;      // PR covers the career, MC only these
+  const mcText = mc.mc != null ? `Match Contribution is the mean of ${plural(mc.n, 'recorded battle')}, with no win or loss in it.${same ? ` PR over the same battles is ${int(same.pr)}.` : ''} ${mcSay(mc)}`
+    : recorded ? 'Match Contribution needs a recorded Random battle in a ship with known server averages. None of this player’s analysed replays has one yet.'
     : 'Match Contribution is worked out from replays, which Wargaming does not share: it appears for a player whose own replays Deck Log has analysed.';
   return `<section class="pl-sec pl-about"><h2>About the ratings</h2><p><b>PR</b> ${prText}</p>${drText ? `<p><b>DR</b> ${drText}</p>` : ''}<p><b>MC</b> ${mcText}</p></section>`;
 }
@@ -728,8 +882,7 @@ function overviewView(p) {
   return h + aboutRatings(p, items);
 }
 function replayNote(p) {
-  const left = [p.left.other ? `${plural(p.left.other, 'battle')} of other kinds` : '', p.left.open ? `${plural(p.left.open, 'battle')} with no result in the replay` : ''].filter(Boolean).join(' and ');
-  return `<p class="pl-note pl-top">Counted from the ${plural(p.totals[0], 'Random battle')} among the replays ${esc(p.nick)} recorded and Deck Log has analysed, without asking Wargaming. Battles with no replay here are missing, and XP is left out.${left ? ` Not counted: ${left}.` : ''}${state.ships.size ? '' : ' Ship names are the game’s own until an application ID is added in Settings.'}</p>`;
+  return `<p class="pl-note pl-top">Counted from the ${plural(p.totals[0], 'Random battle')} among the replays ${esc(p.nick)} recorded and Deck Log has analysed, without asking Wargaming. Battles with no replay here are missing, and XP is left out.${p.left.other ? ` Not counted: ${plural(p.left.other, 'battle')} of other kinds.` : ''}${p.left.open ? ' ' + openSay(p.left.open) : ''}${state.ships.size ? '' : ' Ship names are the game’s own until an application ID is added in Settings.'}</p>`;
 }
 function ovSide(p) {
   const O = ovGroups(p), g = O.pick;
@@ -742,7 +895,7 @@ function ovSide(p) {
     : TYPE_ORDER.concat('?').filter(k => split.has(k)).map(k => [k === '?' ? '?' : k, split.get(k), TYPE_NAMES[k] || 'Unlisted ships']);
   const SHOW = 12;
   const html = sdHead(esc(g.label), `${plural(d.b, 'battle')} · ${pct(d.b / O.total * 100)} of all · ${plural(ships.length, 'ship')}`)
-    + `<div class="sd-chips">${sdChip('PR', prOf(g.items))}${sdChip('DR', drOf(g.items))}${B.length ? sdChip('MC', mcOf(B, g.items), inChip) : ''}</div>`
+    + `<div class="sd-chips">${sdChip('PR', prOf(g.items))}${sdChip('DR', drOf(g.items))}${B.length ? mcSide(mcOf(B, g.items)) : ''}</div>`
     + sdKv([['Win rate', wrCell(d.wr)], ['Avg damage', int(d.dmg)], ['Avg kills', dec(d.fr)], ['Survived', pct(d.sv)], ['Kills per death', d.kd != null ? dec(d.kd) : dash], !p.replay && ['Avg base XP', int(d.xp)]])
     + (parts.length > 1 ? sdSec(isType ? 'Battles by tier' : 'Battles by class', sdBars(parts)) : '')
     + sdSec(isType ? 'Ships in this class' : 'Ships at this tier', `<table class="sd-t"><thead><tr><th>Ship</th><th>Battles</th><th>Win rate</th><th>PR</th></tr></thead><tbody>${ships.slice(0, SHOW).map(x => `<tr class="row" data-act="pl-ship" data-v="${x.it.id}" tabindex="0" title="Open in Ships"><td class="ship">${shipLine(shipInfo(x.it.id), isType ? 'cls' : 'tier')}</td><td>${int(x.d.b)}</td><td>${wrCell(x.d.wr)}</td><td>${prChip(prOf([x.it]))}</td></tr>`).join('')}</tbody></table>${ships.length > SHOW ? `<p class="sd-note">And ${plural(ships.length - SHOW, 'more ship')}.</p>` : ''}`)
@@ -753,7 +906,7 @@ function ovSide(p) {
 /* ----- ships ----- */
 const SORTS = {
   name: it => shipInfo(it.id).n.toLowerCase(), tier: it => shipInfo(it.id).t, b: it => it.d.b, wr: it => it.d.wr,
-  dmg: it => it.d.dmg, fr: it => it.d.fr, sv: it => it.d.sv, xp: it => it.d.xp, pr: it => it.pr == null ? -1 : it.pr, dr: it => it.dr == null ? -1 : it.dr, mc: it => it.mc == null ? -1 : it.mc, last: it => it.src.last,
+  dmg: it => it.d.dmg, fr: it => it.d.fr, sv: it => it.d.sv, xp: it => it.d.xp, pr: it => it.pr == null ? -1 : it.pr, dr: it => it.dr == null ? -1 : it.dr, mc: it => it.mc.mc == null ? -1 : it.mc.mc, last: it => it.src.last,
 };
 // The ships the filters let through, in the order picked, and the one the inspector shows.
 function shipsList(p) {
@@ -790,7 +943,7 @@ function renderShipRows() {
     const d = it.d;
     return `<tr class="row" data-act="ship" data-v="${it.id}" tabindex="0" aria-current="${it === pick}">
       <td class="ship">${shipLine(shipInfo(it.id))}</td>
-      <td>${int(d.b)}</td><td>${wrCell(d.wr)}</td><td>${int(d.dmg)}</td><td class="nw">${dec(d.fr)}</td><td class="wd">${pct(d.sv)}</td>${p.replay ? '' : `<td class="wd">${int(d.xp)}</td>`}<td class="wd">${ago(it.src.last)}</td><td>${prChip(it.pr)}</td><td>${prChip(it.dr)}</td>${B.length ? `<td>${inChip(it.mc)}</td>` : ''}</tr>`;
+      <td>${int(d.b)}</td><td>${wrCell(d.wr)}</td><td>${int(d.dmg)}</td><td class="nw">${dec(d.fr)}</td><td class="wd">${pct(d.sv)}</td>${p.replay ? '' : `<td class="wd">${int(d.xp)}</td>`}<td class="wd">${ago(it.src.last)}</td><td>${prChip(it.pr)}</td><td>${prChip(it.dr)}</td>${B.length ? `<td>${mcChip(it.mc)}</td>` : ''}</tr>`;
   }).join('');
   plSideDraw();
 }
@@ -807,7 +960,7 @@ function shipSide(p) {
   const sub2 = (label, st) => { const m = derive(st); return m.b ? [label, `${pct(m.wr)} <small>over ${int(m.b)}</small>`] : null; };
   const all = state.mode === 'all';
   const html = sdHead(shipLine(i), `${TYPE_ONE[i.y] || 'Ship'} · ${plural(d.b, 'battle')} · last played ${ago(s.last)}`)
-    + `<div class="sd-chips">${sdChip('PR', it.pr)}${sdChip('DR', dr ? dr.total : null)}${B.length ? sdChip('MC', mc.mc, inChip) : ''}</div>`
+    + `<div class="sd-chips">${sdChip('PR', it.pr)}${sdChip('DR', dr ? dr.total : null)}${B.length ? mcSide(mc) : ''}</div>`
     + sdSec('Against the server', vs ? vs + '<p class="sd-key"><s></s>Server average for this ship, from WoWS Numbers</p>' : '')
     + sdSec('Deck Rating parts', dr ? sdKv(dr.parts.map(q => [esc(q.label), `${int(q.pts)} <small>average ${int(q.avg)}</small>`])) : '')
     + sdSec('In this ship', sdKv([
@@ -816,7 +969,7 @@ function shipSide(p) {
       all && ['Most damage', int(x[1])], all && ['Most kills', int(x[2])], all && !rp && ['Most base XP', int(x[3])],
       all && x[5] && ['Main battery hits', pct(x[4] / x[5] * 100)], all && x[7] && ['Torpedo hits', pct(x[6] / x[7] * 100)],
       all && x[0] && ['Planes per battle', dec(x[0] / s.all[0])], all && sub2('Solo win rate', s.solo), all && sub2('Division win rate', s.div),
-      B.length && ['Match Contribution', mc.n ? `${int(mc.mc)} <small>over ${plural(mc.n, 'recorded battle')}</small>` : '<small>no recorded battle in this ship</small>'],
+      B.length && ['Match Contribution', mc.n ? `${mcNum(mc)} <small>over ${mcOver(mc)}</small>` : '<small>no recorded battle in this ship</small>'],
       i.c && ['Nation', nation(i.c)],
     ]))
     + sdActs([recordedIn(p, it.id) && `<button class="btn" data-act="pl-battles" data-v="${it.id}">Battles in this ship</button>`]);
@@ -828,6 +981,8 @@ function shipSide(p) {
 const TRENDS = {};                      // chart id -> what the readout needs while the pointer moves
 const tickNum = v => Math.abs(v) >= 10000 ? +(v / 1000).toFixed(1) + 'K' : v.toLocaleString('en-US', { maximumFractionDigits: 2 });
 const plural = (n, w) => `${int(n)} ${w}${n === 1 ? '' : 's'}`;
+// What a screen says about the battles with no result among those it adds up (battleSum, winShare); nothing for none.
+const openSay = n => (n ? `${plural(n, 'battle')} ${n === 1 ? 'has' : 'have'} no result: the replay was written when its recorder left the battle, and the game had not added the result to it when Deck Log read it. ${n === 1 ? 'It' : 'Each'} counts as ${pct(OPEN_WIN.sunk * 100, 0)} of a win if the ship was sunk, which is how often a sunk player’s team wins, and as half a win if not.` : '');
 const metricSpan = (m, ref) => typeof m.span === 'function' ? m.span(ref || 0) : m.span;
 // o: pts (trendSeries), dom (trendDomain), label, fmt (value -> text), short (for the line's end, defaults to fmt),
 //    unit (after axis numbers), signs ([above, below] zero, or none), span (days in the line), ref ({ v, name } or none),
@@ -928,7 +1083,7 @@ new MutationObserver(ms => {
   for (const m of ms) for (const n of m.addedNodes) if (n.nodeType === 1) (n.matches('svg.tc') ? [n] : n.querySelectorAll('svg.tc')).forEach(s => trendSize.observe(s));
 }).observe(document.documentElement, { childList: true, subtree: true });
 
-/* ----- recent days (Wargaming keeps daily account totals for about four weeks) ----- */
+/* ----- recent days, from the daily totals kept (keepHistory) or from the player's replays ----- */
 const PT_METRICS = {      // key in derive(): label, value text, line-end text, axis unit, smallest range shown, limits
   wr: { label: 'Win rate', fmt: v => pct(v), unit: '%', span: 8, floor: 0, ceil: 100 },
   dmg: { label: 'Avg damage', fmt: int, short: v => tickNum(Math.round(v)), unit: '', span: r => Math.max(2000, r * 0.12), floor: 0 },
@@ -957,15 +1112,38 @@ function replayBattles(nick) {
     const t = RP.trends && RP.trends.get(r.id);
     if (!t || t.none) continue;
     if (t.mode !== 'pvp') { out.other++; continue; }
-    if (!t.result) { out.open++; continue; }                 // left before the end: the replay has no result
-    out.recs.push({ date: r.date, name: r.name, ship: r.ship, clan: t.clan, div: t.div, win: t.result === 'win', damage: t.damage, kills: t.kills, survived: t.survived, shells: t.shells, hits: t.hits });
+    if (!t.result) out.open++;                               // left before the end: it counts as winShare says
+    out.recs.push({ date: r.date, name: r.name, ship: r.ship, clan: t.clan, div: t.div, result: t.result, damage: t.damage, kills: t.kills, survived: t.survived, shells: t.shells, hits: t.hits });
   }
   return out;
 }
-// What Trends counts: Wargaming's daily history, or the player's own replays. wait: the replay records
-// are still being read (the tab is drawn again when they are).
+// The last four weeks from whichever knows more of their battles: the daily totals kept, which hold every battle
+// but start the first time Deck Log loaded the player, or the player's own replays, which can reach back further.
+// wait: the replay records are still being read (the view is drawn again when they are).
+function fullerModel(p) {
+  const m = recentModel(p), from = ymd(-26), n = x => [...x.acts].reduce((t, [d, s]) => t + (d >= from ? s[0] : 0), 0);
+  if (!recentMine(p).length || (m.days.length && m.days[0].date < from && p.spans && p.spans.length === 1)) return { m };
+  const got = recentReplays(p);
+  if (!got) return { wait: true };
+  const r = replayModel(got.recs);
+  return n(r) > n(m) ? { m: r, got } : { m };
+}
+// Why no day can be shown, for a player loaded from Wargaming.
+function noDays(p) {
+  if (p.unread) return 'The daily totals kept for this player could not be read from this computer.';
+  const first = p.days && p.days[0], gone = 'Wargaming no longer gives out a player’s past days';
+  if (!first) return `No daily totals yet. ${gone}, so Deck Log notes the totals each time it loads the player.`;
+  if (first.date < ymd(-26)) return 'No Random battles in the last four weeks.';
+  return `No Random battles since ${ymdFull(first.date)}, the first day Deck Log has totals for. ${gone}, so the days before it are not known.`;
+}
+// What Trends counts: the daily totals kept, or the player's own replays. wait: as in fullerModel.
 function trendModel(p) {
-  const mine = recentMine(p).length, fromReplays = !!p.replay || (state.trendSrc === 'rp' && mine > 0);
+  const mine = recentMine(p).length;
+  if (mine && !p.replay && !state.trendSrc) {          // not chosen: the fuller one
+    const F = fullerModel(p);
+    return { mine, fromReplays: !!F.got, got: F.got || null, wait: F.wait, m: F.m && F.m.days.length ? F.m : null };
+  }
+  const fromReplays = !!p.replay || (state.trendSrc === 'rp' && mine > 0);
   const got = fromReplays ? recentReplays(p) : null;
   if (fromReplays && !got) return { mine, fromReplays, wait: true };
   if (got && !got.recs.length) return { mine, fromReplays, got };
@@ -995,17 +1173,17 @@ function trendMini(S) {
 function recentView(p) {
   const T = trendModel(p);
   const source = !T.mine || p.replay ? '' : `<div class="pl-bar"><label>Count battles from</label><div class="seg" role="group" aria-label="Where the battles come from">
-      <button data-act="tsrc" data-v="wg" aria-pressed="${!T.fromReplays}">Wargaming’s history</button><button data-act="tsrc" data-v="rp" aria-pressed="${T.fromReplays}">My replays</button></div></div>`;
+      <button data-act="tsrc" data-v="wg" aria-pressed="${!T.fromReplays}">Saved daily totals</button><button data-act="tsrc" data-v="rp" aria-pressed="${T.fromReplays}">My replays</button></div></div>`;
   if (T.wait) return source + `<p class="pl-note pl-top"><i class="spin"></i>Reading the analysed replays</p>`;
-  const got = T.got, left = got ? [got.other ? `${plural(got.other, 'battle')} of other kinds` : '', got.open ? `${plural(got.open, 'battle')} with no result in the replay` : ''].filter(Boolean).join(' and ') : '';
-  const about = got && !p.replay ? `<p class="pl-note pl-top">Counted from the ${plural(got.recs.length, 'Random battle')} among the replays ${esc(p.nick)} recorded and Deck Log has analysed, without asking Wargaming. Battles with no replay here are missing, so these numbers match the Wargaming ones only when every battle was recorded and analysed. XP is left out: a replay has it only when you stayed for the results screen.${left ? ` Not counted: ${left}.` : ''}</p>` : '';
+  const got = T.got;
+  const about = got && !p.replay ? `<p class="pl-note pl-top">Counted from the ${plural(got.recs.length, 'Random battle')} among the replays ${esc(p.nick)} recorded and Deck Log has analysed, without asking Wargaming. Battles with no replay here are missing, so these numbers match the Wargaming ones only when every battle was recorded and analysed. XP is left out: a replay has it only when you stayed for the results screen.${got.other ? ` Not counted: ${plural(got.other, 'battle')} of other kinds.` : ''}${got.open ? ' ' + openSay(got.open) : ''}</p>` : '';
   if (got && !got.recs.length) return source + about;
   const m = T.m;
-  if (!m) return source + `<div class="empty"><p>Wargaming returned no daily history for this account, which usually means no Random battles in the last four weeks. The Session view tracks battles from the moment you open Deck Log.</p></div>`;
+  if (!m || (!m.replay && !m.acts.size)) return source + `<div class="empty"><p>${noDays(p)} The Session view counts the battles played from now on, ship by ship.</p></div>`;
   const N = recentDays(m), keys = trendKeys(m), key = keys.includes(state.trendMetric) ? state.trendMetric : 'wr', S = trendSet(p, m, N, key), refName = p.replay ? 'All replays' : 'Career';
   const chart = `<section class="pl-sec trend"><div class="pl-hrow"><h2>${S.M.label}, ${PT_TITLE[state.trendRange]}</h2>
       <div class="seg" role="group" aria-label="Stretch of days">${Object.entries(PT_RANGES).map(([k, x]) => `<button data-act="trange" data-v="${k}" aria-pressed="${k === state.trendRange}">${x}</button>`).join('')}</div></div>
-    <p class="pl-sub">Random battles, all groupings, by Wargaming’s calendar day (UTC). Each dot is one day; the line adds up the ${S.span} days up to each day, so one odd day moves it less. Days off the scale are arrows at the edge.${m.replay ? '' : ` Wargaming keeps only about four weeks of daily totals, so Deck Log saves them on this computer each time this player is opened or refreshed; the saved history starts ${ymdFull(m.days[0].date)}.${p.spans && p.spans.length > 1 ? ' It has a gap wherever this player was not opened for more than four weeks; battles from a gap are counted on the first day after it.' : ''}`}</p>
+    <p class="pl-sub">Random battles, all groupings, by calendar day (UTC). Each dot is one day; the line adds up the ${S.span} days up to each day, so one odd day moves it less. Days off the scale are arrows at the edge.${m.replay ? '' : ` Wargaming no longer gives out past days, so Deck Log works them out from the career totals it saves each time it loads this player; they start ${ymdFull(m.days[0].date)}. Battles it had not seen yet are all put on the day of the last one.`}</p>
     ${S.dom ? trendChart('pt', Object.assign({}, S.M, { pts: S.pts, dom: S.dom, span: S.span, ref: S.ref != null ? { v: S.ref, name: refName } : null, when: ymdLabel, today: ymd(0) })) : '<p class="pl-note">No battles in this stretch of days.</p>'}</section>`;
   // battles each day of the last four weeks: a day picked here is the one in the inspector
   const window_ = Array.from({ length: 27 }, (_, i) => ymd(i - 26)), max = Math.max(1, ...[...m.acts.values()].map(s => s[0])), pick = dayPicked(m);
@@ -1023,16 +1201,16 @@ function recentView(p) {
   }).join('');
   const more = `<section class="pl-sec"><h2 class="pl-h3">Chart another figure</h2><p class="pl-sub">The ${S.span}-day line of each over the same days, ending at its latest value.</p><div class="pl-cards">${cards}</div></section>`;
   const prow = x => { const d = derive(x.s); return `<tr><td>${x.label}</td><td>${int(d.b || 0)}</td><td>${d.b ? wrCell(d.wr) : dash}</td><td>${d.b ? int(d.dmg) : dash}</td><td>${d.b ? dec(d.fr) : dash}</td><td class="wd">${d.b && !m.replay ? int(d.xp) : dash}</td><td>${d.b ? pct(d.sv) : dash}</td></tr>`; };
-  const perrow = x => {
-    const d = derive(x.s), c = periodChange(x.s, x.before);
+  const changes = periodChanges(m), perrow = (x, i) => {
+    const d = derive(x.s), c = changes[i];
     if (!d.b) return prow(x);
     return `<tr><td>${x.label}</td><td>${int(d.b)}</td><td>${wrCell(d.wr)}${chgMark(c.wr, 'wr')}</td><td>${int(d.dmg)}${chgMark(c.dmg, 'dmg')}</td><td>${dec(d.fr)}${chgMark(c.fr, 'fr')}</td><td class="wd">${m.replay ? dash : int(d.xp) + chgMark(c.xp, 'xp')}</td><td>${pct(d.sv)}${chgMark(c.sv, 'sv')}</td></tr>`;
   };
   const longest = RECENT_PERIODS.filter(([n]) => !m.periods.some(x => x.days === n)).map(([, label]) => label.toLowerCase());
   const periods = `<section class="pl-sec"><h2 class="pl-h3">Periods</h2>
-      <p class="pl-sub"><span class="chg up">▲</span> better and <span class="chg down">▼</span> worse than all the ${m.replay ? 'replays' : 'battles'} before that period. A change is marked from 10 battles in the period, and only beyond 1 point of win rate or survival, 2% of damage or XP, or 0.03 kills. Recent counts from the end of yesterday (UTC).</p>
+      <p class="pl-sub">Under each figure is its difference from all the ${m.replay ? 'replays' : 'battles'} before that period, from 10 battles on. <span class="chg up">▲</span> better and <span class="chg down">▼</span> worse mark a difference larger than chance explains, going by how much your days differ and by how many figures are compared here; one without a mark can be chance. A mark does not say why: other ships count too. Recent counts from the end of yesterday (UTC).</p>
       <table class="pl-t periods"><thead><tr><th>Period</th><th>Battles</th><th>Win rate</th><th>Damage</th><th>Kills</th><th class="wd">XP</th><th>Survived</th></tr></thead><tbody>${m.periods.map(perrow).join('')}</tbody></table>
-      ${longest.length ? `<p class="pl-note">Not shown yet: ${longest.join(', ')}. A period appears once the ${m.replay ? 'replays reach' : 'saved history reaches'} back that far.</p>` : ''}</section>`;
+      ${longest.length ? `<p class="pl-note">Not shown: ${longest.join(', ')}. A period shows ${m.replay ? 'once the replays reach back that far' : 'when Deck Log has the totals of the day it starts from'}.</p>` : ''}</section>`;
   return source + about + chart + perDay + more + periods;
 }
 // The day the inspector shows: the one picked, or the latest with battles.
@@ -1051,7 +1229,7 @@ function daySide(p) {
   const row = (label, f) => `<tr><td>${label}</td>${cols.map(c => `<td>${c.b ? f(c) : dash}</td>`).join('')}</tr>`;
   const step = `<div class="sd-step"><button data-act="day-step" data-v="-1"${at > 0 ? '' : ' disabled'} aria-label="The day before with battles" title="Day before">‹</button><button data-act="day-step" data-v="1"${at < dates.length - 1 ? '' : ' disabled'} aria-label="The next day with battles" title="Next day">›</button></div>`;
   const since = ymd(-(recentDays(m) - 1)), days = dates.filter(x => x >= since).reverse();
-  const html = sdHead(dayName(date), `${plural(d.b, 'battle')}, ${int(d.w)} won`, step)
+  const html = sdHead(dayName(date), `${plural(d.b, 'battle')}, ${wonSay(d)}`, step)
     + `<table class="sd-t"><thead><tr><th></th><th>That day</th><th>7 days</th><th>${baseName}</th></tr></thead><tbody>
       ${row('Battles', c => int(c.b))}${row('Win rate', c => pct(c.wr))}${row('Avg damage', c => int(c.dmg))}${row('Avg kills', c => dec(c.fr))}${row('Survived', c => pct(c.sv))}${m.replay ? '' : row('Avg base XP', c => int(c.xp))}</tbody></table>
       <p class="sd-note">7 days: that day and the six before it.</p>`
@@ -1082,6 +1260,11 @@ function sessionNow(p) {
   rows.sort((a, b) => b.d.b - a.d.b);
   return { bases, manual, base, rows, tot: rows.reduce((t, r) => add(t, r.s), Z()) };
 }
+// The session against everything before it, with the days known of this player to tell what can be chance.
+function sessionChange(p, base, tot) {
+  const got = p.replay ? recentReplays(p) : null, m = got ? replayModel(got.recs) : recentModel(p);
+  return periodChanges({ acts: m.acts, periods: [{ from: ymdBack(ymdAt(base.t), 1), s: tot, before: sub(p.totals, tot) }] }, 5)[0];
+}
 function sessionView(p) {
   const S = sessionNow(p);
   const auto = p.replay ? '' : `<label class="check"><input type="checkbox" id="auto"${state.auto ? ' checked' : ''}> Refresh every 2 minutes while Deck Log is open</label>`;
@@ -1093,7 +1276,7 @@ function sessionView(p) {
     return `<div class="empty"><h2>Tracking starts now</h2><p>Deck Log saved your totals on this device a moment ago. ${p.replay ? 'Play some battles: as each replay is analysed,' : 'Play some battles, then press Refresh:'} every ship you took out shows up here with its own win rate, damage and PR.</p>${auto}</div>`;
   }
   const { bases, manual, base, rows, tot } = S, d = derive(tot), pr = prOf(rows), pick = rows.find(r => r.id === state.sessPick) || rows[0];
-  const c = periodChange(tot, sub(p.totals, tot), 5), nowB = p.ships.reduce((t, s) => t + s.all[0], 0);
+  const c = sessionChange(p, base, tot), nowB = p.ships.reduce((t, s) => t + s.all[0], 0);
   const opts = bases.slice().reverse().map(b => `<option value="${b.t}"${b.t === base.t ? ' selected' : ''}>${b === manual ? 'Session start, ' : ''}${clock(b.t)} (${plural(nowB - b.tot[0], 'battle')} ago)</option>`).join('');
   const cell = (label, v, extra) => `<div><dt>${label}</dt><dd>${v}${extra || ''}</dd></div>`;
   const band = pr != null ? PR_BANDS[bandOf(pr)] : null;
@@ -1102,10 +1285,10 @@ function sessionView(p) {
   const brow = (label, f) => `<tr><td>${label}</td>${cols.map(([, x]) => `<td>${x.b ? f(x) : dash}</td>`).join('')}</tr>`;
   return `<div class="pl-bar"><label for="base">Count battles since</label><select class="ctl" id="base">${opts}</select>
       <button class="btn" data-act="sess-new">Start a new session</button>${manual ? '<button class="btn quiet" data-act="sess-auto">Automatic sessions</button>' : ''}</div>
-    <section class="pl-sec"><h2>This session: ${plural(d.w, 'win')}, ${lossWord(d.b - d.w)}</h2>
+    <section class="pl-sec"><h2>This session: ${plural(d.w, 'win')}, ${lossWord(d.l)}${d.open ? `, ${int(d.open)} with no result` : ''}</h2>
     <p class="pl-sub">${manual ? `You started this session ${clock(state.sess.at)}. It keeps counting until you start a new one.` : 'No session started by hand yet, so this one begins after your last break of four hours or more. Start a new session to count from zero.'}</p>
-    <dl class="pl-stats">${cell('Battles', int(d.b))}${cell('Wins and losses', `${int(d.w)}${dash}${int(d.b - d.w)}`)}${cell('Win rate', pct(d.wr), chgMark(c.wr, 'wr', 'over the career'))}${cell('Avg damage', int(d.dmg), chgMark(c.dmg, 'dmg', 'over the career'))}${cell('Avg kills', dec(d.fr), chgMark(c.fr, 'fr', 'over the career'))}${cell('PR', pr != null ? int(pr) : dash, band ? `<i class="dot" style="--c:${band.c}" title="${band.name}"></i>` : '')}</dl>
-    <p class="pl-note">Arrows compare with the ${p.replay ? 'figures of all the replays' : 'career figures'} before this session, from five battles on. All Random battles, whatever the grouping picked.</p></section>
+    <dl class="pl-stats">${cell('Battles', int(d.b))}${cell('Wins and losses', `${int(d.w)}${dash}${int(d.l)}`)}${cell('Win rate', pct(d.wr), chgMark(c.wr, 'wr', 'over the career'))}${cell('Avg damage', int(d.dmg), chgMark(c.dmg, 'dmg', 'over the career'))}${cell('Avg kills', dec(d.fr), chgMark(c.fr, 'fr', 'over the career'))}${cell('PR', pr != null ? int(pr) : dash, band ? `<i class="dot" style="--c:${band.c}" title="${band.name}"></i>` : '')}</dl>
+    <p class="pl-note">Under a figure is its difference from the ${p.replay ? 'figures of all the replays' : 'career figures'} before this session, from five battles on. ▲ and ▼ mark one larger than chance explains; one without a mark can be chance. All Random battles, whatever the grouping picked.</p>${d.open ? `<p class="pl-note">${openSay(d.open)}</p>` : ''}</section>
     <section class="pl-sec"><h2 class="pl-h3">By ship</h2><p class="pl-sub">↑ ↓ to move</p><table class="pl-t"><thead><tr><th>Ship</th><th>Battles</th><th>Win rate</th><th>Damage</th><th>Kills</th>${p.replay ? '' : '<th class="wd">XP</th>'}<th>PR</th><th>DR</th></tr></thead><tbody>
     ${rows.map(r => `<tr class="row" data-act="sess-pick" data-v="${r.id}" tabindex="0" aria-current="${r === pick}"><td class="ship">${shipLine(shipInfo(r.id))}</td>
       <td>${int(r.d.b)}</td><td>${wrCell(r.d.wr)}</td><td>${int(r.d.dmg)}</td><td>${dec(r.d.fr)}</td>${p.replay ? '' : `<td class="wd">${int(r.d.xp)}</td>`}<td>${prChip(prOf([r]))}</td><td>${prChip(drOf([r]))}</td></tr>`).join('')}
@@ -1120,7 +1303,7 @@ function sessSide(p) {
   if (!S || !S.rows.length) return null;
   const at = Math.max(0, S.rows.findIndex(r => r.id === state.sessPick)), r = S.rows[at], i = shipInfo(r.id), d = r.d, all = S.tot[0], car = derive(r.src.all);
   const row = (label, f) => `<tr><td>${label}</td><td>${f(d)}</td><td>${car.b ? f(car) : dash}</td></tr>`;
-  const html = sdHead(shipLine(i), `${TYPE_ONE[i.y] || 'Ship'} · ${int(d.b)} of the ${plural(all, 'battle')} · ${int(d.w)} won`)
+  const html = sdHead(shipLine(i), `${TYPE_ONE[i.y] || 'Ship'} · ${int(d.b)} of the ${plural(all, 'battle')} · ${wonSay(d)}`)
     + `<div class="sd-chips">${sdChip('PR this session', prOf([r]))}${sdChip('DR this session', drOf([r]))}</div>`
     + sdSec('This session beside the ship’s career', `<table class="sd-t"><thead><tr><th></th><th>Session</th><th>Career</th></tr></thead><tbody>
       ${row('Win rate', x => pct(x.wr))}${row('Avg damage', x => int(x.dmg))}${row('Avg kills', x => dec(x.fr))}${row('Survived', x => pct(x.sv))}${p.replay ? '' : row('Avg base XP', x => int(x.xp))}</tbody></table>`)
@@ -1279,8 +1462,11 @@ document.addEventListener('DOMContentLoaded', async function start() {
   loadExpected();
   DESK.refreshExpected().then(r => { if (r && r.updated) loadExpected(); }, () => {});
   await loadSample().catch(() => {});
-  await rpBoot().catch(() => {});
+  await rpLoaded();                      // when it cannot be read the app starts all the same, and says so
+  gnLoad();
   rpDeskBoot(desk);
   mtBoot().catch(() => {});
   frBoot(desk);
+  hoWatch();
+  bkJoin().then(() => setTimeout(bkCatch, 4000));
 });

@@ -5,6 +5,16 @@ name: Update replay parser data
 # repackages them into replay/. Installed copies of the desktop app download new
 # replay/defs/*.zip files from this branch, so they can read replays from new
 # game versions without a new installer.
+#
+# Nothing is published unless the new bundle passes the tests: the test battles
+# in test/replays come out the same, a game version without one has not
+# changed anything the engine reads, and the parser data already published for
+# such a version has not changed at all (an app would read its battles again
+# with it, and nothing would show if two names had been swapped: add a replay
+# of that version with make_fixture.py, or look at the change and commit the
+# bundle by hand). They have to run here, because GitHub starts
+# no other workflow for a push made with this job's token. When one fails the
+# branch keeps the bundle it had, and GitHub emails whoever last changed the schedule.
 
 on:
   schedule:
@@ -24,15 +34,31 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
       - name: Fetch the parser project
+        id: parser
         run: |
           git clone --depth 1 https://github.com/Monstrofil/replays_unpack.git /tmp/replays_unpack
-          git -C /tmp/replays_unpack log -1 --format='parser at %h, %cd' --date=short
+          echo "at=$(git -C /tmp/replays_unpack log -1 --format='%h of %cd' --date=short)" | tee -a "$GITHUB_OUTPUT"
 
       - name: Rebuild engine and game definitions
-        run: python3 tools/replay/build_bundle.py /tmp/replays_unpack replay
+        run: python tools/replay/build_bundle.py /tmp/replays_unpack replay
+
+      - name: Test the new bundle
+        run: |
+          npm test
+          python -m unittest discover -s test -p "test_*.py"
 
       - name: Commit if changed
+        env:
+          PARSER: ${{ steps.parser.outputs.at }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -40,6 +66,6 @@ jobs:
           if git diff --cached --quiet; then
             echo "No change."
           else
-            git commit -m "Update replay parser data"
+            git commit -m "Update replay parser data" -m "Monstrofil/replays_unpack $PARSER"
             git push
           fi

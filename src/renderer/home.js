@@ -2,10 +2,11 @@
 /* =====================================================================
    Home: one account at a glance, in the middle pane. The account is the
    one named in Settings, or else the player who recorded the newest
-   analysed replay (hoName). Its career and its last four weeks come from
-   Wargaming when there is an application ID, loaded as a player's tab
-   loads one (fetchPlayer), and from its own replays otherwise
-   (replayPlayer). The session, the latest battles and the Match card ask
+   analysed replay (hoName). Its career comes from Wargaming when there is
+   an application ID, loaded as a player's tab loads one (fetchPlayer), and
+   from its own replays otherwise (replayPlayer). Its last four weeks come
+   from the daily totals Deck Log keeps at each load, or from its replays
+   when they know more of them (fullerModel). The session, the latest battles and the Match card ask
    nothing of Wargaming: they are the Battles tab's session, the battle
    list and the Match tab's line-up.
    With no account to show yet, Home is the welcome: how to get started.
@@ -60,7 +61,7 @@ async function hoLoad(force) {
       const id = await hoAccount(region, name);
       if (!live()) return;
       if (id) {
-        const cached = !HO.player && await DB.get(`player:${region}:${id}`);
+        const cached = !HO.player && await DB.cached(`player:${region}:${id}`);
         if (!live()) return;
         if (cached) { HO.player = cached; draw(); }
         if (!state.ships.size) await refreshShips(region).catch(() => null);
@@ -78,6 +79,11 @@ async function hoLoad(force) {
   draw();
 }
 
+// Wargaming gives no past days, so a day is known only when the totals are read before the next day's battles. The
+// account is therefore loaded when Deck Log starts and every half hour, whatever tab shows.
+function hoWatch() { if (state.appId && !state.demo && hoName()) hoLoad(false); }
+setInterval(hoWatch, 30 * 60e3);
+
 /* ---------- the cards ---------- */
 const hoCard = (cls, title, sub, link, body) => `<section class="ho-card ${cls}"><div class="ho-h"><h2>${title}</h2><span class="ho-sub">${sub || ''}</span>${link ? `<span class="ho-link">${link}</span>` : ''}</div>${body}</section>`;
 const hoFig = (label, v, band) => `<div><b>${v}${band ? `<i class="dot" style="--c:${band.c}" title="${band.name}"></i>` : ''}</b><span>${label}</span></div>`;
@@ -91,13 +97,13 @@ function hoSession(name, items, S) {
   if (!S.n) return hoCard('ho-ses', 'This session', sub, link, `<p class="ho-none">No battles in it yet. ${manual ? 'Battles you play join it as they finish.' : `Battles that start after ${libSince()} join it as they finish.`}</p>`);
   const band = v => v != null ? PR_BANDS[bandOf(v)] : null;
   return hoCard('ho-ses', 'This session', sub, link, `<div class="ho-figs">${hoFig('Battles', int(S.n))}${hoFig('Wins and losses', `${S.w}${dash}${S.l}`)}${hoFig('Win rate', S.wr != null ? pct(S.wr) : dash, S.wr != null ? PR_BANDS[wrBand(S.wr)] : null)}
-    ${hoFig('Avg damage', S.dmg != null ? int(S.dmg) : dash)}${hoFig('Avg kills', S.kills != null ? dec(S.kills) : dash)}${hoFig('PR', S.pr != null ? int(S.pr) : dash, band(S.pr))}${hoFig('MC', S.mc != null ? int(S.mc) : dash, band(S.mc))}</div>`);
+    ${hoFig('Avg damage', S.dmg != null ? int(S.dmg) : dash)}${hoFig('Avg kills', S.kills != null ? dec(S.kills) : dash)}${hoFig('PR', S.pr != null ? int(S.pr) : dash, band(S.pr))}${hoFig('MC', mcNum(S.mcs), band(S.mc))}</div>${S.open ? `<p class="ho-q">${openSay(S.open)}</p>` : ''}${mcSay(S.mcs) ? `<p class="ho-q">${mcSay(S.mcs)}</p>` : ''}`);
 }
 function hoShips(items, S) {
   if (!S.n) return '';
   const meta = new Map(items.map(x => [x.ship, x]));
   const rows = S.ships.map(x => { const m = meta.get(x.ship) || {};
-    return `<tr><td class="ho-ship"><span class="tier">${ROMAN[m.tier] || ''}</span>${m.cls ? `<span class="cls">${esc(m.cls)}</span>` : ''}${esc(x.name)}</td><td>${int(x.n)}</td><td>${x.wr != null ? wrCell(x.wr) : dash}</td><td>${x.dmg != null ? int(x.dmg) : dash}</td><td class="wd">${x.kills != null ? dec(x.kills) : dash}</td><td>${prChip(x.pr)}</td><td>${inChip(x.mc)}</td></tr>`; }).join('');
+    return `<tr><td class="ho-ship"><span class="tier">${ROMAN[m.tier] || ''}</span>${m.cls ? `<span class="cls">${esc(m.cls)}</span>` : ''}${esc(x.name)}</td><td>${int(x.n)}</td><td>${x.wr != null ? wrCell(x.wr) : dash}</td><td>${x.dmg != null ? int(x.dmg) : dash}</td><td class="wd">${x.kills != null ? dec(x.kills) : dash}</td><td>${prChip(x.pr)}</td><td>${mcChip(x.mcs)}</td></tr>`; }).join('');
   return hoCard('ho-byship', 'Session by ship', '', '<button class="bt-link" data-act="ho-session">Session view</button>',
     `<table class="pl-t ho-t"><thead><tr><th>Ship</th><th>Battles</th><th>Win rate</th><th>Damage</th><th class="wd">Kills</th><th>PR</th><th>MC</th></tr></thead><tbody>${rows}</tbody></table>`);
 }
@@ -117,14 +123,14 @@ function hoTrend(p) {
   if (!p || p.hidden) return hoCard('ho-trend', title, '', seg, `<p class="ho-none">${!p ? (HO.loading ? '<i class="spin"></i>Loading' : 'Nothing to plot yet.') : 'This account’s stats are hidden.'}</p>`);
   let m = null;
   if (p.replay) { const got = recentReplays(p); if (!got) return hoCard('ho-trend', title, '', seg, '<p class="ho-none"><i class="spin"></i>Reading the analysed replays</p>'); m = replayModel(got.recs); }
-  else m = recentModel(p);
-  if (!m.days.length || ![...m.acts.keys()].some(k => k >= ymd(-26))) return hoCard('ho-trend', title, '', seg, '<p class="ho-none">No Random battles in the last four weeks.</p>');
+  else { const F = fullerModel(p); if (F.wait) return hoCard('ho-trend', title, '', seg, '<p class="ho-none"><i class="spin"></i>Reading the analysed replays</p>'); m = F.m; }
+  if (!m.days.length || ![...m.acts.keys()].some(k => k >= ymd(-26))) return hoCard('ho-trend', title, '', seg, `<p class="ho-none">${p.replay ? 'No Random battles in the last four weeks.' : noDays(p)}</p>`);
   const S = trendSet(p, m, 27, HO.metric), refName = p.replay ? 'All replays' : 'Career';
   const width = Math.max(420, Math.min(900, Math.round((app.clientWidth || 900) * (app.clientWidth >= 900 ? 0.58 : 1) - 34)));
   const chart = S.dom ? `<div class="trend">${trendChart('ho', Object.assign({}, S.M, { pts: S.pts, dom: S.dom, span: S.span, ref: S.ref != null ? { v: S.ref, name: refName } : null, when: ymdLabel, today: ymd(0), width }))}</div>` : '<p class="ho-none">No battles in these four weeks.</p>';
   const days = Array.from({ length: 27 }, (_, i) => ymd(i - 26)), max = Math.max(1, ...days.map(d => (m.acts.get(d) || [0])[0]));
   const bars = days.map(d => { const n = (m.acts.get(d) || [0])[0]; return `<span class="day" title="${esc(ymdLabel(d, true))}: ${plural(n, 'battle')}">${n ? `<i style="height:${Math.max(4, n / max * 100).toFixed(1)}%"></i>` : ''}</span>`; }).join('');
-  return hoCard('ho-trend', title, p.replay ? 'from the analysed replays' : 'Random battles, by Wargaming’s day (UTC)', seg,
+  return hoCard('ho-trend', title, m.replay ? 'from the analysed replays' : `Random battles, by day (UTC)${m.days[0].date > ymd(-26) ? `, since ${ymdLabel(m.days[0].date)}` : ''}`, seg,
     `${chart}<p class="ho-q ho-dh">Battles per day, at most ${int(max)}</p><div class="days ho-days" aria-hidden="true">${bars}</div><div class="axis"><span>${ymdLabel(days[0])}</span><span>${ymdLabel(days[13])}</span><span>Today</span></div>`);
 }
 // The career: the three ratings on their band scale, the main figures, and the way to the whole card.
@@ -138,7 +144,7 @@ function hoCareer(p, name) {
   const pr = prOf(items), dr = p.replay ? null : drFrom(state.expected, state.extra, items), mc = mcMean(mcBattles(p), 'all');
   const sub = `${who}${d.b ? ` · ${plural(d.b, 'battle')} · ${pct(d.wr, 2)} · ${int(d.dmg)} avg damage` : ''}`;
   const note = p.replay ? `<p class="ho-q">Counted from the analysed replays${state.appId ? '' : '; add a Wargaming application ID in Settings for the whole career'}.</p>` : HO.error ? `<p class="ho-q">${esc(explain(HO.error))}</p>` : '';
-  return hoCard('ho-career', 'Career', sub, open, `<div class="ho-rates">${rlRate(pr, 'PR', '')}${p.replay ? '' : rlRate(dr ? dr.total : null, 'DR', '')}${rlRate(mc.mc, 'MC', '')}</div>${note}`);
+  return hoCard('ho-career', 'Career', sub, open, `<div class="ho-rates">${rlRate(pr, 'PR', '')}${p.replay ? '' : rlRate(dr ? dr.total : null, 'DR', '')}${rlRate(mc.mc, 'MC', mc.mc != null ? mcOver(mc) : '', mc.est)}</div>${note}`);
 }
 function hoLatest(name) {
   const mine = hoMine(name).slice().sort((a, b) => (String(a.date) < String(b.date) ? 1 : -1)), top = mine.slice(0, 10);
@@ -178,11 +184,11 @@ function hoDraw() {
   frPanes({ fit: true });
   document.title = 'Deck Log';
   const name = hoName();
-  if (!name) { app.innerHTML = `<div class="ho-welcome">${hoWelcome()}</div>`; return; }
+  if (!name) { app.innerHTML = `<div class="ho-welcome">${bkNote()}${rpUnread()}${hoWelcome()}</div>`; return; }
   hoLoad(false);
   const p = HO.player, items = hoSessionItems(name), S = sessionStats(items, state.expected);
   if (p && !p.replay && !p.hidden && recentMine(p).length) libBackfill();
-  app.innerHTML = `<div class="ho">
+  app.innerHTML = `${bkNote()}${rpUnread()}<div class="ho">
     <div class="ho-col"><div class="ho-part">${hoSession(name, items, S)}${hoShips(items, S)}</div><div class="ho-part">${hoTrend(p)}</div></div>
     <div class="ho-col">${hoMatch()}${hoCareer(p, name)}${hoLatest(name)}${hoOpened()}</div></div>`;
 }

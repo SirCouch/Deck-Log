@@ -14,6 +14,7 @@ a restricted unpickler is used so a replay file cannot run code.
 Runs unchanged under CPython (command line) and Pyodide (in the browser).
 """
 import bisect
+import collections
 import importlib.util
 import io
 import json
@@ -25,7 +26,7 @@ import struct
 import zlib
 from collections import Counter, defaultdict
 
-ENGINE_VERSION = 9
+ENGINE_VERSION = 12
 UNIT_M = 30.0            # metres per world unit
 SIGNATURE = b'\x12\x32\x34\x11'
 BLOWFISH_KEY = bytes([0x29, 0xB7, 0xC9, 0x09, 0x38, 0x3F, 0x84, 0x88, 0xFA, 0x98, 0xEC, 0x4E, 0x13, 0x19, 0x79, 0xFB])
@@ -187,6 +188,7 @@ class _Sink(object):
         self.fire_sec = defaultdict(list)
         self.players = {}                  # player id -> dict
         self.results = None
+        self.arena = None                  # the game's number of the battle (arenaUniqueId), '' when it gives none
         self.damage = None
         self.avatar = None
         self.created = {}                  # entity -> (x, z) at creation, for objects that never move
@@ -451,6 +453,9 @@ def _play(version, stream, sink):
         return vals[index] if len(vals) > index else None
 
     def on_arena(avatar, *a, **kw):
+        if sink.arena is None:
+            num = arg(a, kw, 'arenaUniqueId', 0)
+            sink.arena = str(num) if isinstance(num, int) and num else ''
         roster(arg(a, kw, 'playersStates', 3), 1)
         roster(arg(a, kw, 'botsStates', 4), 2)
 
@@ -871,7 +876,100 @@ def torpedo_path(tp, run_limit, t_end):
     return (kind if kind in (2, 3) else 0), thin_path(pts)
 
 
-def analyze_stream(meta, stream, file_name=''):
+class WrongDefinitions(ValueError):
+    """The battle did not come out as its own header says: the definitions are not those of its game version."""
+
+
+def check_roster(meta, players):
+    """Refuse a battle whose ships are not the ones its header names.
+
+    The header is plain JSON, so it is right whatever the definitions are. The parser says nothing when they are wrong:
+    it passes over what it cannot read, and the battle comes out with nobody in it (worker.mjs knows this error by name).
+    In every real replay tried, each ship of the header was read.
+    """
+    head = {(v.get('name'), v.get('shipId')) for v in meta.get('vehicles') or [] if isinstance(v, dict)}
+    read = len(head & {(p['name'], p['ship']) for p in players})
+    if not players or read * 2 < len(head):
+        raise WrongDefinitions('%d of the %d ships in the header were read' % (read, len(head)))
+
+
+# The results screen comes as rows of bare values, named by position with these lists of the parser data's constants.py
+# (the public row's interactions and the private row's economics inside them). A list out of step with its row names
+# every value after the gap wrongly, and nothing else would show it.
+RESULT_TABLES = (('playersPublicInfo', 'CLIENT_PUBLIC_RESULTS'), ('commonList', 'COMMON_RESULTS'), ('privateDataList', 'PLAYER_PRIVATE_RESULTS'))
+INNER_TABLES = (('CLIENT_PUBLIC_RESULTS', 'interactions', 'CLIENT_VEH_INTERACTION_DETAILS'), ('PLAYER_PRIVATE_RESULTS', 'init_economics', 'INIT_ECONOMICS'),
+                ('PLAYER_PRIVATE_RESULTS', 'common_economics', 'COMMON_ECONOMICS'), ('PLAYER_PRIVATE_RESULTS', 'subtotal_economics', 'SUBTOTAL_ECONOMICS'))
+
+
+def check_results(consts, results):
+    """Refuse a battle whose results rows are not as long as the parser data's names for them.
+
+    In every replay tried (game 15.4 and 15.11) each row has exactly as many values as its list has names, so any other
+    length means the parser data is not that of the game version. A list the parser data does not have at all is not
+    read either (games 15.0 and 15.1), and is passed over.
+    """
+    if not isinstance(results, dict):
+        return
+    rows = {}
+    for key, table in RESULT_TABLES:
+        value = results.get(key)
+        got = [r for r in value.values() if isinstance(r, list)] if key == 'playersPublicInfo' and isinstance(value, dict) else [value] if isinstance(value, list) else []
+        rows[table] = got
+    for outer, field, table in INNER_TABLES:
+        names = list(getattr(consts, outer, ()) or ())
+        if field not in names:
+            continue
+        at, inner = names.index(field), []
+        for row in rows.get(outer, ()):
+            value = row[at] if at < len(row) else None
+            inner += [v for v in value.values() if isinstance(v, list)] if isinstance(value, dict) else [value] if isinstance(value, list) else []
+        rows[table] = inner
+    for table, got in rows.items():
+        want = len(getattr(consts, table, ()) or ())
+        bad = sorted({len(r) for r in got if len(r) != want})
+        if want and bad:
+            raise WrongDefinitions('the results have %s values where the parser data names %d (%s)' % (' or '.join(map(str, bad)), want, table))
+
+
+# The kill feed is checked against the results in the kinds of battle it was measured on: in 228 Random and Co-op battles of
+# one player (3,788 rows of battles seen to the end, 1,766 of battles left early) no player's results gave fewer kills than
+# the feed shows them making, and in a battle seen to the end never more.
+KILLS_CHECKED = ('pvp', 'pve')
+
+
+def check_evidence(mode, players, deaths, me, ended, counted, said, won):
+    """Refuse a battle whose results screen disagrees with what the replay itself recorded of the same figures.
+
+    Parser data with two result names swapped has rows of the right length (check_results cannot see it) and puts one
+    figure in the place of another. Three figures have a record of their own in the replay: the kills (the kill feed), the
+    recorder's damage (their client's counter, counted) and the winner (as the battle announced it, said; won is the
+    results screen's). The tolerances are wide: only a figure read from the wrong place is refused, never a battle the
+    game counted a little differently. In 30 battles the results gave the recorder's damage between the counter and 1.5%
+    above it when the battle was seen to the end, up to 34% above when the recorder left (fires and floods burn on), and
+    the same winner in all 21 that announced one. Swapping two names in the parser data of those battles, every battle with
+    results was refused for kills against the team's kills or against shots fired, and for damage against experience; for
+    damage against potential damage, and for the winner against the kind of win, those seen to the end (and for damage the
+    others too). A battle left before the end announces no winner, and nothing here judges the other figures.
+    """
+    if mode in KILLS_CHECKED:
+        team = {p['e']: p['team'] for p in players}
+        sank = collections.Counter(k for _, v, k, _ in deaths if k in team and v in team and team[v] != team[k])
+        scored = [p for p in players if p.get('res') and sank[p['e']]]
+        short = [p for p in scored if p['res']['kills'] < sank[p['e']]]
+        if len(short) >= 2 and 2 * len(short) >= len(scored):
+            raise WrongDefinitions('the results give %d of the %d players who sank a ship fewer kills than the battle shows' % (len(short), len(scored)))
+        over = [p for p in players if p.get('res') and p['res']['kills'] > sum(1 for q in players if q['team'] != p['team'])]
+        if len(over) >= 2:
+            raise WrongDefinitions('the results give %d players more kills than there were ships against them' % len(over))
+    if me and me.get('res') and isinstance(counted, (int, float)) and counted >= 10000:
+        dmg = me['res']['dmg']
+        if dmg < counted * 0.5 or dmg > (counted * 1.5 + 5000 if ended else counted * 3 + 30000):
+            raise WrongDefinitions('the results give the recorder %d damage where their client counted %d' % (dmg, counted))
+    if isinstance(said, int) and isinstance(won, int) and said >= -1 and won != said:
+        raise WrongDefinitions('the results name team %d the winner where the battle announced team %d' % (won, said))
+
+
+def analyze_stream(meta, stream, file_name='', defs=''):
     version = meta.get('clientVersionFromXml', '').replace(' ', '').split(',')
     sink = _Sink()
     controller, consts, vdir = _play(version, stream, sink)
@@ -929,6 +1027,8 @@ def analyze_stream(meta, stream, file_name=''):
             rec['build'] = build
         players.append(rec)
         by_ent[ent] = rec
+    check_roster(meta, players)
+    check_results(consts, sink.results)
     me = next((p for p in players if p['name'] == meta.get('playerName')), None)
     if me is None and players:
         me = next((p for p in players if p['rel'] == 0), None)
@@ -1243,6 +1343,7 @@ def analyze_stream(meta, stream, file_name=''):
             if where and 5.0 < radius < 400.0 and isinstance(comp, dict) and comp.get('controlPoint'):
                 caps.append([round(where[0]), round(where[1]), round(radius)])
 
+    logic_winner = winner                   # the battle's own word on who won, before the results screen's (format 12: bw)
     # ---- format 7: score, capture areas, smoke, aircraft ----------------------------
     cap_ids, cap_log = [], []
     for ent in ents.values():
@@ -1498,6 +1599,7 @@ def analyze_stream(meta, stream, file_name=''):
             except Exception:
                 pass
         my_damage = round(total)
+    counted = my_damage                     # the recorder's damage as their own client counted it (format 12: dc)
     if me and me.get('res'):
         my_damage = me['res']['dmg']
 
@@ -1508,6 +1610,7 @@ def analyze_stream(meta, stream, file_name=''):
         date = '%s-%s-%sT%s' % (yy, mm, dd, tm)
     except ValueError:
         pass
+    check_evidence(meta.get('matchGroup') or '', players, sink.deaths, me, sink.ended is not None, counted, logic_winner, winner)
     result = None
     if winner is not None and my_team is not None:
         result = 'win' if winner == my_team else ('draw' if winner < 0 else 'loss')
@@ -1525,6 +1628,14 @@ def analyze_stream(meta, stream, file_name=''):
             'common': common_out, 'winScore': win_score, 'hold': hold, 'clock': clock,
             'ended': round(sink.ended, 1) if sink.ended is not None else None, 'seen': 1 if sink.seen_hits else 0,
             'gameType': meta.get('gameType') or meta.get('matchGroup') or '',
+            'defs': defs,                   # format 10: the parser data that read it, '<version>:<sha-256 of its file>' ('' on the command line)
+            # format 11: the game's number of the battle, as text ('' when not known). The second replay the game writes when the
+            # player rejoins a battle they were disconnected from has its own date and so its own id, and this number.
+            'arena': sink.arena or '',
+            # format 12: what the replay itself says of the figures the results screen gives, so that two readings of a battle
+            # can be judged (see check_evidence): the recorder's damage as their client counted it, and the winner as the battle
+            # announced it (None when not known; the recorder may have left before the end).
+            'dc': counted, 'bw': logic_winner if isinstance(logic_winner, int) and not isinstance(logic_winner, bool) and logic_winner >= -1 else None,
         },
         # format 7. Times are replay seconds like everywhere else; teams are the game's team ids.
         'score': score,                     # [t, team, score] each time a team's score changes
@@ -1602,12 +1713,12 @@ def analyze_bytes(data, file_name=''):
     return analyze_stream(meta, zlib.decompress(decrypt_payload(payload)), file_name)
 
 
-def analyze_decrypted(meta_json, compressed, file_name=''):
-    """Browser path: the page has already split the container and undone the Blowfish layer."""
+def analyze_decrypted(meta_json, compressed, file_name='', defs=''):
+    """Browser path: the page has already split the container and undone the Blowfish layer. defs: which parser data file is in use."""
     meta = json.loads(meta_json)
     if hasattr(compressed, 'to_bytes') and not isinstance(compressed, (bytes, bytearray)):
         compressed = compressed.to_bytes()          # a JavaScript Uint8Array handed over by Pyodide
-    result = analyze_stream(meta, zlib.decompress(bytes(compressed)), file_name)
+    result = analyze_stream(meta, zlib.decompress(bytes(compressed)), file_name, str(defs or ''))
     return json.dumps(result, separators=(',', ':'))
 
 
