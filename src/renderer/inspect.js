@@ -46,14 +46,14 @@ function inSkills(p) {
 function inData(cur) {
   if (cur.inD && cur.inD.ex === state.expected) return cur.inD;     // PR and MC with the averages of now, as the list has them (libMc)
   const a = cur.raw, m = a.meta, any = a.players.some(p => p.res), full = a.players.some(p => p.res && p.res.dx);
-  const rated = ratedBattle(m.gameType || m.mode), ended = m.ended != null || !!m.hasResults, won = m.result === 'win';
+  const rated = ratedBattle(m.gameType || m.mode), ended = m.ended != null || !!m.hasResults, won = m.result === 'win', lost = m.result === 'loss';
   const ctx = mcContext(a.players), div = divisionLetters(a.players), myDiv = (cur.P.get(m.me) || {}).div || 0;
   const heals = new Map(), used = new Map();
   for (const c of a.cons || []) { const u = used.get(c[1]) || {}; u[c[2]] = (u[c[2]] || 0) + 1; used.set(c[1], u); if (c[2] === 'regenCrew') heals.set(c[1], (heals.get(c[1]) || 0) + 1); }
   const rows = a.players.map(p => {
     const r = p.res, rel = inRel(m, p), sk = inSkills(p);
     const canHeal = (p.cn && 'regenCrew' in p.cn) || (p.build && (p.build.co || []).some(c => /RegenCrew/i.test(c))) || heals.has(p.e);
-    const pr = r && rated ? prParts(state.expected, p.ship, r.dmg, r.kills, won) : null;
+    const pr = r && rated ? prParts(state.expected, p.ship, r.dmg, r.kills, rel === 'enemy' ? lost : won) : null;      // PR is of the player's own damage, kills and result
     const mi = full ? mcInputs(p, ctx, { rated, ended, seen: m.seen, shipName: inShip }) : { none: '' }, mc = mcFrom(mi, p.ship, state.expected);   // the list keeps mi (libExtra)
     const kills = r ? r.kills : (a.deaths || []).filter(d => d[2] === p.e).length;
     return { p, rel, mate: rel === 'ally' && myDiv > 0 && p.div === myDiv, div: div.get(p.e) || '', sk, pr, mc, mi, used: used.get(p.e) || {},

@@ -339,7 +339,12 @@ are analysed again by themselves when their replay file is still in the folder.
 
 **PR** on the scoreboard, in the battle list and in the session is the toolkit's: the Personal
 Rating formula applied to the battle's damage, kills and result against the ship's server
-averages, with the recording player's result used for every player in the battle.
+averages. Each player is rated by their own team's result, so the same battle gives everyone the same PR
+whoever recorded it. A session's PR, like every PR of more than one battle, is the formula applied once to
+the totals of its battles, as WoWS Numbers does it, and not the average of the battles' own PRs.
+
+**PR and DR in Match** are never those of a battle: each player is rated by their averages in the ship they are
+in, or over their whole account, whichever is picked above the teams, and a team by the average of its players.
 
 **Battles with no result.** When you leave a battle, nearly always after being sunk, the game writes its
 replay then, and adds the result to the same file when the battle ends, minutes later, if the game is

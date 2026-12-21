@@ -694,6 +694,12 @@ Not tried: the workflow on GitHub itself, which runs only when a release is made
 
 ## Next
 
+**PR by its definition (fifth run, finding 3) fixed on 20 December.** The Scoreboard rated every player with the recorder's result; each is
+now rated by their own team's. The walk works all 24 PRs of the public test battle out again from what the replay recorded besides its results
+(the kill feed and the announced winner), reads the battle as an enemy would have recorded it (the same 24 figures) and as a draw. The formula
+and its floors are the same as WoWs Toolkit's `calculate_pr`; the page of WoWS Numbers itself turns automated requests away and was not read. A
+session's PR stays the formula over its totals, like every other.
+
 Blockers 13 to 16 and findings 4, 5 and 6 of the fourth run are fixed. Gate 2 passed on its eighth run, on condition, and both major
 findings of that run are fixed. The release job is fixed too (fourth run, 7). Next: the other major findings of the fourth run (1, 2 and 3), the
-fifth (1 to 5), the sixth (1 to 3) and the seventh (2), several of which are the same finding seen again.
+fifth (1, 2, 4 and 5), the sixth (1 to 3) and the seventh (2), several of which are the same finding seen again.

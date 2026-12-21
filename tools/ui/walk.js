@@ -57,7 +57,7 @@ const battle = async page => { await page.setInputFiles('#rp-file', path.join(RO
 // stays the battle being played after a reload, as the file stays in the game's folder.
 const LINEUP = { at: 0, date: '06.06.2026 19:58:00', map: '20_NE_two_brothers', mode: 'pvp', me: 'Alpha',
   players: NAMES.map((name, i) => ({ name, ship: SHIPS[(1001 + i) % 50], rel: i === 0 ? 0 : i < 8 ? 1 : 2 })) };        // the ship each one's ship stats name (wg.js)
-const playing = (page, a) => page.evaluate(x => { sessionStorage.setItem('walkArena', JSON.stringify(x)); window.walkArena(x); }, a);
+const playing = async (page, a) => { await page.waitForFunction(() => !!window.walkArena); await page.evaluate(x => { sessionStorage.setItem('walkArena', JSON.stringify(x)); window.walkArena(x); }, a); };
 const sideIn = (k, sel) => `.sp-side[data-side="${k}"] ${sel}`;
 const sideNames = page => page.$$eval('.sp-nm h2', h => h.map(e => e.textContent));
 const same = (got, want, what) => { if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error(`${what}: ${JSON.stringify(got)}, not ${JSON.stringify(want)}`); };
@@ -481,7 +481,11 @@ const STEPS = [
     await page.locator('[data-act="rp-tab"][data-v="session"]').click();
     await until('#app .pl-note', '1 battle has no result');                                          // the entry is built again from its summary
     const S = await stats('#app .pl-stats');
-    same([S.Battles, S['Won–lost, 68%'], S['Avg frags'], S['PR, Super unicum']], ['2', '1–0', '3.50', '3734'], 'the session');
+    same([S.Battles, S['Won–lost, 68%'], S['Avg frags'], S['PR, Super unicum'], await page.$eval('#app .pl-t tbody tr td:nth-child(6)', e => e.textContent)], ['2', '1–0', '3.50', '3734', '3,734'], 'the session');
+    await page.locator(pin('home')).click();
+    await page.locator('.ho-ses .ho-figs').waitFor();
+    same([await page.$$eval('.ho-ses .ho-figs > div', l => l.find(e => e.querySelector('span').textContent === 'PR').querySelector('b').textContent.trim()), await page.$eval('.ho-byship tbody tr td:nth-child(6)', e => e.textContent)], ['3,734', '3,734'], 'Home’s session');
+    await page.locator(pin('battles')).click();
     await page.locator('[data-act="rp-tab"][data-v="list"]').click();
     await page.locator('#rp-sum').waitFor();
     const O = await stats('#rp-sum');
@@ -504,6 +508,7 @@ const STEPS = [
     await page.locator('#fr-left [data-act="tab"][data-v="session"]').click();
     await until('#app h2', 'This session');
     same([await page.$eval('#app h2', e => e.textContent), (await stats('#app .pl-stats'))['Wins and losses'], (await stats('#app .pl-stats'))['Win rate']], ['This session: 1 win, 0 losses, 1 with no result', '1–0', '67.5%'], 'its Session');
+    same([(await stats('#app .pl-stats')).PR, await page.$eval('#fr-side .sd-chip .chip', e => e.textContent)], ['3,734', '3,734'], 'its PR, and the ship’s');
     await until('#app .pl-note', '1 battle has no result');
     same(await page.$eval('#fr-side', e => /2 of the 2 battles · 1 won, 1 with no result/.test(e.textContent)), true, 'the ship in its inspector');
     await page.locator('#fr-left [data-act="tab"][data-v="recent"]').click();
@@ -553,6 +558,26 @@ const STEPS = [
     await until('.pl-about p', says);
     await page.locator('#fr-left [data-act="tab"][data-v="ships"]').click();
     await until('#fr-side', 'over 2 recorded battles, 1 estimated');
+  }],
+  ['the Scoreboard rates each player by their own damage, kills and result, whoever recorded the battle', async page => {
+    const a = JSON.parse(zlib.gunzipSync(fs.readFileSync(path.join(ROOT, 'test', 'replays', 'random-15.11.json.gz')))), m = a.meta, me = a.players.find(p => p.e === m.me);
+    const ex = new Map(a.players.map((p, i) => [p.ship, [30000 + 5000 * (i % 7), 0.5 + 0.1 * (i % 5), 0.47 + 0.01 * (i % 6)]]));
+    // by the definition, from what the replay itself recorded: kills from the kill feed, the winner as the battle announced it
+    const part = (x, floor) => Math.max(0, (x - floor) / (1 - floor)), sank = e => a.deaths.filter(d => d[2] === e).length;
+    const want = Object.fromEntries(a.players.map(p => { const [d, f, w] = ex.get(p.ship); return [p.e, 700 * part(p.res.dmg / d, 0.4) + 300 * part(sank(p.e) / f, 0.1) + 150 * part((p.team === m.bw ? 1 : 0) / w, 0.7)]; }));
+    await page.click(pin('battles'));
+    const got = await page.evaluate(async ([a, ex]) => {
+      state.expected = new Map(ex); await rpStore(a, {}); await rpOpenId(a.id, 'score');
+      const prs = b => Object.fromEntries(inData(rpHydrate(b)).rows.map(x => [x.p.e, x.v.pr])), foe = a.players.find(p => p.team !== a.meta.myTeam);
+      const theirs = Object.assign({}, a, { meta: Object.assign({}, a.meta, { me: foe.e, myTeam: foe.team, result: a.meta.result === 'win' ? 'loss' : 'win' }) });      // the same battle, recorded by an enemy
+      const draw = Object.assign({}, a, { meta: Object.assign({}, a.meta, { winner: -1, result: 'draw' }) });
+      return { ours: prs(a), theirs: prs(theirs), wins: inData(rpHydrate(draw)).rows.map(x => x.pr.parts[2].pts), list: libPr(RP.list.find(r => r.id === a.id)) };
+    }, [a, [...ex]]);
+    const near = (x, y) => Object.keys(y).every(k => Math.abs(x[k] - y[k]) < 1e-6) && Object.keys(x).length === 24;
+    same([near(got.ours, want), near(got.theirs, want), new Set(got.wins).size, got.wins[0], Math.abs(got.list - want[me.e]) < 1e-6], [true, true, 1, 0, true], 'by the definition, from our side and from theirs, no one in a draw, and in the list');
+    await page.locator('.in-sb tr.in-row').first().waitFor();
+    const shown = await page.evaluate(() => { const i = [...document.querySelectorAll('.in-sb thead th')].findIndex(t => t.dataset.col === 'pr'); return Object.fromEntries([...document.querySelectorAll('.in-sb tr.in-row')].map(r => [r.dataset.e, +r.children[i].textContent.replace(/\D/g, '')])); });
+    same(shown, Object.fromEntries(Object.entries(want).map(([e, v]) => [e, Math.round(v)])), 'on the Scoreboard');
   }],
   // A battle keeps what its MC is worked out from (libExtra), and every screen works it out with the averages of now
   // (libMc, mcKept), the Scoreboard too (inData): one battle, one MC, also when the averages change.
@@ -1330,6 +1355,32 @@ const STEPS = [
     await page.locator('#app tr[data-act="mt-pick"][data-v="Charlie"]').dblclick();
     await loaded(page, 'Charlie');
     same(await tabs(page), ['*Charlie'], 'a double click opens the player in a tab');
+  }],
+  ['Match rates each player by the averages in their ship and over the whole account, never by a battle', async (page, world) => {
+    world.accounts = new Map([...world.accounts].map(([id, a]) => [id, Object.assign({}, a, { fleet: SHIPS.slice(30, 36) })]));      // everyone has played six ships more than the one they are in
+    await playing(page, LINEUP);
+    await page.locator(pin('match')).click();
+    await page.locator('#app .pl-count .spin').waitFor({ state: 'detached' });
+    await page.waitForFunction(() => MT.rows.size && [...MT.rows.values()].every(r => r.done));
+    // PR written out from what Wargaming answered: a player's average battle in the ship against that of all players, and over the account every ship's battles together
+    const want = await page.evaluate(() => {
+      state.expected = new Map([...MT.rows.values()].flatMap(r => r.items).map((x, i) => [x.id, [40000 + 9000 * (i % 5), 0.6 + 0.1 * (i % 4), 0.48 + 0.01 * (i % 3)]])); state.extra = new Map();
+      for (const r of MT.rows.values()) { r.acctPr = prOf(r.items); r.shipPr = prOf([r.mine]); }
+      render();
+      const part = (x, floor) => Math.max(0, (x - floor) / (1 - floor));
+      const pr = l => { const t = [0, 0, 0], due = [0, 0, 0]; for (const { id, s } of l) { const e = state.expected.get(id); [2, 3, 1].forEach((k, j) => { t[j] += s[k]; due[j] += e[j] * s[0]; }); } return Math.round(700 * part(t[0] / due[0], 0.4) + 300 * part(t[1] / due[1], 0.1) + 150 * part(t[2] / due[2], 0.7)); };
+      const ship = new Map(MT.arena.players.map(p => [p.name, p.ship]));
+      return Object.fromEntries([...MT.rows].map(([n, r]) => [n, { ship: pr(r.items.filter(x => x.id === ship.get(n))), acct: pr(r.items), b: r.items.length }]));
+    });
+    const cells = () => page.$$eval('#app tr[data-act="mt-pick"]', l => Object.fromEntries(l.map(r => [r.dataset.v, +r.querySelectorAll('.chip')[0].textContent.replace(/\D/g, '')])));
+    const pick = k => Object.fromEntries(Object.entries(want).map(([n, w]) => [n, w[k]])), sorted = o => Object.entries(o).sort();
+    if (Object.keys(want).length !== LINEUP.players.length || Object.values(want).some(w => w.b < 6) || Object.values(want).every(w => w.ship === w.acct)) throw new Error('the line-up tells nothing: ' + JSON.stringify(want));
+    await page.locator('[data-act="mt-scope"][data-v="ship"]').click();
+    same(sorted(await cells()), sorted(pick('ship')), 'in the ship they are in');
+    await page.locator('[data-act="mt-scope"][data-v="acct"]').click();
+    same(sorted(await cells()), sorted(pick('acct')), 'whole accounts');
+    await page.locator('#app tr[data-act="mt-pick"][data-v="Player_09"]').click();
+    same(await page.$$eval('#fr-side .chip, #fr-side .rl-n', l => l.map(e => e.textContent.replace(/\D/g, ''))).then(l => [l.includes(String(want.Player_09.ship)), l.includes(String(want.Player_09.acct))]), [true, true], 'the inspector has both');
   }],
   ['Home is about the newest recorder, or the name in Settings', async (page, world) => {
     same(await page.locator('#app .ho-welcome').count(), 1, 'Home with no battle analysed');
