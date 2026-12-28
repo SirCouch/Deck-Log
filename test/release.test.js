@@ -33,3 +33,30 @@ test('the app is pointed at the folder the daily parser update writes to', () =>
   assert.match(s, /updateBase:process\.env\.UPDATE_BASE/);
   assert.match(flow('update-replay-parser.yml'), /build_bundle\.py \S+ replay\n/);
 });
+
+test('the daily parser update runs full build + UI checks read-only, fetches branch lease, and proposes a PR', () => {
+  const s = flow('update-replay-parser.yml');
+  const buildJob = s.slice(s.indexOf('\n  build:\n'), s.indexOf('\n  ui:\n'));
+  const uiJob = s.slice(s.indexOf('\n  ui:\n'), s.indexOf('\n  propose:\n'));
+  const proposeJob = s.slice(s.indexOf('\n  propose:\n'));
+  assert.match(buildJob, /contents:\s*read/);
+  assert.ok(!/contents:\s*write/.test(buildJob), 'build job has read-only contents permission');
+  assert.match(buildJob, /ruff check /);
+  assert.match(buildJob, /mypy /);
+  assert.match(uiJob, /contents:\s*read/);
+  assert.match(uiJob, /node tools\/ui\/shots\.js/);
+  assert.match(uiJob, /node tools\/ui\/walk\.js/);
+  assert.match(proposeJob, /needs:\s*\[build,\s*ui\]/);
+  assert.match(proposeJob, /gh pr create/);
+  const fetchAt = proposeJob.indexOf('git fetch origin update-replay-parser:refs/remotes/origin/update-replay-parser');
+  const pushAt = proposeJob.indexOf('git push --force-with-lease origin update-replay-parser');
+  assert.ok(fetchAt > 0 && pushAt > fetchAt, 'fetches remote branch lease before force-with-lease push');
+  assert.ok(!/git push\s*$/m.test(proposeJob), 'never pushes directly to the default branch');
+});
+
+test('the Test workflow runs pinned Python static quality checks', () => {
+  const tests = flow('test.yml');
+  assert.match(tests, /pip install --quiet -r requirements-dev\.txt/);
+  assert.match(tests, /ruff check /);
+  assert.match(tests, /mypy /);
+});

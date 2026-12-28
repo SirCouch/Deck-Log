@@ -1671,3 +1671,255 @@ test('pairBar sets two players side by side against the larger figure', () => {
   assert.deepEqual(C.pairBar(0, 0), { a: 0, b: 0, lead: '', diff: 0 });
   assert.equal(C.pairBar(undefined, NaN), null);
 });
+
+/* ---------- statistical & data-integrity regressions ---------- */
+test('addReading preserves stored history when local clock is skewed backward', () => {
+  const mk = n => [n, Math.round(n * 0.5), n * 50000, n, n * 1000, Math.round(n * 0.4)];
+  const d = day => Date.UTC(2026, 11, day, 12);
+  let h = null;
+  h = C.addReading(h, { s: mk(100), at: d(15), last: d(15) });
+  h = C.addReading(h, { s: mk(120), at: d(18), last: d(18) });
+  h = C.addReading(h, { s: mk(140), at: d(20), last: d(20) });
+  // Local clock skewed backward to Dec 16 while last battle was Dec 21
+  const h1 = C.addReading(h, { s: mk(145), at: d(16), last: d(21) });
+  assert.deepEqual(h1.days.map(x => [x.date, x.s[0]]), [['20261215', 100], ['20261218', 120], ['20261220', 140], ['20261221', 145]]);
+  // Local clock skewed backward to Dec 16 with unknown last (0)
+  const h2 = C.addReading(h, { s: mk(145), at: d(16), last: 0 });
+  assert.deepEqual(h2.days.map(x => [x.date, x.s[0]]), [['20261215', 100], ['20261218', 120], ['20261220', 145]]);
+});
+
+test('periodChanges flags 100%->0% win-rate shifts and zero-variance non-share steps', () => {
+  const acts = new Map();
+  let before = [0, 0, 0, 0, 0, 0], after = [0, 0, 0, 0, 0, 0];
+  const add = (a, b) => a.map((x, i) => x + b[i]);
+  for (let i = 1; i <= 10; i++) {
+    const s = [2, 2, 100000, 2, 2000, 2];
+    acts.set('202611' + String(i).padStart(2, '0'), s);
+    before = add(before, s);
+  }
+  for (let i = 1; i <= 10; i++) {
+    const s = [2, 0, 200000, 2, 2000, 2];
+    acts.set('202612' + String(i).padStart(2, '0'), s);
+    after = add(after, s);
+  }
+  const ch = C.periodChanges({ acts, periods: [{ label: 'Recent', from: '20261130', s: after, before }] });
+  assert.equal(ch[0].wr.dir, -1, '100% -> 0% WR is flagged using pooled H0 variance');
+  assert.equal(ch[0].dmg.dir, 1, 'deterministic +50k dmg shift across >=4 df is flagged');
+  assert.equal(ch[0].fr.dir, 0, 'identical kills stay unflagged');
+});
+
+test('Targets suppresses winRate marks on all-open columns and includes open-battle variance', () => {
+  const mk = (day, res, surv) => ({
+    id: 'r' + day + res + surv, date: `2026-12-${String(day).padStart(2, '0')}T12:00:00`,
+    result: res, survived: surv, damage: 60000, kills: 1, shells: 100, hits: 35, rated: 1,
+  });
+  const decided = Array.from({ length: 12 }, (_, i) => mk((i % 10) + 1, 'win', true));
+  const allOpen = Array.from({ length: 12 }, (_, i) => mk((i % 10) + 11, null, false));
+  const cols = C.cohortCompare([
+    { id: 'a', label: 'A', recs: decided, s: C.trendStats(decided) },
+    { id: 'b', label: 'B', recs: allOpen, s: C.trendStats(allOpen) },
+  ]);
+  const tbl = C.targetTable(cols, C.TARGET_ROWS.full, {});
+  const wrPart = tbl.rows.find(r => r.keys.includes('winRate')).cells[1].parts[0];
+  assert.equal(wrPart.text, '–');
+  assert.equal(wrPart.mark, '', 'no arrow beside a dash when all battles are open');
+  assert.equal(C.figurePull(allOpen, C.TARGET_METRICS.find(m => m.key === 'winRate')), null);
+  // Mix of decided + open battles adds unobserved Bernoulli variance
+  const mixed = decided.slice(0, 6).concat(allOpen.slice(0, 6));
+  const pull = C.figurePull(mixed, C.TARGET_METRICS.find(m => m.key === 'winRate'));
+  assert.ok(pull && pull.more > 0, 'open battles contribute unobserved outcome variance');
+});
+
+test('Targets compares a zero-variance ratio column against a positive-variance column', () => {
+  const mk = (day, cits) => ({
+    id: `c-${day}-${cits}`, date: `2026-12-${String(day).padStart(2, '0')}T12:00:00`,
+    result: day % 2 ? 'win' : 'loss', survived: true, damage: 50000 + day * 1000, kills: 1,
+    shells: 100, hits: 30, rib: [30, 15, cits, 10, 5], rated: 1,
+  });
+  const zeroCits = Array.from({ length: 20 }, (_, i) => mk((i % 10) + 1, 0));
+  const someCits = Array.from({ length: 20 }, (_, i) => mk((i % 10) + 11, (i % 5) + 1));
+  const cols = C.cohortCompare([
+    { id: 'a', label: 'HE', recs: zeroCits, s: C.trendStats(zeroCits) },
+    { id: 'b', label: 'AP', recs: someCits, s: C.trendStats(someCits) },
+  ]);
+  const tbl = C.targetTable(cols, C.TARGET_ROWS.full, {});
+  const citsPart = tbl.rows.find(r => r.keys.includes('citsPer')).cells[1].parts[0];
+  assert.equal(citsPart.mark, '▲', '0 cits vs ~3 cits is detected as a clear increase');
+  assert.equal(cols[0].figs.has('citsPer'), false, 'zero-variance column still has no bogus CI range');
+});
+
+test('groupBattles matches battleSum win rate with open battles and draws', () => {
+  const items = [
+    { date: '2026-12-05T12:00:00', shipName: 'Zao', result: 'win', survived: true, rated: true },
+    { date: '2026-12-05T13:00:00', shipName: 'Zao', result: 'win', survived: true, rated: true },
+    { date: '2026-12-05T14:00:00', shipName: 'Zao', result: 'loss', survived: false, rated: true },
+    { date: '2026-12-05T15:00:00', shipName: 'Zao', result: null, survived: false, rated: true },
+    { date: '2026-12-05T16:00:00', shipName: 'Zao', result: null, survived: false, rated: true },
+  ];
+  const g = C.groupBattles(items, 'date')[0];
+  const sum = C.battleSum(items);
+  assert.deepEqual([g.w, g.l], [2, 1]);
+  close(g.wr, sum.wr);
+  const allOpen = C.groupBattles(items.slice(3), 'date')[0];
+  assert.equal(allOpen.wr, null);
+  const withDraw = C.groupBattles([
+    { date: '2026-12-05T12:00:00', shipName: 'Zao', result: 'win', survived: true, rated: true },
+    { date: '2026-12-05T13:00:00', shipName: 'Zao', result: 'draw', survived: true, rated: true },
+  ], 'date')[0];
+  close(withDraw.wr, 50);
+});
+
+test('rpTravel in replays.js matches Python predict_travel reference vector', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer', 'replays.js'), 'utf8');
+  const match = src.match(/function rpTravel[\s\S]*?\n\}/);
+  assert.ok(match, 'rpTravel function exists in replays.js');
+  const rpTravel = new Function(`${match[0]}; return rpTravel;`)();
+  const [tx, tz] = rpTravel(10, -20, 30, 28, -1.5, 4, 8.3, 0.5).slice(-1)[0];
+  assert.ok(Math.abs(tx - 22.79157994122521) < 1e-12, `tx=${tx}`);
+  assert.ok(Math.abs(tz - -7.642085061159642) < 1e-12, `tz=${tz}`);
+});
+
+test('figurePull recovers median spread under discrete quantile ties while refusing constant columns', () => {
+  const m = C.TARGET_METRICS.find(x => x.key === 'firstShot');
+  const mk = (day, t1st) => ({ id: `${day}-${t1st}`, date: `2026-12-${String(day).padStart(2, '0')}T12:00:00`, result: 'win', survived: true, rated: 1, t1st });
+  const colA = Array.from({ length: 12 }, (_, i) => mk(i + 1, i < 10 ? 45 : 46));
+  const colB = Array.from({ length: 12 }, (_, i) => mk(i + 13, i < 10 ? 70 : 71));
+  const pullA = C.figurePull(colA, m, null);
+  const rangeA = C.figureRange(pullA, m, C.dayLikeness([pullA]));
+  assert.ok(rangeA && rangeA.hi >= rangeA.lo, 'heavy modal tie with real tail variation keeps a non-degenerate pull and range');
+  const cols = C.cohortCompare([
+    { id: 'a', label: 'Fast', recs: colA, s: C.trendStats(colA) },
+    { id: 'b', label: 'Slow', recs: colB, s: C.trendStats(colB) },
+  ]);
+  assert.ok(cols[1].vs.clear.includes('firstShot'), 'clear 25 s median difference is not dropped by tied quartiles');
+  const constant = Array.from({ length: 12 }, (_, i) => mk(i + 1, 45));
+  assert.equal(C.figurePull(constant, m, null), null, 'truly constant column yields no pull or CI');
+});
+
+test('cohortSplit periods anchors on All when Today has fewer than SPREAD_MIN battles', () => {
+  const exp = new Map([[1, [60000, 1, 0.5]]]);
+  const now = Date.parse('2026-12-28T18:00:00');
+  const mk = (daysAgo, i, dmg) => ({
+    id: 'b' + i,
+    date: new Date(now - daysAgo * C.DAY - 3600e3).toISOString().slice(0, 19),
+    ship: 1, rated: 1, result: 'win', survived: true, damage: dmg, kills: 1,
+  });
+  const recs = [
+    mk(0, 0, 120000), mk(0, 1, 118000),
+    ...Array.from({ length: 8 }, (_, i) => mk(i % 5 + 1, i + 2, 115000 + i * 500)),
+    ...Array.from({ length: 12 }, (_, i) => mk(i + 10, i + 10, 45000 + i * 500)),
+  ];
+  const cols = C.cohortSplit(recs, { by: 'periods' }, now, exp);
+  assert.deepEqual(cols.map(c => c.label), ['Today', 'Last 7 days', 'Last 30 days', 'All']);
+  assert.equal(cols[3].anchor, true, 'All becomes the comparison anchor when Today has < 5 battles');
+  const say = C.cohortSay(cols, { by: 'periods' });
+  assert.ok(say.some(s => s.about === 'Last 7 days against All' && /differs? by more than chance/.test(s.text)));
+});
+
+test('drFrom weights extra stats by rateBattles coverage rather than career total on pre-0.5.12 ships', () => {
+  const exp = new Map([[7, [50000, 1, 0.5]]]), extra = new Map([[7, [1000, 5000, 2]]]);
+  const vet = { id: 7, s: [500, 250, 25000000, 500, 0, 0], r: [50, 100000, 250000, 100] };
+  const dr = C.drFrom(exp, extra, [vet]);
+  close(dr.cover, 0.1, 1e-9);
+});
+
+test('periodChanges enforces SPREAD_MIN baseline and adjusts for ship-tier mix confounding', () => {
+  const acts = new Map([
+    ['20261201', [3, 1, 120000, 3, 0, 1]],
+    ['20261211', [3, 2, 240000, 3, 0, 2]],
+    ['20261212', [3, 2, 243000, 3, 0, 2]],
+    ['20261213', [3, 2, 237000, 3, 0, 2]],
+    ['20261214', [3, 2, 240000, 3, 0, 2]],
+    ['20261215', [3, 2, 240000, 3, 0, 2]],
+  ]);
+  const smallRes = C.periodChanges({
+    acts,
+    periods: [{ label: 'Last 7 days', days: 7, from: '20261210', s: [15, 10, 1200000, 15, 0, 10], before: [3, 1, 120000, 3, 0, 1] }],
+  }, 10)[0];
+  assert.equal(smallRes.dmg, null, 'prior baseline under SPREAD_MIN (3 < 5) is rejected');
+
+  // Prior history: 30 Tier-IV battles (~30k dmg) + 10 Tier-X battles (~80k dmg) -> raw career average ~42.5k.
+  // Recent 7 days: 12 Tier-X battles (~72k dmg) -> raw damage +29.5k above mixed baseline, yet below 80k Tier-X usual!
+  const priorLo = Array.from({ length: 30 }, (_, i) => ({ id: 'lo' + i, date: `2026-11-${String((i % 15) + 1).padStart(2, '0')}T12:00:00`, ship: 1, rated: 1, result: i % 2 ? 'win' : 'loss', survived: true, damage: 30000 + (i % 5) * 300, kills: 1 }));
+  const priorHi = Array.from({ length: 10 }, (_, i) => ({ id: 'phi' + i, date: `2026-11-${String(16 + (i % 10)).padStart(2, '0')}T12:00:00`, ship: 2, rated: 1, result: i % 2 ? 'win' : 'loss', survived: true, damage: 80000 + (i % 5) * 300, kills: 1 }));
+  const recentHi = Array.from({ length: 12 }, (_, i) => ({ id: 'rhi' + i, date: `2026-12-${String(22 + (i % 6)).padStart(2, '0')}T12:00:00`, ship: 2, rated: 1, result: i % 2 ? 'win' : 'loss', survived: true, damage: 72000 + (i % 5) * 300, kills: 1 }));
+  const model = C.replayModel(priorLo.concat(priorHi, recentHi), Date.parse('2026-12-28T23:00:00Z'));
+  const chg7 = C.periodChanges(model, 10).find((_, idx) => model.periods[idx].days === 7);
+  assert.ok(chg7 && chg7.dmg);
+  assert.equal(chg7.dmg.mixed, true, 'flags ship-mix shift');
+  assert.equal(chg7.dmg.dir, 0, 'suppresses false ▲ arrow driven purely by higher-tier ship mix');
+});
+
+test('trendNote distinguishes overlapping windows, normal swing, and clear window shifts', () => {
+  const mkPts = vals => {
+    const byKey = new Map();
+    const keys = vals.map((v, i) => {
+      const k = `2026-12-${String(i + 1).padStart(2, '0')}`;
+      byKey.set(k, { n: 3, sum: v * 3 });
+      return k;
+    });
+    const pool = ks => {
+      let n = 0, sum = 0;
+      for (const k of ks) { const d = byKey.get(k); if (d) { n += d.n; sum += d.sum; } }
+      return { n, v: n ? sum / n : null };
+    };
+    return C.trendSeries(keys, 7, pool);
+  };
+  const shortPts = mkPts([50, 52, 49, 51, 50, 52, 49, 51, 50, 52]);
+  assert.equal(C.trendNote(shortPts, 0, 3, 7), ' (overlapping windows)');
+  const noisyPts = mkPts([50, 55, 45, 52, 48, 53, 47, 51, 49, 54, 46, 52, 50, 51, 48, 52, 49, 51, 50, 52]);
+  assert.equal(C.trendNote(noisyPts, 0, 13, 7), ', within normal window-to-window swing');
+  const shiftPts = mkPts([40, 41, 39, 40, 41, 39, 40, 40, 41, 39, 40, 41, 39, 75, 76, 74, 75, 76, 74, 75]);
+  assert.equal(C.trendNote(shiftPts, 0, 13, 7), ', larger than normal window-to-window swing');
+});
+
+test('sessionStats separates ratedOnly PvP figures from unrated Co-op battles and explains the split', () => {
+  const exp = new Map([[1, [60000, 1, 0.5]]]);
+  const items = [
+    { ship: 1, shipName: 'Montana', result: 'win', survived: true, rated: true, damage: 70000, kills: 1, mc: 1200 },
+    { ship: 1, shipName: 'Montana', result: 'loss', survived: false, rated: true, damage: 50000, kills: 1, mc: 900 },
+    { ship: 1, shipName: 'Montana', result: 'win', survived: true, rated: false, damage: 180000, kills: 4, mc: null },
+    { ship: 1, shipName: 'Montana', result: 'win', survived: true, rated: false, damage: 200000, kills: 5, mc: null },
+  ];
+  const S = C.sessionStats(items, exp);
+  assert.equal(S.n, 4);
+  assert.equal(S.ratedN, 2);
+  assert.equal(S.unrated, 2);
+  assert.ok(S.ratedOnly);
+  close(S.ratedOnly.wr, 50);
+  close(S.ratedOnly.dmg, 60000);
+  close(S.ratedOnly.kills, 1);
+  assert.match(C.unratedSay(S.unrated, S.ratedN, false), /2 unrated battles left out/);
+  assert.match(C.unratedSay(S.unrated, S.ratedN, true), /include 2 unrated battles/);
+  assert.equal(C.unratedSay(0, 4, false), '');
+});
+
+test('sampleAdd caps per-account battle weight at SAMPLE_CAP and stays compatible with 5-element buckets', () => {
+  const S = new Map();
+  const mk = (b, spot) => [{ id: 7, s: [b, 0, 0, 0, 0, 0], r: [b, spot * b, 2 * spot * b, b] }];
+  for (let i = 0; i < 4; i++) C.sampleAdd(S, mk(30, 1000));
+  C.sampleAdd(S, mk(2000, 4000));
+  assert.equal(S.get(7)[5], 4 * 30 + C.SAMPLE_CAP, 'effective weight caps the 2,000-battle specialist at SAMPLE_CAP');
+  const E = C.sampleExpected(S);
+  close(E.get(7)[0], (120 * 1000 + C.SAMPLE_CAP * 4000) / (120 + C.SAMPLE_CAP));
+  const legacy = new Map([[9, [5, 150, 150000, 300000, 150]]]);
+  close(C.sampleExpected(legacy).get(9)[0], 1000);
+});
+
+test('mcEstimate and mcKept calibrate priority-hit share, early-exit DoT, and early-sunk low-MC battles', () => {
+  const exp = new Map([[1, [40000, 1, 0.5]], [3, [75000, 1, 0.5]]]);
+  const base = { ship: 3, cls: 'BB', damage: 50000, kills: 0, alive: 420, mates: [1, 3] };
+  const withPri = C.mcEstimate(Object.assign({}, base, { priShare: 0.75 }), exp);
+  const noPri = C.mcEstimate(Object.assign({}, base, { priShare: 0 }), exp);
+  assert.ok(withPri > noPri, 'hitting enemy DDs/SSs lifts weighted damage as in matchContribution');
+
+  const earlySunk = C.mcEstimate({ ship: 3, cls: 'BB', damage: 15000, kills: 0, alive: 150, mates: [3, 3], sunk: true, early: true }, exp);
+  const naive = C.mcEstimate({ ship: 3, cls: 'BB', damage: 15000, kills: 0, alive: 150, mates: [3, 3] }, exp);
+  assert.ok(earlySunk < naive - 80, 'early-sunk BB removes positive survival/fire-drawn intercept bias');
+
+  const kept = C.mcKept({ ship: 3, cls: 'BB', damage: 15000, kills: 0, mx: { al: 150, mt: [3, 3], sk: 1, er: 1, ps: 0.5 } }, exp);
+  assert.equal(kept.mc, null);
+  close(kept.mce, C.mcEstimate({ ship: 3, cls: 'BB', damage: 15000, kills: 0, alive: 150, mates: [3, 3], sunk: true, early: true, priShare: 0.5 }, exp));
+});

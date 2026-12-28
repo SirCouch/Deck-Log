@@ -287,5 +287,27 @@ class ApShellTypesTest(unittest.TestCase):
         self.assertEqual(dr.ap_shell_types(params, kills), set())
 
 
+class PredictTravelAndWarningsTest(unittest.TestCase):
+    def test_predict_travel_matches_js_rpTravel_reference_vectors(self):
+        # Cross-language parity with src/renderer/replays.js rpTravel()
+        state = {'x': 10.0, 'z': -20.0, 'course': 0.5235987755982988, 'kn': 28.0, 'acc': -1.5, 'omega': 0.06981317007977318}
+        tx, tz = dr.predict_travel(state, 8.3, turning=True)
+        self.assertAlmostEqual(tx, 22.79157994122521, places=12)
+        self.assertAlmostEqual(tz, -7.642085061159642, places=12)
+        # Steady course (turning=False): linear motion along initial course
+        sx, sz = dr.predict_travel({'x': 0.0, 'z': 0.0, 'course': 0.0, 'kn': 30.0, 'acc': 0.0, 'omega': 0.2}, 10.0, turning=False)
+        self.assertAlmostEqual(sx, 0.0, places=6)
+        self.assertAlmostEqual(sz, 30.0 * dr.KNOT * 10.0, places=5)
+
+    def test_sink_warn_records_bounded_warnings_and_logs_to_module_logger(self):
+        sink = dr._Sink()
+        with self.assertLogs('decklog_replay', level='WARNING') as cm:
+            for i in range(60):
+                sink.warn('on_damage_stat', ValueError('bad blob %d' % i))
+        self.assertEqual(len(sink.warnings), 50)
+        self.assertIn('on_damage_stat: ValueError: bad blob 0', sink.warnings[0])
+        self.assertEqual(len(cm.output), 60)
+
+
 if __name__ == '__main__':
     unittest.main()

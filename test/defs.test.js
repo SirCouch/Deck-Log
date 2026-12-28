@@ -12,7 +12,7 @@ const made = [];
 test.after(() => { for (const d of made) fs.rmSync(d, { recursive: true, force: true }); });
 const zip = text => Buffer.concat([Buffer.from([0x50, 0x4b, 3, 4]), Buffer.from(text), Buffer.alloc(20000)]);          // what differs is the text
 const write = (file, data) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, data); };
-const listed = (files, engine = 9) => JSON.stringify({ versions: Object.keys(files), files: Object.fromEntries(Object.entries(files).map(([v, t]) => [v, D.shaOf(zip(t))])), engine });
+const listed = (files, engine = 9, minEngine = 6) => JSON.stringify({ versions: Object.keys(files), files: Object.fromEntries(Object.entries(files).map(([v, t]) => [v, D.shaOf(zip(t))])), engine, minEngine });
 // An install whose own files are { version: text }; install() again is an update to another installer.
 function computer(files) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'decklog-defs-')), dirs = { replay: path.join(base, 'replay'), userData: path.join(base, 'user'), page: base };
@@ -32,7 +32,7 @@ function site(files, o = {}) {
   return { asked, get: async rel => {
     asked.push(rel);
     if (o.offline) throw new Error('offline');
-    if (rel === 'defs/index.json') return Buffer.from(o.plain ? JSON.stringify({ versions: Object.keys(files), engine: 9 }) : listed(files, o.engine));
+    if (rel === 'defs/index.json') return Buffer.from(o.plain ? JSON.stringify({ versions: Object.keys(files), engine: 9 }) : listed(files, o.engine, o.minEngine));
     const v = rel.slice(5, -4);
     if (!(v in serve)) throw new Error('status 404');
     return zip(serve[v]);
@@ -111,12 +111,15 @@ test('a correction that does not fit either gives way to the app’s own file, a
   D.fallBack(two.dirs, '15_11_0');
   assert.equal(two.reads('15_11_0'), 'right');
 });
-test('files made for another engine are fetched only where there is nothing that works', async () => {
+test('files made for another engine are fetched only where there is nothing that works, unless minEngine shutting them out', async () => {
   const pc = computer({ '15_11_0': 'eleven', '15_10_0': 'ten, faulty' }), s = site({ '15_11_0': 'eleven for ten', '15_10_0': 'ten for ten', '15_12_0': 'twelve for ten' }, { engine: 10 });
   assert.deepEqual((await D.update(pc.dirs, s.get)).changed, ['15_12_0']);
   D.refuse(pc.dirs, '15_10_0', D.shaOf(zip('ten, faulty')));
   assert.deepEqual((await D.update(pc.dirs, s.get)).changed, ['15_10_0']);
   assert.equal(pc.reads('15_11_0'), 'eleven');
+  const incompatible = site({ '15_11_0': 'eleven v2', '15_13_0': 'thirteen v2' }, { engine: 13, minEngine: 10 });
+  assert.deepEqual(await D.update(pc.dirs, incompatible.get), { checked: true, changed: [] });
+  assert.deepEqual([incompatible.asked, pc.reads('15_13_0')], [['defs/index.json'], null]);
 });
 test('a damaged note is as none', async () => {
   const pc = computer({ '15_11_0': 'eleven' });

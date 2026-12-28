@@ -101,3 +101,15 @@ test('clearing takes only the files of the copy', async () => {
   assert.deepEqual(fs.readdirSync(dir), ['mine.txt']);
   assert.deepEqual(await copy.list(), []);
 });
+
+test('clearing with keep leaves named records untouched on disk', async () => {
+  const { dir, copy } = box();
+  await copy.put('notes', '{"a":"keep"}', 4);
+  await copy.put('rp:index', '[]', 4);
+  await copy.put('rp:1', '{}', 4);
+  fs.writeFileSync(fileOf(dir, 'rp:x') + '.tmp', 'cut short');
+  await copy.clear(['notes']);
+  assert.deepEqual(await keys(copy), ['notes']);
+  assert.equal(await copy.read('notes'), '{"a":"keep"}');
+  assert.ok(!fs.readdirSync(dir).some(f => f.endsWith('.tmp')));
+});

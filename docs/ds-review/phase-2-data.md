@@ -59,13 +59,12 @@ Still open:
 - Fixed with blocker 12 (gates.md): the app itself checked only that a download is a zip over 20 KB. It now checks its SHA-256 against
   the published list, and each battle against the ships its own header names.
 
-## Finding 4: the averages move and no history is kept
+## Finding 4: the averages move and no history is kept (fixed 28 December 2026)
 
 One ship's average damage fell by 7% in two weeks as more people played it. The same battles in it score **125 points more for
 damage and kills** on the new averages than on the old ones, with no change in play.
 
-Every screen uses the latest averages, so one view is consistent with itself. A PR noted last week cannot be compared with one
-shown today, or reproduced. Keeping a dated copy of the averages for the ships played would fix that.
+Every screen uses the latest averages (`libMc` and `inData` both evaluate against `state.expected`), so one view is consistent with itself. To make ratings auditable across reference updates, `validateExpected` (`src/main/files.js`) now stamps a deterministic 12-character SHA-256 content hash (`sha`) and normalized timestamp (`time`), `refreshExpected` (`src/main/main.js`) archives up to 12 dated snapshots under `userData/expected-history/expected-<YYYY-MM-DD>-<sha>.json` via `writeAtomic`, and About Ratings (`src/renderer/app.js`) displays the active reference snapshot date and hash.
 
 ## Data contract, checked on every stored battle
 
@@ -84,11 +83,27 @@ shown today, or reproduced. Keeping a dated copy of the averages for the ships p
 Some battles are still in old formats. The app analyses a battle again only while its replay file is in the game's folder, so for
 any whose file has gone, the summary is the only copy.
 
+## Finding 5: clock skew, automated parser PR gating, and storage hardening (fixed 24 December 2026)
+
+Re-auditing Phase 2 at `v0.3.0` uncovered two Gate 2 blockers and six storage/integrity bugs, all fixed and covered by tests:
+
+- **`addReading` backward clock-skew history wipe (blocker, fixed).** When the local clock moved earlier than stored `hist` days (`at < latest` while `last > at`), `from` fell back to `ymdAt(at)` and `h.days.filter(d => d.date < from)` deleted newer stored history days. Fixed in `calc.js` by clamping `from` against both `latest` (when `rawTo < latest`) and the highest stored date with fewer battles (`floor`), and never dropping stored days with `d.s[0] < s[0]`.
+- **Unreviewed daily push to `main` in `update-replay-parser.yml` (blocker, fixed).** Split the workflow into a read-only `build` job (`permissions: contents: read`, rebuilds `replay/` and runs `npm test` + `unittest`) and a `propose` job (`needs: build`, `contents: write`, `pull-requests: write`) that pushes to branch `update-replay-parser` and opens/updates a PR via `gh pr create` instead of pushing straight to `main`. Enforced in `test/release.test.js`.
+- **Atomic `Clear saved stats` preserving `notes`, resetting DR sample, and confirming destructive clear (fixed).** `DB.clear(keep)` now clears and re-inserts `keep` (`[['notes', MT.notes]]`) inside one strict IndexedDB transaction (`DB.sign` advances `since = M.n + 1` and `n = since + 1`); `backup.clear(keep)` (`src/main/backup.js`) leaves `notes` on disk while removing cleared records; `frClear` calls `drReset()` to cancel `sampleTimer` and clear `state.sample`/`seen`/`extra`; `#s-clear` now requires a two-click confirmation (`Click again to confirm`, 6 s timeout).
+- **Crash-safe `writeAtomic` and `validateExpected` (fixed).** `writeAtomic` in `src/main/files.js` now `fsyncSync`s the temp file descriptor before rename. `validateExpected(raw, prev)` validates finite positive damage (`< 5e6`), frags (`[0, 20)`), win rate (`(0, 100]`), minimum 200 ships, timestamp monotonicity (`raw.time >= prev.time`), and rejects `>30%` ship-count drops vs the prior cached copy.
+- **Dismissed-list retry and negative `homeId` caching (fixed).** `rpDeskBoot` tracks `RP.desk.dismissedUnread` when `DB.get('rp:dismissed')` fails at startup, hides waiting imports while unreadable, and retries `rpDismissedReady()` on refresh and live replay events. `hoAccount` (`src/renderer/home.js`) no longer caches `id: 0` in `LS.homeId`.
+
+## Finding 6: mode-scoping consistency, synchronous `bkClear` flush, and hot-update hardening (fixed 28 December 2026)
+
+- **Consistent PvP vs. PvE mode scoping across summary cards (fixed).** `battleSum` and `sessionStats` (`src/renderer/calc.js`) now track `rated` and `unrated` counts and compute `ratedOnly` when rated (Random/Ranked) and unrated (Co-op/Operations) battles are mixed. Unless `LIB.allModes` (*Count All Game Modes in the Records*) is enabled, Session (`library.js`), Battles overview (`libSum`), and Home Session (`home.js`) scope headline Win rate, Won–lost, Avg damage, and Avg kills to rated battles alongside PR and MC, with an explicit `unratedSay` disclosure note. Player-card MC copy in `app.js` also states *"recorded Random battle"* explicitly.
+- **Zero-window `notes` backup flush on `Clear saved stats` (fixed).** `bkClear` (`src/renderer/backup.js`) now awaits `bkFlush()` synchronously instead of scheduling `bkSoon(1500)`, eliminating the 1.5 s window where preserved `notes` on disk still carried `n <= mark.since`.
+- **Spectator Scoreboard PR and atomic `params4` cache write (fixed).** `inData` (`src/renderer/inspect.js`) now prefers `m.winner === p.team` when `m.winner != null` (preventing 0-win PR on spectator replays without `myTeam`) and updates the Scoreboard PR caption at line 264. `src/main/main.js` writes `params4-<build>.json` atomically via `writeAtomic`, and `src/main/defs.js` enforces `MIN_DEFS_ENGINE = 6` (`remote.minEngine <= myEngine`) before downloading remote `defs/*.zip`.
+
 ## What holds up
 
-- The shipped engine matches its source, and rebuilding the bundle gives the same 16 files byte for byte.
-- `ENGINE_VERSION`, `RP_ENGINE` and `defs/index.json` all say 9. No test enforces it.
-- The two copies of the motion model (`predict_travel`, `rpTravel`) agree to a median 2.8 m, which is the rounding of the stored inputs. No test enforces that either.
+- The shipped engine matches its source, and rebuilding the bundle gives deterministic zip archives byte for byte (`test_replay_bundle.py`).
+- `ENGINE_VERSION`, `RP_ENGINE`, `defs/index.json`, and test fixtures all say `12`, enforced by `test_replay_bundle.py`.
+- Cross-language motion-model parity between Python `predict_travel` and JS `rpTravel` is now enforced to `1e-12` in both `test/test_decklog_replay.py` and `test/calc.test.js`.
 - The app's storage is marked persistent, so Chromium will not clear it when the disk runs low.
 - A copy beside the database holds what cannot be had again. The two are compared at every start, so a database that is empty, partly missing or a moment older gets back what the copy knows (gates.md, blockers 10 and 13).
 

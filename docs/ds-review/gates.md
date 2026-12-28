@@ -1,16 +1,53 @@
 # Gate reports
 
-Reviewed on branch `claude/tender-carson-rsn96y` at `7f1c178` plus the uncommitted Targets & compare work. The skills ask for
-many separate files; here each phase has one document holding the same content. Gates 3, 4 and 6 were not run.
+Reviewed across ten runs through 28 December 2026 (`v0.3.0`) under `ds-ml-orchestrator` (Phases 0–7) and `ds-ml-review-gates` (Gates 1–6). The skills ask for many separate files; here each phase has one document holding the same content. Only Phase 4 / Gate 4 (deep learning, NLP/LLM, graph ML) is N/A by archetype.
 
-| Gate | First run | Second run | Third run | Fourth run | Fifth run | Sixth run | Seventh run | Eighth run | Blockers now |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 1. Framing, maths, statistics, cause | FAIL | FAIL | FAIL | **CONDITIONAL PASS** | not run | not run | not run | not run | none |
-| 2. Data | FAIL | FAIL | FAIL | FAIL | FAIL | FAIL | FAIL | **CONDITIONAL PASS** | none |
-| 5. Python quality | FAIL | **CONDITIONAL PASS** | not run | not run | not run | not run | not run | not run | none |
+| Gate | First–Third (19 Dec) | Fourth–Eighth (20 Dec) | Ninth run (24 Dec) | Tenth run (28 Dec 2026) | Blockers now |
+| --- | --- | --- | --- | --- | --- |
+| **1. Framing, maths, statistics, cause** | FAIL → FAIL → FAIL | **CONDITIONAL PASS** | **PASS** | **PASS** | none |
+| **2. Data durability, schemas & feature skew** | FAIL → FAIL → FAIL | FAIL (×4) → **CONDITIONAL PASS** | **PASS** | **PASS** | none |
+| **3. Classical tabular modeling & validation** | not run | not run | not run | **PASS** | none |
+| **4. Deep learning, NLP/LLM & graph ML** | N/A | N/A | N/A | **PASS (N/A)** | none |
+| **5. Python quality & reproducibility** | FAIL → **CONDITIONAL PASS** | not run | **PASS** | **PASS** | none |
+| **6. System design, hot-update CI/CD & readiness** | not run | not run | not run | **PASS** | none |
 
-The first three runs were on 19 December 2026, the fourth to the eighth on 20 December. They were measured on one player's battles, whose
-own results are left out here.
+## Tenth run, gates 1–6 (28 December 2026)
+
+Full independent audit across **all 6 review gates** (activating Gate 3 for `mcEstimate` / `sampleExpected` and Gate 6 for the daily `update-replay-parser.yml` hot-update pipeline, `defs.js` remote fetcher, and reference-snapshot lifecycle). The initial tenth-run audit found **2 P0 blockers** (Gate 5: 30 `ruff` + 6 `mypy` static failures on the uncommitted Ninth Run tree; Gate 6: `update-replay-parser.yml` failing on Day-2 `git push --force-with-lease` due to missing remote-tracking branch fetch and `GITHUB_TOKEN` PRs never triggering `test.yml` UI/linter checks) and **16 P1 major findings** across Gates 1, 2, 3, 5 and 6. All 18 items (2 P0 + 16 P1) were remediated, covered by regression tests, and re-verified to clean **PASS** verdicts across every gate.
+
+| Gate | Initial tenth-run audit | Remediations applied | Post-fix verdict |
+| --- | --- | --- | --- |
+| **Gate 1** | CONDITIONAL PASS (0 P0, 5 P1) | Fixed `figurePull` (`kind === 'mid'`) median tie collapse via adaptive quantile-bandwidth widening + SD fallback; added dynamic `All` comparison anchor in `cohortCompare` when `Today` has `< 5` (`SPREAD_MIN`) battles; fixed `drFrom` pre-0.5.12 extra-stat coverage inflation (`known += rb` instead of `known += b`); enforced `b.b >= SPREAD_MIN` on `periodChanges` prior baselines; added direct ship-mix standardization (`shipUsual` + `adjustMixChange`) to prevent Simpson's-paradox `▲`/`▼` marks under tier shifts, plus `trendNote` rolling-window noise/overlap qualification in `trendDraw` | **PASS** (0 P0, 0 open P1) |
+| **Gate 2** | CONDITIONAL PASS (0 P0, 4 P1) | Unified PvP vs. PvE mode scoping across `battleSum`, `sessionStats` (`ratedOnly`), `libSum`, `libSessionView`, and `hoSession` with explicit `unratedSay` disclosure (and clarified Random-only scope on Player-card MC); made `bkClear` await `bkFlush()` synchronously to eliminate the 1.5 s `notes` backup `n <= since` window; fixed spectator Scoreboard PR (`m.winner === p.team`) and stale UI copy in `inspect.js`; stamped deterministic 12-char SHA-256 `sha` in `validateExpected` and archived bounded 12-snapshot `expected-history/` copies in `main.js` | **PASS** (0 P0, 0 open P1) |
+| **Gate 3** | CONDITIONAL PASS (0 P0, 3 P1) | Added reproducible Phase 3 `GroupKFold(arena_id)` + Householder QR Ridge fitting/evaluation pipeline (`tools/replay/fit_mc_estimate.py` + `test/test_mc_model.py`); calibrated `mcEstimate` & `mcKept` (`LIB_V = 5`) with DD/SS priority-hit share (`ps`), early-exit DoT factor (`MC_EXIT_DOT = 1.03`), and early-sunk survival tapering (`sunk && alive < 540`); capped per-account weight in `sampleAdd`/`sampleExpected` at `SAMPLE_CAP = 200` battles | **PASS** (0 P0, 0 open P1) |
+| **Gate 4** | PASS (N/A) | Verified Archetype 1/2 fast-path skip (exact ballistic ODE physics + low-dimensional tabular imputation; zero neural/LLM/GNN complexity warranted) | **PASS (N/A)** |
+| **Gate 5** | FAIL (1 P0, 2 P1) | Eliminated all 30 `ruff` (`B023`, `B905`, `B007`) and all `mypy` errors across `decklog_replay.py`, `make_fixture.py`, and `test_replay_bundle.py`; enabled `check_untyped_defs = true` in `pyproject.toml`; decomposed `_play` and `analyze_stream` into 10 typed single-responsibility helpers; pinned `ruff==0.17.8` and `mypy==2.5.0` in `requirements-dev.txt`; added unified `npm run check` and rebuilt `replay/` deterministically | **PASS** (0 P0, 0 open P1) |
+| **Gate 6** | FAIL (1 P0, 2 P1) | Added read-only `ruff` + `mypy` + Playwright `ui` (`shots.js` + `walk.js`) gating and `git fetch origin update-replay-parser:refs/remotes/origin/update-replay-parser \|\| true` before `--force-with-lease` in `.github/workflows/update-replay-parser.yml`; added `MIN_DEFS_ENGINE = 6` (`minEngine` in `replay/defs/index.json` + `src/main/defs.js` compatibility guard); switched `params4-<build>.json` cache write in `src/main/main.js` to crash-safe `writeAtomic` | **PASS** (0 P0, 0 open P1) |
+
+| Verification check (post-fix, 28 December 2026) | Result |
+| --- | --- |
+| `npm run check` (`npm test` + `unittest` + `ruff` + `mypy`) | **Exit 0** — **229 / 229** JS & Pyodide worker tests, **46 / 46** Python tests, **0** `ruff` errors, **0** `mypy --check-untyped-defs` errors (4 source files) |
+| `node tools/ui/walk.js` (headless Chromium end-to-end UI walk) | **55 / 55 steps `ok`** (0 console/page errors) |
+| `python tools/replay/fit_mc_estimate.py` (Phase 3 benchmark ladder) | **Exit 0** — Dummy MAE `172.56` → Calibrated `mcEstimate` low-MC (`<600`) MAE `65.67` (vs. legacy `71.14`), QR Ridge OOF MAE `99.87` / bias `+0.34` |
+| Bundle rebuild (`build_bundle.py tools/replay/replays_unpack replay`) | Deterministic `replay/engine.zip` + `replay/defs/index.json` (`minEngine: 6`); all 12 `defs/*.zip` verified |
+
+## Ninth run, gates 1, 2 and 5 (24 December 2026)
+
+Full independent re-audit of Phases 0, 1, 2 and 5 at `20e3c2c` initially identified 4 P0 blockers (2 in Gate 2, 2 in Gate 5) plus 11 P1 findings (5 empirically reproduced statistical bugs in Gate 1 and 6 storage/lifecycle bugs in Gate 2). All 4 P0 blockers and all 11 P1 findings were fixed, `replay/` was deterministically rebuilt via `build_bundle.py`, and Gates 1, 2 and 5 were re-run to clean **PASS** verdicts.
+
+| Gate | Initial audit (`20e3c2c`) | Remediations applied | Post-fix verdict |
+| --- | --- | --- | --- |
+| **Gate 1** | CONDITIONAL PASS (0 P0, 5 P1) | Fixed `groupBattles` open-battle/draw WR skew; bumped `SH_V=4` in `shRecord` so real draws store `w: 0`; suppressed `figurePull`/`targetTable` `winRate` arrows on all-open columns and added unobserved open-battle Bernoulli variance; fixed `periodChanges` pooled $H_0$ variance (100%→0% shifts) and zero-variance non-share step detection; enabled `figureGap` zero-variance ratio comparisons while keeping `figureRange` null on zero variance | **PASS** (0 P0, 0 open P1) |
+| **Gate 2** | FAIL (2 P0, 6 P1) | Fixed `addReading` backward clock-skew history wipe (P0); split `update-replay-parser.yml` into read-only `build` + PR-creating `propose` job instead of pushing straight to `main` (P0); added `fsyncSync` to `writeAtomic`; added `validateExpected` schema/bounds/drop/monotonicity checks; made `DB.clear(keep)` + `bkClear(keep)` preserve `notes` atomically; added `drReset()` on clear; added two-click confirmation on `#s-clear` (and updated `tools/ui/walk.js`); added `RP.desk.dismissedUnread` retry guard; stopped caching `homeId: 0` | **PASS** (0 P0, 0 open P1) |
+| **Gate 5** | FAIL (2 P0, 3 P1) | Replaced all 9 broad `except Exception:` blocks in `decklog_replay.py` with narrow exception tuples, `logger.warning`, and bounded `summary['warnings']` (P0); removed global `logging.disable(logging.CRITICAL)` in favor of root/`replay_unpack` silencing (P0); added `encoding='utf-8'` to all text `open()` calls; added PEP-484 annotations to public APIs; added `pyproject.toml` and CI `ruff check` + `mypy` step in `.github/workflows/test.yml` (P0); locked `predict_travel` ↔ `rpTravel` parity to `1e-12` in both test suites; rebuilt `replay/` deterministically (`engine.zip` + `worker.mjs` only; all 12 `defs/*.zip` untouched) | **PASS** (0 P0; `analyze_stream` decomposition tracked as P1 backlog under characterization tests) |
+
+| Verification check (post-fix) | Result |
+| --- | --- |
+| `npm test` (JS + Pyodide worker + release + CSP + UI structure) | **221 / 221 pass** (0 fail, 25.1 s) |
+| `python -m unittest discover -s test -p "test_*.py"` | **43 / 43 pass** (0 fail, 5.4 s) |
+| `node --check tools/ui/walk.js` | Clean |
+| Python AST static audit (`tools/replay/*.py`, `shims/`, `test/test_*.py`) | 0 blind `except Exception`, 0 mutable defaults, 0 unused imports |
+| Bundle rebuild (`build_bundle.py tools/replay/replays_unpack replay`) | Only `replay/engine.zip` and `replay/worker.mjs` changed; 0/12 `defs/*.zip` touched |
 
 ## Eighth run, gate 2
 

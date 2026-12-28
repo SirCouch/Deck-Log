@@ -6,7 +6,7 @@ const { app, BrowserWindow, protocol, ipcMain, dialog, shell, net, Menu, screen 
 const path = require('path');
 const fs = require('fs');
 const fsp = fs.promises;
-const { replayPath, assetPath, readJson, writeAtomic, listReplays, guessReplayFolder, ARENA_FILE, readArena, TYPES, contentPolicy } = require('./files');
+const { replayPath, assetPath, readJson, writeAtomic, validateExpected, listReplays, guessReplayFolder, ARENA_FILE, readArena, TYPES, contentPolicy } = require('./files');
 const { findGameRoot, gameMaps, gameNames, latestIdxDir } = require('./gamefiles');
 const { backup } = require('./backup');
 const defs = require('./defs');
@@ -74,7 +74,7 @@ function gameParams() {
     return save(got2);
   })();
   function save(got) {
-    try { fs.writeFileSync(file, JSON.stringify(got)); } catch (e) { /* kept in memory only */ }
+    try { writeAtomic(file, JSON.stringify(got)); } catch (e) { /* kept in memory only */ }
     return got;
   }
 }
@@ -199,11 +199,17 @@ async function refreshExpected() {
   try {
     const r = await net.fetch(EXPECTED_URL, { headers: { 'user-agent': 'deck-log desktop (one request a day)' }, signal: AbortSignal.timeout(60e3) });
     if (!r.ok) throw new Error('status ' + r.status);
-    const raw = await r.json();
-    const ships = {};
-    for (const [id, v] of Object.entries(raw.data || {})) if (v && typeof v === 'object' && v.average_damage_dealt) ships[id] = v;
-    if (Object.keys(ships).length < 200) throw new Error('too few ships');
-    writeAtomic(file, JSON.stringify({ time: raw.time, data: ships }));
+    const raw = await r.json(), prev = readJson(file, null);
+    const validated = validateExpected(raw, prev), payload = JSON.stringify(validated);
+    writeAtomic(file, payload);
+    if (!prev || prev.sha !== validated.sha) {
+      try {
+        const histDir = userFile('expected-history'), day = new Date((validated.time || Math.floor(Date.now() / 1000)) * 1000).toISOString().slice(0, 10);
+        writeAtomic(path.join(histDir, `expected-${day}-${validated.sha}.json`), payload);
+        const snaps = fs.readdirSync(histDir).filter(f => /^expected-\d{4}-\d{2}-\d{2}-[0-9a-f]+\.json$/.test(f)).sort();
+        for (const old of snaps.slice(0, -12)) try { fs.unlinkSync(path.join(histDir, old)); } catch (e2) { /* ignore */ }
+      } catch (e2) { /* archiving is best-effort */ }
+    }
     return { updated: true, have: true };
   } catch (e) { return { updated: false, have: fs.existsSync(file), error: String(e.message || e) }; }
 }

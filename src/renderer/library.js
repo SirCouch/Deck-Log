@@ -6,7 +6,7 @@
    replay folder when none is; the inspector belongs to the views that have one (Ships, Maps). Also the
    session: a set of battles added up overall and by ship. The sums are groupBattles and sessionStats
    in calc.js. */
-const LIB_V = 4;                          // raise when libExtra changes: stored list entries are rebuilt from their summaries (2 added the kills some early entries lack, and the result with the false draws out, 3 the estimate of MC, 4 what MC is worked out from in place of the figure)
+const LIB_V = 5;                          // raise when libExtra changes: stored list entries are rebuilt from their summaries (2 added the kills some early entries lack, and the result with the false draws out, 3 the estimate of MC, 4 what MC is worked out from in place of the figure, 5 priority-target share and early-exit flags for the MC estimate)
 const LIB_STATS = [['dmg', 'Avg damage'], ['wr', 'Win rate'], ['kills', 'Avg frags'], ['pr', 'PR'], ['mc', 'MC'], ['n', 'Battles']];
 const LIB = { unread: new Set(), group: LS.get('libGroup', 'date'), allModes: !!LS.get('libAllModes', false), shut: new Set(),
   opened: Date.now(), ses: Object.assign({ mode: 'manual', ids: [] }, LS.get('libSession', {})), div: 'all', stat: 'dmg', job: null, pickT: 0, side: '' };
@@ -21,7 +21,12 @@ function libExtra(cur) {
   cur.inD = null;                                                    // built before names and averages may have loaded: not kept
   const kills = me ? (me.res ? me.res.kills : (a.deaths || []).filter(d => d[2] === me.e).length) : null;
   const mi = row && row.mi && row.mi.none == null ? [row.mi.w, row.mi.k, row.mi.rest] : null;
-  const mx = me && !mi && D.rated ? { al: (me.died != null ? me.died : m.end) - m.start, mt: a.players.filter(p => p.team === me.team).map(p => p.ship) } : null;
+  let ps = null;
+  if (me && !mi && D.rated) {
+    const myHits = (cur.H || []).filter(h => h.o === me.e && h.v && h.v !== me.e);
+    if (myHits.length) ps = Math.round(myHits.filter(h => { const vp = cur.P.get(h.v); return vp && vp.team !== me.team && (vp.cls === 'DD' || vp.cls === 'SS'); }).length / myHits.length * 1000) / 1000;
+  }
+  const mx = me && !mi && D.rated ? { al: (me.died != null ? me.died : m.end) - m.start, mt: a.players.filter(p => p.team === me.team).map(p => p.ship), sk: me.died != null ? 1 : 0, er: m.ended == null && !m.hasResults ? 1 : 0, ps } : null;
   return { result: m.result || null, kills, mi, mx, mc: undefined, mce: undefined, xe: undefined,
     x: LIB_V, mode: m.gameType || m.mode || '', rated: D.rated,
     div: me && me.div ? a.players.filter(p => p.div === me.div && p.team === me.team && p.e !== me.e).map(p => p.name) : [], dur: Math.round(m.end - m.start), surv: me ? me.died == null : null,
@@ -101,8 +106,18 @@ function rpLibRows() {
 }
 // The battles found, added up for the overview in the middle.
 const libMcSum = found => mcSum(found.filter(x => x.rated));
+function libScopeSum(found) {
+  const all = battleSum(found.map(x => libBattle(x.r)), state.expected);
+  const use = !LIB.allModes && all.rated > 0 && all.unrated > 0 ? found.filter(x => x.rated) : found;
+  const t = use === found ? all : battleSum(use.map(x => libBattle(x.r)), state.expected);
+  return { all, use, t, dmg: use.filter(x => x.damage != null), mc: libMcSum(found) };
+}
+const libSumNotes = found => {
+  const { all, mc } = libScopeSum(found);
+  return [unratedSay(all.unrated, all.rated, LIB.allModes), mcSay(mc)].filter(Boolean).join(' ');
+};
 function libSum(found) {
-  const t = battleSum(found.map(x => libBattle(x.r)), state.expected), dmg = found.filter(x => x.damage != null), mc = libMcSum(found);
+  const { t, dmg, mc } = libScopeSum(found);
   const dd = (label, v, band) => `<div><dt>${label}</dt><dd>${v}${band ? `<i class="dot" style="--c:${band.c}" title="${band.name}"></i>` : ''}</dd></div>`;
   const pr = t.pr ? t.pr.pr : null;
   return dd('Battles', int(found.length)) + dd('Won', t.wr != null ? pct(t.wr, 0) : dash) + dd('Avg damage', dmg.length ? int(sum(dmg, x => x.damage) / dmg.length) : dash)
@@ -114,7 +129,7 @@ function libFound() {
   set('rp-rows', el => { el.innerHTML = x.rows; });
   set('rp-count', el => { el.textContent = x.count; });
   set('rp-sum', el => { el.innerHTML = libSum(x.found); });
-  set('rp-sum-n', el => { el.textContent = mcSay(libMcSum(x.found)); });
+  set('rp-sum-n', el => { el.textContent = libSumNotes(x.found); });
   set('rp-sum-h', el => { el.textContent = RP.q.trim() ? 'The battles found' : 'Every battle'; });
 }
 // A pick moves only the marks, until the battle has been read.
@@ -175,7 +190,7 @@ function libHome() {
     <div class="drop" id="drop"><button class="btn" data-act="rp-add">Add replay files</button><span>or drop them anywhere on this window</span>
       <button class="btn" data-act="rp-sample">Open the sample battle</button></div>
     ${RP.list.length ? `<section class="pl-sec"><h2 id="rp-sum-h">${RP.q.trim() ? 'The battles found' : 'Every battle'}</h2><dl class="pl-stats" id="rp-sum">${libSum(found)}</dl>
-      <p class="pl-note" id="rp-sum-n">${mcSay(libMcSum(found))}</p>
+      <p class="pl-note" id="rp-sum-n">${libSumNotes(found)}</p>
       <p class="pl-note">Pick a battle on the left to see it here. Double-click it, or press Open in a tab beside it, for a tab of its own. Right-click a battle or a day for its menu.</p></section>
       <section class="pl-sec"><h2>Searching the list</h2><p class="pl-note">${LIB_HELP}${LIB.job ? ' <i class="spin"></i>Working out the ratings of older battles.' : ''}</p></section>` : ''}`;
 }
@@ -204,17 +219,18 @@ function libSessionLeft() {
 function libSessionView() {
   libBackfill();
   const items = libSessionItems(), S = sessionStats(items, state.expected), manual = LIB.ses.mode === 'manual';
+  const R = !LIB.allModes && S.ratedOnly ? S.ratedOnly : S, modeNote = unratedSay(S.unrated, S.ratedN, LIB.allModes);
   const stat = LIB.stat, top = Math.max(0, ...S.ships.map(x => x[stat] || 0));
   const fmt = (k, v) => v == null ? dash : k === 'wr' ? v.toFixed(0) + '%' : k === 'kills' ? v.toFixed(2) : int(v);
   const dd = (label, v, rate) => { const b = rate != null ? PR_BANDS[bandOf(rate)] : null; return `<div><dt>${label}</dt><dd>${v}${b ? `<i class="dot" style="--c:${b.c}" title="${b.name}"></i>` : ''}</dd></div>`; };
   const head = `<div class="bl-mh"><h1>Session</h1><span>${manual ? 'The battles you play while Deck Log is open, and those you add' : `Every battle since ${libSince()}`}${LIB.div !== 'all' ? ` · ${LIB.div === 'div' ? 'in a division' : 'solo'}` : ''}</span></div>
     <p class="pl-sub">A set of battles added up from the recording player’s side: overall and by ship.</p>`;
   if (!S.n) return head + `<section class="pl-sec"><h2>No battles in this session yet</h2><p class="pl-note">${manual ? 'Battles you play join the session as they finish. You can also set or add battles from the menu of a battle or a day in the Battles list.' : `Battles that start after ${libSince()} join the session as they finish.`}</p></section>`;
-  return head + `<dl class="pl-stats">${dd('Battles', int(S.n))}${dd(S.wr != null ? `Won–lost, ${S.wr.toFixed(0)}%` : 'Won–lost', `${S.w}–${S.l}`)}${dd('Avg damage', S.dmg != null ? int(S.dmg) : dash)}${dd('Avg frags', S.kills != null ? S.kills.toFixed(2) : dash)}
+  return head + `<dl class="pl-stats">${dd('Battles', int(S.n))}${dd(R.wr != null ? `Won–lost, ${R.wr.toFixed(0)}%` : 'Won–lost', `${R.w}–${R.l}`)}${dd('Avg damage', R.dmg != null ? int(R.dmg) : dash)}${dd('Avg frags', R.kills != null ? R.kills.toFixed(2) : dash)}
       ${dd(S.pr != null ? `PR, ${PR_BANDS[bandOf(S.pr)].name}` : 'PR', S.pr != null ? S.pr.toFixed(0) : dash, S.pr)}${dd(S.mc != null ? `MC, ${PR_BANDS[bandOf(S.mc)].name}` : 'MC', S.mc != null ? (S.mcs.est ? '~' : '') + S.mc.toFixed(0) : dash, S.mc)}</dl>
     <p class="lib-facts">${S.best ? `<span>Best: ${esc(S.best.name)} (${S.best.kills} ${S.best.kills === 1 ? 'frag' : 'frags'})</span>` : ''}${S.max ? `<span>Max DMG: ${esc(S.max.name)} (${int(S.max.damage)})</span>` : ''}
       ${S.fxp != null ? `<span>Free XP: ${int(S.fxp)}</span>` : ''}${S.gross != null ? `<span>Credits Earned: ${int(S.gross)}</span>` : ''}${S.net != null ? `<span>Net Credits: ${int(S.net)}</span>` : ''}</p>
-    ${S.open ? `<p class="pl-note">${openSay(S.open)}</p>` : ''}${mcSay(S.mcs) ? `<p class="pl-note">${mcSay(S.mcs)}</p>` : ''}
+    ${modeNote ? `<p class="pl-note">${modeNote}</p>` : ''}${R.open ? `<p class="pl-note">${openSay(R.open)}</p>` : ''}${mcSay(S.mcs) ? `<p class="pl-note">${mcSay(S.mcs)}</p>` : ''}
     <section class="pl-sec"><h2>Ships</h2><table class="pl-t"><thead><tr><th>Ship</th><th>Battles</th><th>Win rate</th><th>Avg damage</th><th>Avg frags</th><th>PR</th><th>MC</th></tr></thead>
       <tbody>${S.ships.map(x => `<tr><td><b>${esc(x.name)}</b></td><td>${int(x.n)}</td><td>${x.wr != null ? x.wr.toFixed(0) + '%' : dash}</td><td>${fmt('dmg', x.dmg)}</td><td>${fmt('kills', x.kills)}</td><td>${prChip(x.pr)}</td><td>${mcChip(x.mcs)}</td></tr>`).join('')}</tbody></table></section>
     <section class="pl-sec"><div class="pl-hrow"><h2>Chart</h2>${libSeg('lib-stat', stat, LIB_STATS, 'Statistic')}</div>

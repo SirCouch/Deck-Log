@@ -64,7 +64,9 @@ async function update(dirs, get) {
   try { remote = JSON.parse((await get('defs/index.json')).toString('utf8')); } catch (e) { return out; }            // offline: try again later
   if (!remote || !Array.isArray(remote.versions)) return out;
   out.checked = true;
-  const note = noteOf(dirs), files = remote.files || {}, other = remote.engine !== ownIndex(dirs).engine;
+  const ownIdx = ownIndex(dirs), myEngine = ownIdx.engine;
+  if (Number.isInteger(remote.minEngine) && Number.isInteger(myEngine) && remote.minEngine > myEngine) return out;
+  const note = noteOf(dirs), files = remote.files || {}, other = remote.engine !== myEngine;
   for (const v of remote.versions) {
     if (!VERSION.test(v)) continue;
     const now = inUse(dirs, v), want = SHA.test(files[v]) ? files[v] : '', bad = badOf(note, v);

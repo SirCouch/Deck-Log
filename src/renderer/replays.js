@@ -54,7 +54,15 @@ const rpShipName = r => (state.ships.get(r.ship) || {}).n || gameName(GN.names, 
 // queued: being analysed now. dismissed: removed from the library, so not imported again by itself.
 // held: file name -> game version, the battles that wait for other parser data: there was none for their
 // version, or what there is does not fit them (worker.mjs). They are tried again, see rpHeldRetry.
-RP.desk = { ready: false, folder: '', auto: true, files: [], note: '', queued: new Set(), dismissed: new Set(), held: new Map(), stop: false };
+RP.desk = { ready: false, folder: '', auto: true, files: [], note: '', queued: new Set(), dismissed: new Set(), dismissedUnread: false, held: new Map(), stop: false };
+async function rpDismissedReady() {
+  if (!RP.desk.dismissedUnread) return true;
+  const gone = await DB.get('rp:dismissed').then(v => v || [], () => null);
+  if (!gone) return false;
+  RP.desk.dismissed = new Set(gone);
+  RP.desk.dismissedUnread = false;
+  return true;
+}
 async function rpDeskBoot(s) {
   if (RP.desk.ready) return;
   RP.desk.ready = true;
@@ -62,14 +70,19 @@ async function rpDeskBoot(s) {
   if (s && s.auto !== undefined) RP.desk.auto = s.auto;
   const gone = await DB.get('rp:dismissed').then(v => v || [], () => null);
   RP.desk.dismissed = new Set(gone || []);
+  RP.desk.dismissedUnread = !gone;
   const held = LS.get('rpHeld', []);
   if (Array.isArray(held)) RP.desk.held = new Map(held.filter(x => Array.isArray(x) && x.length === 2));
-  DESK.onNewReplay(entry => { if (RP.desk.auto) rpDeskImport([entry], true); else rpDeskRefresh(); });
+  DESK.onNewReplay(async entry => {
+    await rpDismissedReady();
+    if (RP.desk.auto && !RP.desk.dismissedUnread && !RP.desk.dismissed.has(entry.name)) rpDeskImport([entry], true);
+    else rpDeskRefresh();
+  });
   await rpDeskRefresh();
   const fresh = RP.desk.files.filter(f => Date.now() - f.mtime < DAY).slice(0, 3)       // battles finished while the app was closed
     .filter(f => !RP.desk.dismissed.has(f.name));
-  if (RP.desk.auto && fresh.length && gone) rpDeskImport(fresh, false);                  // not while it is not known which were removed
-  if (gone) rpHeldRetry();
+  if (RP.desk.auto && fresh.length && !RP.desk.dismissedUnread) rpDeskImport(fresh, false);      // not while it is not known which were removed
+  if (!RP.desk.dismissedUnread) rpHeldRetry();
   rpDeskUpgrade();
 }
 // Battles analysed by an older engine are analysed again when their replay file is still in the
@@ -121,6 +134,7 @@ async function rpHeldRetry() {
 const rpKnownFiles = () => new Map(RP.list.flatMap(x => rpFiles(x).map(f => [f, x])));
 function rpDeskWaiting() {            // in the folder, not analysed, not being analysed, not removed by the user
   const known = rpKnownFiles(), d = RP.desk;
+  if (d.dismissedUnread) return [];
   return d.files.filter(f => !known.has(f.name) && !d.queued.has(f.name) && !d.dismissed.has(f.name));
 }
 function rpDismiss(file, gone) {
@@ -129,6 +143,7 @@ function rpDismiss(file, gone) {
   DB.set('rp:dismissed', [...RP.desk.dismissed].slice(-500));
 }
 async function rpDeskRefresh() {
+  await rpDismissedReady();
   try { RP.desk.files = RP.desk.folder ? await DESK.listReplays() : []; } catch (e) { RP.desk.files = []; }
   rpRedraw();
 }
@@ -938,9 +953,9 @@ function rpTargetView(T) {
     : by === 'slot' && !T.ship ? 'These battles are of more than one ship, whose upgrade slots may hold different things. Pick a ship for a fair comparison.' : '';
   if (!cohorts.length) return head + `<p class="pl-note">${why}</p>`;
 
-  const T2 = targetTable(cohorts, rows, targets), n = cohorts.length + 2, few = c => c.s.n > 0 && c.s.n < SPREAD_MIN;
+  const T2 = targetTable(cohorts, rows, targets), n = cohorts.length + 2, few = c => c.s.n > 0 && c.s.n < SPREAD_MIN, baseCol = cohorts.find(c => c.anchor) || cohorts[0];
   const th = c => `<th scope="col"${few(c) ? ' class="tg-few"' : ''}>${esc(c.label)}<small>${plural(c.s.n, 'battle')}${few(c) ? ', few' : ''}${c.sub ? ` · ${esc(c.sub)}` : ''}</small></th>`;
-  const part = p => `<span class="tg-v${p.status ? ' tg-' + p.status : ''}"${p.title ? ` title="${esc(p.title)}"` : ''}>${p.status ? `<i class="tg-pip" role="img" aria-label="${TG_SAY[p.status]}"></i>` : ''}${esc(p.text)}</span>${p.mark ? `<i class="tg-d" role="img" aria-label="${p.mark === '▲' ? 'Higher' : 'Lower'} than ${esc(cohorts[0].label)} by more than chance">${p.mark}</i>` : ''}`;
+  const part = p => `<span class="tg-v${p.status ? ' tg-' + p.status : ''}"${p.title ? ` title="${esc(p.title)}"` : ''}>${p.status ? `<i class="tg-pip" role="img" aria-label="${TG_SAY[p.status]}"></i>` : ''}${esc(p.text)}</span>${p.mark ? `<i class="tg-d" role="img" aria-label="${p.mark === '▲' ? 'Higher' : 'Lower'} than ${esc(baseCol.label)} by more than chance">${p.mark}</i>` : ''}`;
   const goal = g => (g.none ? `<span title="Shown for comparison, with no target">${dash}</span>`
     : `<button type="button" class="tg-goal" data-act="tg-edit" data-v="${g.key}" aria-label="Target for ${esc(g.label)}: ${g.set ? esc(g.text) : 'none'}. Change it">${esc(g.text)}</button>`);
   const sl = '<span class="tg-sl"> / </span>';
@@ -952,7 +967,7 @@ function rpTargetView(T) {
     return top + `<tr><th scope="row" title="${esc(note)}">${esc(r.label)}${r.sub ? `<small>${esc(r.sub)}</small>` : ''}</th><td class="tg-tgt">${r.goals.map(goal).join(sl)}</td>
       ${r.cells.map(c => `<td>${c.parts.map(part).join(sl)}${c.range ? `<small class="tg-r">${esc(c.range)}</small>` : ''}${c.sub ? `<small>${esc(c.sub)}</small>` : ''}</td>`).join('')}</tr>`;
   }).join('');
-  const key = ['hit', 'near', 'miss'].map(k => `<span class="tg-v tg-${k}"><i class="tg-pip" aria-hidden="true"></i>${k === 'hit' ? 'met' : k === 'near' ? 'within a tenth' : 'short'}</span>`).join('') + (cohorts.length > 1 ? '<span><i class="tg-d" aria-hidden="true">▲▼</i>differs from the first column by more than chance</span>' : '');
+  const key = ['hit', 'near', 'miss'].map(k => `<span class="tg-v tg-${k}"><i class="tg-pip" aria-hidden="true"></i>${k === 'hit' ? 'met' : k === 'near' ? 'within a tenth' : 'short'}</span>`).join('') + (cohorts.length > 1 ? `<span><i class="tg-d" aria-hidden="true">▲▼</i>differs from ${baseCol === cohorts[0] ? 'the first column' : esc(baseCol.label)} by more than chance</span>` : '');
   const say = cohortSay(cohorts, spec).map(l => `<p><b>${esc(l.about)}.</b> ${esc(l.text)}${l.also ? ` <span>${esc(l.also)}</span>` : ''}</p>`).join('');
   return head + (why ? `<p class="pl-note">${why}</p>` : '') + (say ? `<section class="tg-say" aria-label="What the comparison shows">${say}</section>` : '') + `<section class="pl-sec"><div class="tg-wrap"><table class="pl-t tg-t" id="tg-table">
       <thead><tr><th scope="col">Measure</th><th scope="col">Target</th>${cohorts.map(th).join('')}</tr></thead><tbody>${body}</tbody></table></div>
@@ -1667,15 +1682,15 @@ function bdCopy(cur) {
 // accuracy, lead and miss from the salvos the recorder saw, hits taken by angle, the build, and who
 // sailed it on which side. calc.js shipTable adds them up by ship. Raise SH_V when shRecord changes;
 // older records are rebuilt.
-const SH_V = 3;
+const SH_V = 4;
 const SH = { recs: null, job: null, broken: '', view: LS.get('shView', 'stats') === 'matrix' ? 'matrix' : 'stats', cls: LS.get('shCls', ''), who: 'all', q: '', kind: LS.get('shKind', 'sk') === 'up' ? 'up' : 'sk', sort: { k: 'n', d: -1 },
   open: null, shut: false, shown: null };      // open: the ship picked (null: the first row); shut: the inspector closed by ✕ until the next pick
 function shRecord(cur) {
-  const a = cur.raw, m = a.meta, won = m.result === 'win' ? 1 : m.result === 'loss' ? 0 : null, r0 = v => v == null ? null : Math.round(v);
+  const a = cur.raw, m = a.meta, won = m.result === 'win' ? 1 : m.result === 'loss' ? 0 : m.result === 'draw' ? -1 : null, r0 = v => v == null ? null : Math.round(v);
   const ps = a.players.filter(p => !p.bot).map(p => {
     const aim = rpAim(cur, p.e), ang = rpAngle(cur, p.e), off = p.res && p.res.shots ? p.res : null, row = {
       si: p.si || '', id: p.ship || 0, sn: p.shipName || '', c: p.cls || '', t: p.tier || 0, me: p.e === m.me ? 1 : 0, nm: p.name || '', tm: p.team === m.myTeam ? 1 : 0,
-      w: won == null ? null : (p.team === m.myTeam ? won : 1 - won), dmg: p.res ? p.res.dmg : p.e === m.me ? m.damage : null, k: p.res ? p.res.kills : p.e === m.me ? (a.deaths || []).filter(d => d[2] === p.e).length : 0,
+      w: won == null ? null : won < 0 ? 0 : (p.team === m.myTeam ? won : 1 - won), dmg: p.res ? p.res.dmg : p.e === m.me ? m.damage : null, k: p.res ? p.res.kills : p.e === m.me ? (a.deaths || []).filter(d => d[2] === p.e).length : 0,
       sh: off ? off.shots : sum(aim.S, s => s.n), h: off ? off.hits : sum(aim.S, s => s.hits),
       ld: r0(aim.lead), ln: aim.lead != null ? aim.nMoving : 0, ms: r0(aim.miss), mn: aim.miss != null ? aim.T.length : 0, tk: ang.buckets.slice() };
     if (p.e === m.me) row.sv = p.died == null ? 1 : 0;

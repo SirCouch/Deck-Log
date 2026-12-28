@@ -40,10 +40,10 @@ async function hoAccount(region, name) {
   const known = LS.get('recent', []).find(r => !r.replay && r.region === region && hoLow(r.nick) === hoLow(name));
   if (known) return known.id;
   const kept = LS.get('homeId', null);
-  if (kept && kept.region === region && kept.name === hoLow(name)) return kept.id;
+  if (kept && kept.id > 0 && kept.region === region && kept.name === hoLow(name)) return kept.id;
   const r = await wg('account/list', { search: name, type: 'exact' }, region);
   const id = (r.data && r.data[0] && r.data[0].account_id) || 0;
-  LS.set('homeId', { region, name: hoLow(name), id });
+  if (id > 0) LS.set('homeId', { region, name: hoLow(name), id });
   return id;
 }
 // The account's card, into HO. Wargaming first when there is an application ID; the replays when there is
@@ -95,9 +95,10 @@ function hoSession(name, items, S) {
   const sub = !manual ? `since Deck Log opened at ${libSince()}` : first ? `since ${hoWhen(first)}` : 'the battles you play while Deck Log is open';
   const link = manual && LIB.ses.ids.length ? '<button class="btn" data-act="ho-new" title="Empty the session; the battles stay in the list">Start a new session</button>' : '';
   if (!S.n) return hoCard('ho-ses', 'This session', sub, link, `<p class="ho-none">No battles in it yet. ${manual ? 'Battles you play join it as they finish.' : `Battles that start after ${libSince()} join it as they finish.`}</p>`);
-  const band = v => v != null ? PR_BANDS[bandOf(v)] : null;
-  return hoCard('ho-ses', 'This session', sub, link, `<div class="ho-figs">${hoFig('Battles', int(S.n))}${hoFig('Wins and losses', `${S.w}${dash}${S.l}`)}${hoFig('Win rate', S.wr != null ? pct(S.wr) : dash, S.wr != null ? PR_BANDS[wrBand(S.wr)] : null)}
-    ${hoFig('Avg damage', S.dmg != null ? int(S.dmg) : dash)}${hoFig('Avg kills', S.kills != null ? dec(S.kills) : dash)}${hoFig('PR', S.pr != null ? int(S.pr) : dash, band(S.pr))}${hoFig('MC', mcNum(S.mcs), band(S.mc))}</div>${S.open ? `<p class="ho-q">${openSay(S.open)}</p>` : ''}${mcSay(S.mcs) ? `<p class="ho-q">${mcSay(S.mcs)}</p>` : ''}`);
+  const band = v => v != null ? PR_BANDS[bandOf(v)] : null, R = !LIB.allModes && S.ratedOnly ? S.ratedOnly : S;
+  const modeNote = unratedSay(S.unrated, S.ratedN, LIB.allModes);
+  return hoCard('ho-ses', 'This session', sub, link, `<div class="ho-figs">${hoFig('Battles', int(S.n))}${hoFig('Wins and losses', `${R.w}${dash}${R.l}`)}${hoFig('Win rate', R.wr != null ? pct(R.wr) : dash, R.wr != null ? PR_BANDS[wrBand(R.wr)] : null)}
+    ${hoFig('Avg damage', R.dmg != null ? int(R.dmg) : dash)}${hoFig('Avg kills', R.kills != null ? dec(R.kills) : dash)}${hoFig('PR', S.pr != null ? int(S.pr) : dash, band(S.pr))}${hoFig('MC', mcNum(S.mcs), band(S.mc))}</div>${modeNote ? `<p class="ho-q">${modeNote}</p>` : ''}${R.open ? `<p class="ho-q">${openSay(R.open)}</p>` : ''}${mcSay(S.mcs) ? `<p class="ho-q">${mcSay(S.mcs)}</p>` : ''}`);
 }
 function hoShips(items, S) {
   if (!S.n) return '';

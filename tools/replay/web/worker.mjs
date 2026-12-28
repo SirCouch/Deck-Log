@@ -23,7 +23,8 @@ async function boot() {
   py.unpackArchive(engine, 'zip', { extractDir: '/engine' });
   py.runPython([
     'import sys, logging',
-    'logging.disable(logging.CRITICAL)',
+    "logging.getLogger().setLevel(logging.CRITICAL + 1)",
+    "logging.getLogger('replay_unpack').setLevel(logging.CRITICAL + 1)",
     "sys.path.insert(0, '/engine')",
     "sys.path.append('/engine/shims')",
     'import decklog_replay',

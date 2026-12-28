@@ -711,6 +711,7 @@ const STEPS = [
     await page.locator('#rp-unread').waitFor();
     await page.evaluate(() => { openSettings(); });
     await page.locator('#s-clear').click();
+    await page.locator('#s-clear').click();
     await page.waitForFunction(() => document.querySelector('#s-clear').textContent === 'Could not clear');
     same(await kept(), all, 'nor is it cleared while the notes are not read');
     await page.locator('#s-close').click();
@@ -988,6 +989,7 @@ const STEPS = [
     world.full = false;
     same([(await copied(page))[0], await page.locator('#fr-status .fr-bad').count()], ['', 0], 'written at the next try');
     await page.locator('#s-clear').click();
+    await page.locator('#s-clear').click();
     await page.locator('#s-clear', { hasText: 'Cleared' }).waitFor();
     await page.locator('#s-close').click();
     const left = (await copied(page))[1];
@@ -1162,6 +1164,7 @@ const STEPS = [
     fs.cpSync(world.copy, kept, { recursive: true });
     await page.evaluate(() => { openSettings(); });
     await page.locator('#s-clear').click();
+    await page.locator('#s-clear').click();
     await page.locator('#s-clear', { hasText: 'Cleared' }).waitFor();
     fs.rmSync(world.copy, { recursive: true }); fs.renameSync(kept, world.copy);      // closed before the copy was emptied
     await restarted(page);
@@ -1214,6 +1217,7 @@ const STEPS = [
     await page.waitForFunction(() => window.walkLet.A);
     await page.evaluate(() => openSettings());
     await page.locator('#s-clear').click();
+    await page.locator('#s-clear').click();
     await page.evaluate(async () => {
       window.walkOld = rpStore(window.walkMake('X', RP_ENGINE));                                 // stored as Clear is pressed
       window.walkLet.A();                                                                        // the battle being analysed again is done
@@ -1232,6 +1236,7 @@ const STEPS = [
     // now with the database emptied already, and the copy slow to follow
     world.lag = 400;
     await page.locator('#s-clear').click();
+    await page.locator('#s-clear').click();
     await page.waitForFunction(() => RP.era === 2 && !!RP.halt);                               // a boolean: a promise would be waited for
     await page.evaluate(() => { window.walkLate = rpStore(window.walkMake('Y', RP_ENGINE)); });
     const late = await page.evaluate(() => window.walkLate);
@@ -1244,6 +1249,7 @@ const STEPS = [
     // a battle read after the database is emptied and before the copy is: it is not taken back from the copy (DB.spare), which
     // waits here for its work in hand (BK.job)
     await page.evaluate(() => { BK.job = new Promise(r => { window.walkFree = r; }); openSettings(); });
+    await page.locator('#s-clear').click();
     await page.locator('#s-clear').click();
     await page.waitForFunction(() => RP.era === 1 && !!RP.halt && !!window.walkFree);
     const back = await page.evaluate(async () => { const v = await DB.get('rp:walk|Y'); await new Promise(r => setTimeout(r, 300)); return [v === undefined, (await DB.peek('rp:walk|Y')) === undefined]; });
@@ -1848,6 +1854,7 @@ const STEPS = [
   ['Clear saved stats', async page => {
     await player(page, 'Alpha'); await battle(page);
     await page.keyboard.press('Control+,');
+    await page.locator('#s-clear').click();
     await page.locator('#s-clear').click();
     await page.locator('#s-clear', { hasText: 'Cleared' }).waitFor();
     await page.locator('#s-close').click();

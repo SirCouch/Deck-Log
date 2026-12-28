@@ -128,13 +128,14 @@ const battleTotals = r => [1, winShare(r), +r.damage || 0, +r.kills || 0, 0, r.s
 // and Ranked ones (rated not false or 0), pooled by ship as the player card pools them. Every figure of
 // PR or win rate from replays comes from here or, for a card, from battleTotals.
 function battleSum(battles, expected) {
-  const by = new Map(), t = { n: battles.length, w: 0, l: 0, open: 0, wr: null, pr: null };
+  const by = new Map(), t = { n: battles.length, w: 0, l: 0, open: 0, wr: null, pr: null, rated: 0, unrated: 0 };
   let wins = 0;
   for (const b of battles) {
-    const share = winShare(b);
+    const share = winShare(b), isRated = b.rated !== false && b.rated !== 0;
     wins += share;
+    if (isRated) t.rated++; else t.unrated++;
     if (!b.result) t.open++; else if (b.result === 'win') t.w++; else if (b.result === 'loss') t.l++;
-    if (b.rated === false || b.rated === 0 || b.ship == null || b.damage == null) continue;
+    if (!isRated || b.ship == null || b.damage == null) continue;
     const s = by.get(b.ship) || [0, 0, 0, 0];
     s[0]++; s[1] += share; s[2] += b.damage; s[3] += b.kills || 0;
     by.set(b.ship, s);
@@ -142,6 +143,14 @@ function battleSum(battles, expected) {
   if (t.n > t.open) t.wr = wins / t.n * 100;
   t.pr = prSplit(expected, [...by].map(([id, s]) => ({ id, s })));
   return t;
+}
+function unratedSay(unrated, ratedN, allModes) {
+  if (!(unrated > 0)) return '';
+  const u = `${unrated} unrated battle${unrated === 1 ? '' : 's'}`;
+  if (!(ratedN > 0)) return `${u} (Co-op, Operations or other modes): PR and MC apply only to Random and Ranked battles.`;
+  return allModes
+    ? `Win rate, damage and kills include ${u}; PR and MC count only the ${ratedN} Random and Ranked battle${ratedN === 1 ? '' : 's'}.`
+    : `${u} left out of win rate, averages, PR and MC.`;
 }
 
 /* ---------- Deck Rating: a rating in the manner of WN8, the player's own performance first ---------- */
@@ -158,13 +167,17 @@ function rateBattles(it) {
 }
 // WoWS Numbers publishes expected damage, kills and win rate per ship, nothing for the other three, so
 // Deck Log gathers its own from the accounts it looks up. sample: Map ship id -> [accounts, battles,
-// spotting, potential, objective points]. ships: one account's [{ id, s, r }].
+// spotting, potential, objective points, capped battle weight]. ships: one account's [{ id, s, r }].
+// Per-account weight is capped at SAMPLE_CAP battles so a single 2,000-battle specialist (or the user's
+// own main ship) cannot dominate a 5-account ship benchmark.
+const SAMPLE_CAP = 200;
 function sampleAdd(sample, ships) {
   for (const it of ships || []) {
     const b = rateBattles(it);
     if (!b) continue;
-    const a = sample.get(it.id) || [0, 0, 0, 0, 0];
-    a[0]++; a[1] += b; a[2] += it.r[1]; a[3] += it.r[2]; a[4] += it.r[3];
+    const a = sample.get(it.id) || [0, 0, 0, 0, 0, 0], hadW = a.length > 5 ? a[5] : a[1];
+    const w = Math.min(b, SAMPLE_CAP), scale = w / b;
+    a[0]++; a[1] += b; a[2] += it.r[1] * scale; a[3] += it.r[2] * scale; a[4] += it.r[3] * scale; a[5] = hadW + w;
     sample.set(it.id, a);
   }
   return sample;
@@ -172,7 +185,10 @@ function sampleAdd(sample, ships) {
 // -> Map ship id -> [spotting, potential, objective points] per battle, for ships seen on enough accounts.
 function sampleExpected(sample, minAccounts = 5, minBattles = 100) {
   const out = new Map();
-  for (const [id, a] of sample || []) if (a[0] >= minAccounts && a[1] >= minBattles) out.set(id, [a[2] / a[1], a[3] / a[1], a[4] / a[1]]);
+  for (const [id, a] of sample || []) {
+    const w = a.length > 5 && a[5] > 0 ? a[5] : a[1];
+    if (a[0] >= minAccounts && a[1] >= minBattles && w > 0) out.set(id, [a[2] / w, a[3] / w, a[4] / w]);
+  }
   return out;
 }
 // [label, points at the ship's average, the share of the average that scores nothing]
@@ -194,7 +210,7 @@ function drFrom(expected, extra, items) {
     eD += e[0] * b; eF += e[1] * b; eW += e[2] * b; aW += it.s[1]; aD += it.s[2]; aF += it.s[3]; all += b;
     const x = extra && extra.get(it.id), rb = rateBattles(it);
     if (!x || !rb) continue;
-    known += b;
+    known += rb;
     for (let k = 0; k < 3; k++) { eX[k] += x[k] * rb; aX[k] += it.r[k + 1]; }
   }
   if (!eD || !eF || !eW) return null;
@@ -230,9 +246,19 @@ function mergeHistory(hist, days, span) {
 // and the battles go on its day however much later Deck Log looked. A reading of no battles at all, or of fewer than a
 // day already has (an older answer come late), says nothing about any day and changes nothing.
 function addReading(hist, { s, at, last }) {
-  const h = { days: (hist && hist.days) || [], spans: (hist && hist.spans) || [] }, to = ymdAt(at), from = last > 0 && last < at ? ymdAt(last) : to;
+  const h = { days: (hist && hist.days) || [], spans: (hist && hist.spans) || [] };
   if (!(s[0] > 0) || h.days.some(d => d.s[0] > s[0])) return h;
-  return mergeHistory({ days: h.days.filter(d => d.date < from), spans: h.spans }, [{ date: from, s: s.slice() }], [from, to]);
+  let floor = '', latest = '';
+  for (const d of h.days) {
+    if (d.date > latest) latest = d.date;
+    if (d.s[0] < s[0] && d.date > floor) floor = d.date;
+  }
+  const rawTo = ymdAt(at), lastDay = last > 0 ? ymdAt(last) : '';
+  let from = last > 0 && last < at ? lastDay : rawTo;
+  if (latest && rawTo < latest) from = lastDay && lastDay >= latest ? lastDay : latest;
+  if (floor && from < floor) from = lastDay && lastDay >= floor ? lastDay : floor;
+  const to = rawTo < from ? from : rawTo;
+  return mergeHistory({ days: h.days.filter(d => d.date < from || d.s[0] < s[0]), spans: h.spans }, [{ date: from, s: s.slice() }], [from, to]);
 }
 // The days from before there were readings, from the snapshots of a player's totals kept for sessions ([{ t, tot }]),
 // each a reading of the day it was taken. Days the history has already stay as they are. A snapshot adds up the ships
@@ -288,17 +314,19 @@ function replayModel(recs, now = Date.now()) {
     const ms = Date.parse(r.date);
     if (!Number.isFinite(ms)) continue;
     const s = battleTotals(r), date = key(ms);
-    rows.push({ date, s });
+    rows.push({ date, s, ship: r.ship });
     acts.set(date, acts.has(date) ? add(acts.get(date), s) : s.slice());
   }
   if (!rows.length) return { acts, periods: [], days: [], replay: true };
   rows.sort((a, b) => a.date < b.date ? -1 : 1);
   const total = rows.reduce((t, r) => add(t, r.s), Z()), first = rows[0].date, periods = [];
+  const byShip = list => { const m = new Map(); for (const r of list) if (r.ship != null) m.set(r.ship, add(m.get(r.ship) || Z(), r.s)); return m; };
   for (const [n, label] of RECENT_PERIODS) {
     const from = key(now - n * DAY);                     // the period is every day after this one
     if (first > from) continue;
-    const s = rows.filter(r => r.date > from).reduce((t, r) => add(t, r.s), Z());
-    periods.push({ label, days: n, from, s, before: sub(total, s) });
+    const inP = rows.filter(r => r.date > from), befP = rows.filter(r => r.date <= from);
+    const s = inP.reduce((t, r) => add(t, r.s), Z()), usual = shipUsual([...byShip(inP)].map(([id, st]) => ({ id, s: st })), byShip(befP));
+    periods.push({ label, days: n, from, s, before: sub(total, s), usual });
   }
   periods.push({ label: 'All replays', from: first, s: total, before: null });
   // the plot treats the first entry as the day before battles are known
@@ -331,24 +359,61 @@ function replayCard(battles) {
 // a period can be off by luck. A win or a survival is a yes or a no, which says by itself how much battles differ. blind:
 // too few days to tell. Every mark of the table is tested together (holmTest), as in Targets & compare.
 const CHANGE_KEYS = [['wr', 1, true], ['dmg', 2], ['fr', 3], ['xp', 4], ['sv', 5, true]];      // the figure, its place in the totals, and whether it is a share
+// Direct standardization baseline for a period's ship mix: given rows [{ id, s }] played in the period and priorByShip
+// (Map shipId -> prior totals before the period), returns what the player usually scores in this exact mix of ships
+// (null when prior history covers under 80% of the period's battles, so novel ships are not extrapolated blindly).
+function shipUsual(rows, priorByShip) {
+  if (!rows || !rows.length || !priorByShip) return null;
+  const tot = Z();
+  let totalB = 0, coveredB = 0;
+  for (const r of rows) {
+    const n = r && r.s ? r.s[0] : 0;
+    if (!(n > 0)) continue;
+    totalB += n;
+    const prior = priorByShip.get(r.id);
+    if (!prior || !(prior[0] > 0)) continue;
+    coveredB += n;
+    const scale = n / prior[0];
+    for (let i = 0; i < 6; i++) tot[i] += prior[i] * scale;
+  }
+  return totalB > 0 && coveredB >= 0.8 * totalB ? derive(tot) : null;
+}
+function adjustMixChange(c, actual, usual) {
+  if (!c || !usual || !usual.b) return c;
+  for (const [k, , share] of CHANGE_KEYS) {
+    const g = c[k];
+    if (!g || !Number.isFinite(usual[k])) continue;
+    const mixShift = usual[k] - g.was;
+    if (Math.abs(mixShift) >= (share ? 1 : Math.max(1e-6, Math.abs(g.was) * 0.05))) g.usual = usual[k];
+    if (g.dir !== 0) {
+      const adjDiff = actual[k] - usual[k];
+      if (Math.sign(adjDiff) !== g.dir || Math.abs(adjDiff) < 0.5 * Math.abs(g.diff)) { g.dir = 0; g.mixed = true; }
+    }
+  }
+  return c;
+}
 function periodChanges(m, min = 10) {
   const days = [...m.acts].filter(d => d[1][0] > 0), tests = [], alike = l => l.reduce((t, n) => t + n * n, 0) / l.reduce((t, n) => t + n, 0);
+  const pairs = [];
   const out = m.periods.map(p => {
     const a = derive(p.s), b = derive(p.before || Z()), c = {}, isIn = d => d[0] > p.from, sets = [days.filter(isIn), days.filter(d => !isIn(d))];
     const size = sets.map(l => (l.length ? alike(l.map(d => d[1][0])) : 0)), same = [Math.min(a.b, size[0] || a.b), Math.min(b.b, size[1] || size[0] || 1)];      // battles of the same day as a battle, itself included
     for (const [k, i, share] of CHANGE_KEYS) {
-      if (!(a.b >= min) || !b.b) { c[k] = null; continue; }
+      if (!(a.b >= min) || !(b.b >= SPREAD_MIN)) { c[k] = null; continue; }
       const g = c[k] = { diff: a[k] - b[k], was: b[k], dir: 0, blind: false };
-      const q = b[k] / 100, S = daySpread(sets.map(l => l.map(d => [d[1][0], d[1][i]])), share ? q * (1 - q) : 0);
-      if (!S) continue;
+      const q = share ? (p.s[i] + (p.before ? p.before[i] : 0)) / (a.b + b.b) : 0;
+      const S = daySpread(sets.map(l => l.map(d => [d[1][0], d[1][i]])), share ? q * (1 - q) : 0);
+      if (!S) { if (Math.abs(g.diff) > 1e-12) { g.p = 0; tests.push(g); } continue; }
       if (S.df < DAYS_MIN) { g.blind = true; continue; }
       const vs = S.vars.map((v, j) => v * ((1 + LIKE_AT[j] * (same[0] - 1)) / a.b + (1 + LIKE_AT[j] * (same[1] - 1)) / b.b));
       g.p = chanceOf(Math.abs(g.diff) / (share ? 100 : 1), vs, S.w, share ? a.b - 1 : S.df);
       tests.push(g);
     }
+    if (p.usual) pairs.push([c, a, p.usual]);
     return c;
   });
   holmTest(tests, g => { g.dir = Math.sign(g.diff); });
+  for (const [c, a, usual] of pairs) adjustMixChange(c, a, usual);
   return out;
 }
 // How much battles differ, from the days of one or more sets, each day [battles, their total]: { vars (the variance of
@@ -776,7 +841,7 @@ const SPREAD_MIN = 5;
 // squares of pull, plus more. null with fewer than SPREAD_MIN battles, or when they are all alike.
 function figurePull(recs, m, expected) {
   const pull = new Map(), pct = m.fmt.startsWith('pct') ? 100 : 1, fix = k => Math.sqrt(k / (k - 1)), sq = () => [...pull.values()].reduce((t, x) => t + x * x, 0);
-  const out = (o, n) => (n >= SPREAD_MIN && sq() + (o.more || 0) > 1e-18 ? Object.assign({ n, pull, more: 0, pct }, o) : null);
+  const out = (o, n) => (n >= SPREAD_MIN ? Object.assign({ n, pull, more: 0, pct }, o) : null);
   if (m.key === 'pr') {
     const list = expected ? recs.filter(r => r.rated !== false && r.rated !== 0 && r.ship != null && r.damage != null && expected.has(r.ship)) : [], n = list.length;
     if (n < SPREAD_MIN) return null;
@@ -789,12 +854,14 @@ function figurePull(recs, m, expected) {
     const more = list.reduce((t, r) => { const s = winShare(r); return t + (r.result ? 0 : parts[2].per ** 2 * s * (1 - s)); }, 0);      // whether it was won is not known
     return out({ kind: 'ratio', v: parts.reduce((t, p) => t + p.pts, 0), more }, n);
   }
+  if (m.key === 'winRate' && !recs.some(r => r.result)) return null;
   const [kind, f] = FIGURE_PARTS[m.key], list = recs.map(r => [r, f(r)]).filter(([, x]) => (kind === 'share' ? x != null : kind === 'ratio' ? x && x[1] > 0 : x && x.length)), n = list.length;
   if (n < SPREAD_MIN) return null;
   if (kind === 'share') {
     const got = list.reduce((t, x) => t + x[1], 0), p = got / n, q = (got + 1) / (n + 2);
     for (const [r, y] of list) pull.set(r, fix(n) * 100 * (y - p) / n);
-    return out({ kind, v: p * 100, more: Math.max(0, 1e4 * q * (1 - q) / (n + 2) - sq()) }, n);      // 5 of 5 is not 100% for sure
+    const openVar = m.key === 'winRate' ? list.reduce((t, [r, y]) => t + (r.result ? 0 : (100 / n) ** 2 * y * (1 - y)), 0) : 0;
+    return out({ kind, v: p * 100, more: openVar + Math.max(0, 1e4 * q * (1 - q) / (n + 2) - sq() - openVar) }, n);      // 5 of 5 is not 100% for sure
   }
   if (kind === 'ratio') {
     const all = list.reduce((t, x) => t + x[1][1], 0), rate = list.reduce((t, x) => t + x[1][0], 0) / all;
@@ -803,10 +870,19 @@ function figurePull(recs, m, expected) {
   }
   // A median: how unsure the share of values under it is, battle by battle, turned into values by how close they lie there.
   const all = list.flatMap(x => x[1]).sort((a, b) => a - b), v = median(all);
+  if (all[0] === all[all.length - 1]) return null;
   for (const [r, xs] of list) pull.set(r, fix(n) * (xs.reduce((t, x) => t + (x < v ? 1 : x === v ? 0.5 : 0), 0) - xs.length / 2) / all.length);
   const se = Math.sqrt(sq()), h = tCrit(0.05, n - 1) * se;
   if (!se || h >= 0.5) return null;
-  const per = (valueAt(all, 0.5 + h) - valueAt(all, 0.5 - h)) / (2 * h);
+  let span = valueAt(all, 0.5 + h) - valueAt(all, 0.5 - h), hw = h;
+  if (!span) {
+    for (const cand of [0.25, 0.35, 0.45, 0.49]) if (cand > hw) { const s = valueAt(all, 0.5 + cand) - valueAt(all, 0.5 - cand); if (s > 0) { span = s; hw = cand; break; } }
+    if (!span) {
+      const mu = all.reduce((t, x) => t + x, 0) / all.length;
+      span = 2 * hw * Math.sqrt(all.reduce((t, x) => t + (x - mu) ** 2, 0) / Math.max(1, all.length - 1)) * Math.sqrt(Math.PI / 2);
+    }
+  }
+  const per = span / (2 * hw);
   for (const [r, x] of pull) pull.set(r, -x * per);
   return out({ kind, v, all, se }, n);
 }
@@ -863,7 +939,7 @@ const pullSq = f => [...f.pull.values()].reduce((t, x) => t + x * x, 0), pullSiz
 // few days tell how much days differ.
 function figureRange(f, m, like) {
   const own = pullSq(f), same = [...dayCounts(f.pull.keys()).values()].reduce((t, x) => t + x * x, 0) / f.n;      // battles of the same day as a battle, itself included
-  if (like.df < DAYS_MIN && same > 1) return null;
+  if (own + f.more <= 1e-18 || (like.df < DAYS_MIN && same > 1)) return null;
   const far = chanceAt(0.05, dayFit(f).more.map((g, i) => (own * g + f.more) * (1 + LIKE_AT[i] * (same - 1))), like.w, f.n - 1), wide = (far / 1.96) ** 2 / (own + f.more);
   let lo, hi;
   if (f.kind === 'share') {                                            // Wilson's, for the battles these are worth
@@ -892,6 +968,7 @@ function figureGap(a, b, like) {
     return each / a.n + each / b.n - 2 * cross * Math.sqrt(ga[i] * gb[i]) + Math.max(0, rho * apart) * each;
   });
   const va = pa + a.more, vb = pb + b.more, d = b.v - a.v;
+  if (va + vb <= 1e-18) return null;
   const df = Math.max((va + vb) ** 2 / (va * va / (a.n - 1) + vb * vb / (b.n - 1)), (va * a.n >= vb * b.n ? a.n : b.n) - 1);      // the battles "each" is known from
   const blind = like.df < DAYS_MIN && apart > 1e-9;
   return { d, vs, w: like.w, df, blind, p: blind ? 1 : chanceOf(d, vs, like.w, df) };
@@ -937,15 +1014,25 @@ function cohortCompare(cohorts, expected, skip, others) {
     const f = new Map(cohorts.map(c => [c, figurePull(c.recs, m, expected)]));
     pulls.set(m.key, { f, like: dayLikeness(own.map(c => f.get(c)).concat([...rest.values()].map(l => figurePull(l, m, expected)))) });
   }
+  const sameSet = (a, b) => a.length === b.length && a.every(r => b.includes(r));
+  let baseIdx = 0;
+  if (cohorts.length > 1 && cohorts[0].recs.length < SPREAD_MIN) {
+    const ready = cohorts.filter(c => c.recs.length >= SPREAD_MIN);
+    if (ready.some(c => !sameSet(c.recs, ready[0].recs))) {
+      const allIdx = cohorts.findIndex(c => c.id === 'all' && c.recs.length >= SPREAD_MIN);
+      baseIdx = allIdx >= 0 ? allIdx : cohorts.findIndex(c => c.recs.length >= SPREAD_MIN);
+    }
+  }
+  const base = cohorts[baseIdx];
   cohorts.forEach((c, i) => {
     c.figs = new Map();
     for (const m of TARGET_METRICS) { const { f, like } = pulls.get(m.key); const g = f.get(c) && figureRange(f.get(c), m, like); if (g) c.figs.set(m.key, g); }
-    if (!i) return;
+    if (i === baseIdx) { if (baseIdx) c.anchor = true; return; }
     const gaps = new Map();
-    for (const m of TARGET_METRICS) { const { f, like } = pulls.get(m.key), g = figureGap(f.get(cohorts[0]), f.get(c), like); if (g) gaps.set(m.key, g); }
+    for (const m of TARGET_METRICS) { const { f, like } = pulls.get(m.key), g = figureGap(f.get(base), f.get(c), like); if (g) gaps.set(m.key, g); }
     const told = [...gaps.values()].filter(g => !g.blind), of = told.length;
     holmTest(told, g => { g.clear = true; });
-    c.vs = { gaps, of, blind: gaps.size - of, clear: [...gaps.keys()].filter(key => gaps.get(key).clear), mix: cohortMix(cohorts[0].recs, c.recs, skip && /^(up|sk):/.test(c.id) ? skip : null) };
+    c.vs = { gaps, of, blind: gaps.size - of, clear: [...gaps.keys()].filter(key => gaps.get(key).clear), mix: cohortMix(base.recs, c.recs, skip && /^(up|sk):/.test(c.id) ? skip : null) };
   });
   return cohorts;
 }
@@ -1009,9 +1096,9 @@ function mixSay(mix, spec, long) {
 // What the comparison with the first column shows, in sentences: [{ about, text, also }], a line for each column,
 // those with too few battles or days together on the last. also: what else changed between the two, or ''.
 function cohortSay(cohorts, spec) {
-  const first = cohorts[0], out = [], few = [], days = [], byKey = new Map(TARGET_METRICS.map(m => [m.key, m]));
-  for (const c of cohorts.slice(1)) {
-    if (!c.vs || !c.recs.length) continue;
+  const first = cohorts.find(c => c.anchor) || cohorts[0], out = [], few = [], days = [], byKey = new Map(TARGET_METRICS.map(m => [m.key, m]));
+  for (const c of cohorts) {
+    if (c === first || !c.vs || !c.recs.length) continue;
     const { gaps, of, blind, clear, mix } = c.vs, about = `${c.label} against ${first.label}`;
     if (!of && !blind && c.recs.length >= SPREAD_MIN && c.recs.length === first.recs.length && c.recs.every(r => first.recs.includes(r))) { out.push({ about, text: 'They hold the same battles.', also: '' }); continue; }
     if (!of) { (blind ? days : few).push(c.label); continue; }
@@ -1034,7 +1121,7 @@ function cohortSay(cohorts, spec) {
 // none, and mark is ▲ or ▼ when it differs from the first column by more than chance.
 const TG_SAY = { hit: 'Target met', near: 'Within a tenth of the target', miss: 'Short of the target' };
 function targetTable(cohorts, rows, targets) {
-  const byKey = new Map(TARGET_METRICS.map(m => [m.key, m])), T = targets || {};
+  const byKey = new Map(TARGET_METRICS.map(m => [m.key, m])), T = targets || {}, baseCol = cohorts.find(c => c.anchor) || cohorts[0];
   const goalOf = m => (m.dir !== 'info' && T[m.key] && T[m.key].v != null ? T[m.key].v : null);
   const goalText = m => { const g = goalOf(m); return g == null ? TG_DASH : `${TG_SIGN[m.dir]} ${TG_FMT[m.fmt === 'pm' ? 'm' : m.fmt][1](m.dir === 'abs' ? Math.abs(g) : g)}`; };
   const valOf = (c, m) => { const v = c.s.n ? m.v(c.s) : null; return v != null && Number.isFinite(v) ? v : null; };
@@ -1046,12 +1133,12 @@ function targetTable(cohorts, rows, targets) {
         label: row.label, sub: row.sub || '', group: row.group || '', keys: ms.map(m => m.key),
         goals: ms.map(m => ({ key: m.key, label: m.label, text: goalText(m), set: goalOf(m) != null, none: m.dir === 'info' })),
         target: ms.map(goalText).join(' / '),
-        cells: cohorts.map((c, ci) => ({
+        cells: cohorts.map(c => ({
           parts: ms.map(m => {
             const v = valOf(c, m), [dp, f] = TG_FMT[m.fmt], g = goalOf(m), status = v == null ? null : evalTarget(Math.round(v * 10 ** dp) / 10 ** dp, g, m.dir);
-            const base = ci ? valOf(cohorts[0], m) : null, gap = c.vs && c.vs.gaps.get(m.key), fig = c.figs && c.figs.get(m.key);
+            const base = c !== baseCol ? valOf(baseCol, m) : null, gap = c.vs && c.vs.gaps.get(m.key), fig = c.figs && c.figs.get(m.key);
             const sure = !c.vs ? '' : !gap ? ', too few battles to tell' : gap.blind ? ', too few days to tell' : gap.clear ? ', more than chance' : ', which may be chance';
-            const vs = v == null || base == null ? '' : tgBy(m, v - base) === tgBy(m, 0) ? `the same as ${cohorts[0].label}` : `${tgDiff(m, v - base)} against ${cohorts[0].label}${sure}`;
+            const vs = v == null || base == null ? '' : tgBy(m, v - base) === tgBy(m, 0) ? `the same as ${baseCol.label}` : `${tgDiff(m, v - base)} against ${baseCol.label}${sure}`;
             return { key: m.key, v, text: v == null ? TG_DASH : f(v), status, title: [status ? `${TG_SAY[status]} (${goalText(m)})` : '', vs].filter(Boolean).join('; '),
               range: v != null && fig ? tgRange(m, fig) : '', mark: gap && gap.clear ? (gap.d > 0 ? '▲' : '▼') : '' };
           }),
@@ -1065,12 +1152,12 @@ function targetTable(cohorts, rows, targets) {
 // The same as plain rows of text, the headings first, for toMarkdown and toCsv: with the ranges, and at
 // the end what the comparison shows, so that a table passed on does not leave it out.
 function targetTableRows(cohorts, rows, targets, spec) {
-  const T = targetTable(cohorts, rows, targets), byKey = new Map(TARGET_METRICS.map(m => [m.key, m]));
+  const T = targetTable(cohorts, rows, targets), byKey = new Map(TARGET_METRICS.map(m => [m.key, m])), baseCol = cohorts.find(c => c.anchor) || cohorts[0];
   const out = [T.head].concat(T.rows.map(r => [r.label + (r.sub ? ` (${r.sub})` : ''), r.target]
     .concat(r.cells.map(c => c.parts.map(p => (p.mark ? p.mark + ' ' : '') + p.text).join(' / ') + (c.sub ? ` (${c.sub})` : '') + (c.range ? `; 95% range ${c.range}` : '')))));
-  if (!cohorts.slice(1).some(c => c.vs)) return out;
-  const line = (label, f) => [label, ''].concat(cohorts.map((c, i) => (i && c.vs ? f(c.vs) : '')));
-  out.push(line(`Differs from ${cohorts[0].label} by more than chance`, v => (!v.of ? (v.blind ? 'too few days' : 'too few battles') : v.clear.length ? v.clear.map(k => byKey.get(k).label).join(', ') : `none of ${v.of}`)));
+  if (!cohorts.some(c => c !== baseCol && c.vs)) return out;
+  const line = (label, f) => [label, ''].concat(cohorts.map(c => (c !== baseCol && c.vs ? f(c.vs) : '')));
+  out.push(line(`Differs from ${baseCol.label} by more than chance`, v => (!v.of ? (v.blind ? 'too few days' : 'too few battles') : v.clear.length ? v.clear.map(k => byKey.get(k).label).join(', ') : `none of ${v.of}`)));
   if (cohorts.some(c => c.vs && mixSay(c.vs.mix, spec || {}, false))) out.push(line('Also changed', v => mixSay(v.mix, spec || {}, false)));
   return out;
 }
@@ -1088,6 +1175,27 @@ function trendSeries(keys, span, pool, { known = 0, min = 1 } = {}) {
     out.push({ key: keys[i], day: pool([keys[i]]), roll: !r ? { n: 0, v: null, early: true } : r.n >= min ? r : { n: r.n, v: null } });
   }
   return out;
+}
+// Qualifies whether the difference between the first and last rolling windows of a trend plot exceeds normal
+// day-clustered sampling swing, overlaps in time, or has too few active days to separate from chance.
+function trendNote(pts, first, last, span, o = {}) {
+  if (!(first >= 0 && last > first)) return '';
+  if (last - first < span) return ' (overlapping windows)';
+  const active = pts.map(p => p.day).filter(d => d && d.n > 0 && Number.isFinite(d.v));
+  const n1 = pts[first].roll.n, n2 = pts[last].roll.n;
+  if (active.length < DAYS_MIN + 1 || n1 < SPREAD_MIN || n2 < SPREAD_MIN) return ' (too few days to tell from chance)';
+  const v1 = pts[first].roll.v, v2 = pts[last].roll.v, diff = Math.abs(v2 - v1);
+  let battleVar = 0;
+  if (o.unit === '%' && o.ceil === 100 && o.floor === 0) {
+    const p = Math.min(0.98, Math.max(0.02, ((v1 * n1 + v2 * n2) / (n1 + n2)) / 100));
+    battleVar = 1e4 * p * (1 - p);
+  }
+  const totN = active.reduce((t, d) => t + d.n, 0), mean = active.reduce((t, d) => t + d.n * d.v, 0) / totN;
+  const dayVar = active.reduce((t, d) => t + d.n * (d.v - mean) ** 2, 0) / Math.max(1, active.length - 1);
+  const effVar = Math.max(battleVar, dayVar);
+  if (!(effVar > 0)) return '';
+  const se = Math.sqrt(effVar * (1 / n1 + 1 / n2)), crit = tCrit(0.05, Math.max(1, active.length - 2));
+  return diff >= crit * se ? ', larger than normal window-to-window swing' : ', within normal window-to-window swing';
 }
 // Longer stretches are smoothed over more days: 7 for a month, 14 up to about five months, 30 beyond.
 const trendSpan = days => days <= 45 ? 7 : days <= 150 ? 14 : 30;
@@ -1206,27 +1314,32 @@ function groupBattles(items, by, allModes) {
     if (by === 'ship') key = name = it.shipName || 'Unknown ship';
     else { const d = new Date(it.date); if (isNaN(d)) key = name = 'Unknown date'; else { key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; name = d.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' }); } }
     let g = groups.get(key);
-    if (!g) groups.set(key, g = { key, name, items: [], w: 0, l: 0, wr: null });
+    if (!g) groups.set(key, g = { key, name, items: [], w: 0, l: 0, wr: null, _wins: 0, _n: 0, _open: 0 });
     g.items.push(it);
-    if (allModes || it.rated) { if (it.result === 'win') g.w++; else if (it.result === 'loss') g.l++; }
+    if (allModes || it.rated) {
+      g._n++; g._wins += winShare(it);
+      if (!it.result) g._open++; else if (it.result === 'win') g.w++; else if (it.result === 'loss') g.l++;
+    }
   }
   const out = [...groups.values()];
-  for (const g of out) g.wr = g.w + g.l ? g.w / (g.w + g.l) * 100 : null;
+  for (const g of out) { g.wr = g._n > g._open ? g._wins / g._n * 100 : null; delete g._wins; delete g._n; delete g._open; }
   if (by === 'ship') out.sort((x, y) => y.items.length - x.items.length || (x.name < y.name ? -1 : 1));
   return out;
 }
 // items: battles { ship (id), shipName, result, survived, rated, damage, kills, mc, mce, net, gross, fxp }. -> totals and a row
 // per ship, most played first. The win rate and PR are battleSum's, MC is mcSum's (mcs: all it says) over the battles PR counts.
 function sessionStats(items, expected) {
+  const isRated = x => x.rated !== false && x.rated !== 0;
   const tally = list => {
-    const t = battleSum(list, expected), dm = list.filter(x => x.damage != null), mcs = mcSum(list.filter(x => x.rated !== false && x.rated !== 0));
-    return { n: t.n, w: t.w, l: t.l, open: t.open, wr: t.wr, dmg: dm.length ? dm.reduce((t, x) => t + x.damage, 0) / dm.length : null,
-      kills: dm.length ? dm.reduce((t, x) => t + (x.kills || 0), 0) / dm.length : null, pr: t.pr ? t.pr.pr : null, mc: mcs.mc, mcs };
+    const t = battleSum(list, expected), dm = list.filter(x => x.damage != null), mcs = mcSum(list.filter(isRated));
+    return { n: t.n, w: t.w, l: t.l, open: t.open, wr: t.wr, dmg: dm.length ? dm.reduce((s, x) => s + x.damage, 0) / dm.length : null,
+      kills: dm.length ? dm.reduce((s, x) => s + (x.kills || 0), 0) / dm.length : null, pr: t.pr ? t.pr.pr : null, mc: mcs.mc, mcs, ratedN: t.rated, unrated: t.unrated };
   };
-  const all = tally(items), ships = new Map(), total = k => { const l = items.filter(x => x[k] != null); return l.length ? l.reduce((t, x) => t + x[k], 0) : null; };
+  const all = tally(items), ratedOnly = all.ratedN > 0 && all.unrated > 0 ? tally(items.filter(isRated)) : null;
+  const ships = new Map(), total = k => { const l = items.filter(x => x[k] != null); return l.length ? l.reduce((t, x) => t + x[k], 0) : null; };
   for (const x of items) { const k = x.ship || x.shipName; if (!ships.has(k)) ships.set(k, []); ships.get(k).push(x); }
   const best = items.filter(x => x.kills != null).sort((x, y) => y.kills - x.kills)[0], max = items.filter(x => x.damage != null).sort((x, y) => y.damage - x.damage)[0];
-  return Object.assign(all, { best: best ? { name: best.shipName, kills: best.kills } : null, max: max ? { name: max.shipName, damage: max.damage } : null, fxp: total('fxp'), gross: total('gross'), net: total('net'),
+  return Object.assign(all, { ratedOnly, best: best ? { name: best.shipName, kills: best.kills } : null, max: max ? { name: max.shipName, damage: max.damage } : null, fxp: total('fxp'), gross: total('gross'), net: total('net'),
     ships: [...ships.values()].map(l => Object.assign(tally(l), { ship: l[0].ship, name: l[0].shipName })).sort((x, y) => y.n - x.n || (x.name < y.name ? -1 : 1)) });
 }
 
@@ -1505,12 +1618,20 @@ const randomBattle = type => /^(random|pvp)/i.test(String(type || '').replace(/b
 // Random battles with their results: tried on battles left out of the fit they explain 98% of the differences
 // in MC, 134 points off for one battle and 12 (give or take 22) too low on average for the recording player.
 // That is good enough in a mean over battles, never as the MC of one. Fit them again when matchContribution changes.
-const MC_REST = { DD: [10, 24], CA: [70, 11], BB: [100, 5], CV: [170, -1], SS: [0, 16] }, MC_TEAM = 230;
+const MC_REST = { DD: [10, 24], CA: [70, 11], BB: [100, 5], CV: [170, -1], SS: [0, 16] }, MC_TEAM = 230, MC_EXIT_DOT = 1.03;
 function mcEstimate(b, expected) {
   const e = expected && expected.get(b.ship), rest = MC_REST[b.cls];
   if (!e || !(e[0] > 0) || !(e[1] > 0) || !rest || typeof b.damage !== 'number' || !(b.alive >= 0)) return null;
   const team = (b.mates || []).map(id => (expected.get(id) || [0])[0]).filter(v => v > 0), avg = team.length ? team.reduce((t, v) => t + v, 0) / team.length : e[0];
-  return mcDamage(b.damage, e[0]) + mcKills(b.kills || 0, e[1]) + rest[0] + rest[1] * b.alive / 60 + MC_TEAM * b.damage / avg;
+  const rawDmg = b.early && b.damage > 0 ? b.damage * MC_EXIT_DOT : b.damage;
+  const priShare = typeof b.priShare === 'number' && b.priShare > 0 ? Math.min(1, b.priShare) : 0;
+  const wDmg = typeof b.wDamage === 'number' && b.wDamage >= 0 ? b.wDamage : rawDmg * (1 + 0.2 * priShare);
+  let intercept = rest[0];
+  if (b.sunk && b.alive < 540) {
+    const surv = Math.max(0, Math.min(1, b.alive / 540));
+    intercept = rest[0] * surv - (1 - surv) * 0.5 * (MC_PENALTY[b.cls] || 0);
+  }
+  return Math.max(0, mcDamage(wDmg, e[0]) + mcKills(b.kills || 0, e[1]) + intercept + rest[1] * b.alive / 60 + MC_TEAM * rawDmg / avg);
 }
 // The mean Match Contribution of battles that can have one: each counts with its own (mc), else with the
 // estimate (mce). Without those a player's worst battles drop out, the ones they were sunk in and left. Every
@@ -1643,7 +1764,7 @@ function mcKept(b, expected) {
     return { mc: e && e[0] > 0 && e[1] > 0 ? mcDamage(b.mi[0], e[0]) + mcKills(b.mi[1], e[1]) + b.mi[2] : null, mce: null };
   }
   const x = b.mx;
-  return { mc: null, mce: x ? mcEstimate({ ship: b.ship, cls: b.cls, damage: b.damage, kills: b.kills, alive: x.al, mates: x.mt }, expected) : null };
+  return { mc: null, mce: x ? mcEstimate({ ship: b.ship, cls: b.cls, damage: b.damage, kills: b.kills, alive: x.al, mates: x.mt, sunk: !!x.sk, early: !!x.er, priShare: x.ps || 0 }, expected) : null };
 }
 // The credits and experience of the recording player from the raw figures the engine stores
 // ({ prem, init, com, sub }): the game client's own sums. null when a figure is missing.
@@ -2212,12 +2333,12 @@ function tabsLoad(raw) {
 }
 
 if (typeof module === 'object' && module.exports) {
-  module.exports = { HOUR, DAY, PR_BANDS, WR_STEPS, CORE, Z, core, add, sub, derive, bandOf, wrBand, ymd, ymdDate, ymdLabel, parseExpected, prFrom, openMeta, readingKeep, OPEN_WIN, winShare, battleTotals, battleSum, ymdAt, ymdNext, mergeHistory, addReading, historyFromSnaps, defaultBase, RECENT_PERIODS, recentModel, replayModel, replayCard, periodChanges, daySpread, holmTest, noteJoin, snapsGrow, battleKind, bandPos, vsBar, pairBar, sessionShare, landBetween,
+  module.exports = { HOUR, DAY, PR_BANDS, WR_STEPS, CORE, Z, core, add, sub, derive, bandOf, wrBand, ymd, ymdDate, ymdLabel, parseExpected, prFrom, openMeta, readingKeep, OPEN_WIN, winShare, battleTotals, battleSum, unratedSay, ymdAt, ymdNext, mergeHistory, addReading, historyFromSnaps, defaultBase, RECENT_PERIODS, recentModel, replayModel, replayCard, shipUsual, adjustMixChange, periodChanges, daySpread, holmTest, noteJoin, snapsGrow, battleKind, bandPos, vsBar, pairBar, sessionShare, landBetween,
     TREND_PERIODS, median, trendStats, prSplit, RBANDS, VOLLEY_GAP, gunTempo, resultBits, TG_FMT, TG_SIGN, TARGET_GROUPS, TARGET_METRICS, TARGET_ROWS, DEFAULT_TARGETS, targetsFor, targetScope, targetSet, targetReset, evalTarget, splitPicks, tTwo, tCrit, SPREAD_MIN, figurePull, figureRange, figureGap, dayLikeness, cohortMix, cohortCompare, cohortSplit, cohortSay, targetTable, targetTableRows,
-    trendPeriods, trendByDay, trendDays, localDay, dayLabel, trendSeries, trendSpan, niceStep, trendDomain, scoreValue, tidyName, mapTitle, metLog, classMeans, teamBars, battlePr, groupBattles, sessionStats, replayQuery, DETAIL, detailLines, detailSum, MIX, mixKind, damageMix, relevantHits, divisionLetters, skillTone, ratedBattle, prParts, mcContext, spotScore, matchContribution, mcInputs, mcFrom, mcKept, economics, toTsv, toMarkdown, toCsv, seriesAt, battleState, teamAdvantage, TL_KINDS, matchTimeline, gameName, buildLabel, buildCode, shipTable, buildMatrix,
+    trendPeriods, trendByDay, trendDays, localDay, dayLabel, trendSeries, trendNote, trendSpan, niceStep, trendDomain, scoreValue, tidyName, mapTitle, metLog, classMeans, teamBars, battlePr, groupBattles, sessionStats, replayQuery, DETAIL, detailLines, detailSum, MIX, mixKind, damageMix, relevantHits, divisionLetters, skillTone, ratedBattle, prParts, mcContext, spotScore, matchContribution, mcInputs, mcFrom, mcKept, economics, toTsv, toMarkdown, toCsv, seriesAt, battleState, teamAdvantage, TL_KINDS, matchTimeline, gameName, buildLabel, buildCode, shipTable, buildMatrix,
     BAL, shellFly, shellTable, shellAt, rawPen, rayPlates, zoneInside, shellThrough, shellOutcome, shellDir, hitPlates, shellBounce, hitRun, armorAimed, armorGrid,
     HEAT_N, heatRecord, heatMaps, heatSum, heatBlur, heatTop, heatSquares, randomBattle, mcMean, mcSum, mcEstimate,
-    RATE, rate, rateBattles, sampleAdd, sampleExpected, DR_PARTS, drFrom,
+    RATE, rate, rateBattles, SAMPLE_CAP, sampleAdd, sampleExpected, DR_PARTS, drFrom,
     TAB_PINS, TAB_MAX, TAB_V, tabId, tabsNew, tabFind, tabOrder, tabShow, tabOpen, tabClose, tabMove, tabSet, tabStep, tabAt, tabsGone, tabsSave, tabsLoad,
     tabSideId, tabHost, tabAll, tabTwo, tabJoin, tabPart, tabSwap, tabTrade };
 }

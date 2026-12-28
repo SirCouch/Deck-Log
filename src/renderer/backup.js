@@ -77,8 +77,9 @@ DB.sign = (changed, cleared) => {
   if (!BK.box || (changed.length && !mine.length)) return null;
   const due = new Map(cleared ? [] : [...BK.want].map(([k, x]) => [k, x.gone]));
   for (const [k, gone] of mine) due.set(k, gone);
-  const n = M.n + (mine.length || cleared ? 1 : 0);
-  return { n, since: cleared ? n : M.since, due: [...due] };
+  const since = cleared ? M.n + 1 : M.since;
+  const n = cleared ? (mine.length ? since + 1 : since) : M.n + (mine.length ? 1 : 0);
+  return { n, since, due: [...due] };
 };
 DB.signed = m => { BK.mark = m; };
 DB.onStored = (k, gone) => { if (BK.box && bkKeeps(k)) { BK.want.set(k, { gone: !!gone }); bkSoon(1500); } };
@@ -115,11 +116,23 @@ async function bkCatch() {
     await bkFlush();
   } catch (e) { bkSay(bkWhy(e)); setTimeout(bkCatch, 30000); }
 }
-// Clear saved stats empties the copy too, after the database. What was still to be written is forgotten.
-async function bkClear() {
+// Clear saved stats empties the copy too, after the database, keeping any keys named in `keep`.
+async function bkClear(keep = []) {
+  const stay = Array.isArray(keep) ? keep.filter(bkKeeps) : [];
   BK.want.clear(); BK.also.clear(); BK.whole = { at: Date.now(), join: false };
+  for (const k of stay) BK.want.set(k, { gone: false });
   if (!BK.box) return true;
-  try { await BK.job; BK.want.clear(); BK.also.clear(); await BK.box.clear(); return true; } catch (e) { return false; }
+  try {
+    await BK.job;
+    BK.want.clear(); BK.also.clear();
+    for (const k of stay) BK.want.set(k, { gone: false });
+    await BK.box.clear(stay);
+    if (BK.want.size) await bkFlush();
+    return true;
+  } catch (e) {
+    if (BK.want.size) bkSoon(1500);
+    return false;
+  }
 }
 
 /* ---------- putting it back ---------- */

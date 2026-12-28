@@ -189,6 +189,26 @@ In the same step Trends and Targets stopped adding up different kinds of battle.
 third review called them Co-op). Targets' false marks, measured again on 300 splits each: 2.0% at random, and by whole days 6.1% (1 a side),
 3.7% (2), 0.3% (4) and 0.3% (7), with 5% intended.
 
+## Finding 7: statistical edge cases found and fixed in the ninth review (24 December 2026)
+
+Five edge-case bugs were reproduced empirically against `calc.js` and `replays.js` and fixed with regression tests in `test/calc.test.js`:
+
+1. **`groupBattles` win-rate skew on open battles and draws.** `groupBattles` previously computed `g.w / (g.w + g.l) * 100`, ignoring open battles and draws and diverging from `battleSum` (e.g., 2W / 1L / 2 sunk-open gave 66.7% vs `battleSum`'s 54.0%). Fixed to accumulate `winShare(it)` over all counted battles, keeping `g.w`/`g.l` as decided wins/losses and returning `wr: null` when all battles in a group are open.
+2. **Ships tab (`shRecord`) draw inflation.** `shRecord` (`SH_V = 3`) stored `w: null` for a real `draw`, which `shipTable` then imputed as `OPEN_WIN` (0.35 or 0.50 of a win). Bumped `SH_V` to `4` and stored `w: 0` for draws so real draws count as 0 wins everywhere.
+3. **Targets `winRate` on all-open columns and open-battle variance.** When a column had only open battles, `trendStats.winRate` was `null` (rendered `–`), yet `figurePull` still returned a pull and `targetTable` rendered a `▼` arrow beside `–`. `figurePull` now returns `null` for `winRate` when no battle has a result, and adds the unobserved Bernoulli variance `(100 / n)^2 * y * (1 - y)` for open battles mixed with decided battles (matching `pr`).
+4. **`periodChanges` blind to 100%→0% shifts and zero-variance non-share steps.** Using `b[k] / 100` for `q` set `q * (1 - q) = 0` when the prior period was 100% or 0%, silently dropping a 100%→0% drop (`dir: 0, blind: false`). Fixed to use the pooled $H_0$ proportion across both periods for share metrics, and to test deterministic non-share shifts (`Math.abs(diff) > 1e-12` when `S === null` with `df >= DAYS_MIN`).
+5. **Targets zero-variance column comparison (`figurePull` / `figureGap`).** A column with zero within-column variance (e.g., 0 citadels in every HE battle vs 2.5 citadels in AP battles) returned `null` from `figurePull`, reporting "too few battles to tell". `figurePull` now retains zero-variance ratio columns when `n >= SPREAD_MIN`; `figureRange` still returns `null` when `own + more <= 1e-18`, while `figureGap` compares cleanly using the positive-variance column's battle-to-battle spread.
+
+## Finding 8: median tie recovery, period anchoring, DR coverage, and ship-mix standardization (fixed 28 December 2026)
+
+Five additional Gate 1 & Gate 3 statistical/estimator findings were reproduced and fixed in the tenth review:
+
+1. **`figurePull` median quantile-tie collapse (`kind === 'mid'`).** Discrete or rounded median metrics (`firstShot`, `lead`, `steady`, `turning`) previously collapsed to `per === 0` (`pullSq === 0`, suppressing CIs and hypothesis tests) whenever values tied across `[0.5 - h, 0.5 + h]`. `figurePull` now widens the quantile bandwidth geometrically (`0.25 → 0.35 → 0.45 → 0.49`) and falls back to sample SD scaled by $\sqrt{\pi / 2}$ when `all[0] !== all[n - 1]`, while still returning `null` on truly constant columns.
+2. **Targets `by === 'periods'` dead anchor when `Today` has `< 5` battles.** Multi-ship Targets defaults to `['Today', 'Last 7 days', 'Last 30 days', 'All']`. When `Today` had fewer than `SPREAD_MIN` (5) battles, comparing every column only to `cohorts[0]` disabled all comparisons. `cohortCompare` now dynamically anchors on `All` (`c.anchor = true`) whenever `cohorts[0]` is under `SPREAD_MIN` and at least two ready columns hold distinct battle sets.
+3. **`drFrom` pre-0.5.12 extra-stat coverage inflation.** `drFrom` accumulated `known += b` (career battles) instead of `known += rb` (`rateBattles`, i.e., `battles_since_512`), weighting a 1,000-battle veteran ship with only 100 post-0.5.12 battles at `cover = 1.0` instead of `0.10`. Fixed to `known += rb`.
+4. **`periodChanges` minimum prior baseline and ship-mix direct standardization.** `periodChanges` now requires `b.b >= SPREAD_MIN` (5) on the prior baseline (eliminating small-baseline FWER inflation above 5%), and applies direct ship-mix standardization (`shipUsual` + `adjustMixChange`) whenever prior per-ship history covers $\ge 80\%$ of a period's battles so shifting from low-tier to high-tier ships does not trigger false Simpson's-paradox `▲` damage marks. Rolling-window trend captions (`trendDraw`) now append `trendNote` to distinguish overlapping windows and normal day-to-day sampling swing from genuine shifts.
+5. **Reproducible `GroupKFold` MC estimator pipeline and capped DR sample weights (Phase 3 / Gate 3).** Added `tools/replay/fit_mc_estimate.py` (Householder QR Ridge solver + `GroupKFold` grouped by `arena_id`, avoiding normal-equation inversion and intra-battle leakage), calibrated `mcEstimate` (`LIB_V = 5`) with DD/SS priority-hit share (`ps`), early-exit DoT scaling (`MC_EXIT_DOT = 1.03`), and early-sunk survival tapering (`sunk && alive < 540`), and capped per-account weight in `sampleAdd`/`sampleExpected` at `SAMPLE_CAP = 200` battles.
+
 ## What holds up
 
 | Check | Result |

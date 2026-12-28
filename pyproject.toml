@@ -1,0 +1,15 @@
+[tool.ruff]
+target-version = "py311"
+line-length = 180
+exclude = ["tools/replay/replays_unpack"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "BLE"]
+ignore = ["E501", "E731"]
+
+[tool.mypy]
+python_version = "3.11"
+check_untyped_defs = true
+ignore_missing_imports = true
+warn_unused_ignores = true
+exclude = ["tools/replay/replays_unpack"]

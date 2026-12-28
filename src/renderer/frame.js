@@ -453,7 +453,15 @@ document.addEventListener('click', e => {
 const SET = { region: '', theme: '', start: '' };
 const SET_SEGS = { 's-region': 'region', 's-theme': 'theme', 's-start': 'start' };
 function setSeg(id, v) { for (const b of $('#' + id).children) b.setAttribute('aria-pressed', String(b.dataset.v === v)); }
-function setClose() { const d = $('#settings'); if (d.close) d.close(); else d.removeAttribute('open'); }
+let clearTimer = 0;
+function clearReset(label) {
+  if (clearTimer) { clearTimeout(clearTimer); clearTimer = 0; }
+  const btn = $('#s-clear');
+  if (!btn) return;
+  delete btn.dataset.confirm;
+  if (label !== undefined) btn.textContent = label;
+}
+function setClose() { clearReset('Clear saved stats'); const d = $('#settings'); if (d.close) d.close(); else d.removeAttribute('open'); }
 function setFolder() {
   const d = RP.desk, known = rpKnownFiles();
   $('#s-folder').textContent = d.folder || 'Not set';
@@ -491,7 +499,7 @@ function openSettings() {
   const auto = hoAuto();
   $('#s-home').value = LS.get('homeName', ''); $('#s-home').placeholder = auto ? `${auto}, from the newest replay` : 'As it shows in battle';
   setFolder(); setDefs(false); bkSettings();
-  $('#s-clear').textContent = 'Clear saved stats';
+  clearReset('Clear saved stats');
   $('#s-about').textContent = `Deck Log${FR.version ? ' ' + FR.version : ''} · Ctrl , opens this`;
   if (d.showModal) d.showModal(); else d.setAttribute('open', '');
 }
@@ -528,19 +536,29 @@ for (const id of ['#s-app', '#s-home']) $(id).addEventListener('keydown', e => {
 $('#s-close').addEventListener('click', setClose);
 $('#s-x').addEventListener('click', setClose);
 $('#s-clear').addEventListener('click', async () => {
+  const btn = $('#s-clear');
+  if (!btn.dataset.confirm) {
+    btn.dataset.confirm = '1';
+    btn.textContent = 'Click again to confirm';
+    if (clearTimer) clearTimeout(clearTimer);
+    clearTimer = setTimeout(() => clearReset('Clear saved stats'), 6000);
+    return;
+  }
+  clearReset();
   const done = rpHalt();                 // no battle is stored or removed meanwhile (replays.js)
   try { await frClear(); } finally { done(); }
 });
 async function frClear() {
-  if (!(await mtNotes()) || !(await DB.clear())) { $('#s-clear').textContent = 'Could not clear'; return; }
+  if (!(await mtNotes()) || !(await DB.clear([['notes', MT.notes]]))) { $('#s-clear').textContent = 'Could not clear'; return; }
   RP.era++;                              // a battle analysed before is not stored after
-  const copy = await bkClear();
-  await DB.set('notes', MT.notes); MT.met = null;                   // notes are written by hand: they stay
+  const copy = await bkClear(['notes']);
+  MT.met = null;                         // notes stay in DB and copy atomically
   const stay = ['decklog:appId', 'decklog:theme', 'decklog:tabsStart', 'decklog:homeName', 'decklog:targets', 'decklog:noteEdits'];      // and the Trends targets, also set by hand
   try { Object.keys(localStorage).filter(k => k.startsWith('decklog:') && !stay.includes(k)).forEach(k => localStorage.removeItem(k)); } catch (e) { /* ignore */ }
   $('#s-clear').textContent = copy ? 'Cleared' : 'Cleared, but not the copy'; bkSettings();
   state.demo = false; state.ships = new Map(); state.shipsAt = 0; state.expected = null; state.expectedAt = null;
-  RP.list = []; RP.unread = false; RP.cur = null; RP.desk.dismissed = new Set(); RP.trends = null;
+  drReset();
+  RP.list = []; RP.unread = false; RP.cur = null; RP.desk.dismissed = new Set(); RP.desk.dismissedUnread = false; RP.trends = null;
   hoForget();
   frReset();
   render();

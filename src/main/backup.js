@@ -70,10 +70,15 @@ function backup(dir) {
       for (const f of await of(h)) if (f.name !== name) await fsp.unlink(path.join(dir, f.name)).catch(gone);
     },
     async drop(key) { for (const f of await of(hex(key))) await fsp.unlink(path.join(dir, f.name)).catch(gone); },
-    // Only files this wrote, never the folder itself.
-    async clear() {
+    // Only files this wrote, never the folder itself. Keys in `keep` are left untouched on disk.
+    async clear(keep = []) {
+      const stay = new Set((Array.isArray(keep) ? keep : []).map(hex));
       const names = await fsp.readdir(dir).catch(e => { if (e.code === 'ENOENT') return []; throw e; });
-      for (const name of names) if (NAME.test(name) || TMP.test(name)) await fsp.unlink(path.join(dir, name)).catch(gone);
+      for (const name of names) {
+        const m = NAME.exec(name);
+        if (m) { if (!stay.has(m[1])) await fsp.unlink(path.join(dir, name)).catch(gone); }
+        else if (TMP.test(name)) await fsp.unlink(path.join(dir, name)).catch(gone);
+      }
     },
   };
 }

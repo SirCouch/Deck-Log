@@ -14,7 +14,7 @@ contextBridge.exposeInMainWorld('decklogDesktop', {
     read: key => ipcRenderer.invoke('desk:backup', 'read', String(key)),
     put: (key, text, n) => ipcRenderer.invoke('desk:backup', 'put', String(key), String(text), Number(n) || 0),
     drop: key => ipcRenderer.invoke('desk:backup', 'drop', String(key)),
-    clear: () => ipcRenderer.invoke('desk:backup', 'clear'),
+    clear: keep => ipcRenderer.invoke('desk:backup', 'clear', Array.isArray(keep) ? keep.map(String) : []),
   },
   onArena: fn => { ipcRenderer.on('arena:change', (event, arena) => fn(arena)); },
 });

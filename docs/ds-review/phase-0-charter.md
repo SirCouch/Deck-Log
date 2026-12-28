@@ -1,6 +1,6 @@
 # Phase 0: what Deck Log's numbers are for
 
-Review of 19 December 2026, using the `ds-ml-*` skills. Phases 0, 1, 2 and 5 were run; 3, 4, 6 and 7 were not.
+Review of 19 December 2026 (re-audited 24 December 2026 and 28 December 2026 at `v0.3.0`), using the `ds-ml-*` skills. Phases 0, 1, 2, 3, 5, 6 and 7 (Gates 1, 2, 3, 5 and 6) were run; only Phase 4 / Gate 4 (deep learning, NLP/LLM, graph ML) is N/A.
 
 ## The decision being supported
 
@@ -11,8 +11,8 @@ captain skill or period.
 | | |
 | --- | --- |
 | User | The player who recorded the replays. No team, no service, no server |
-| Closest project type | 2, causal inference and experiments: "did this upgrade help?" is a question about cause |
-| Trained models | None. Ratings are fixed formulas; the aim prediction is a physics model |
+| Closest project type | Archetype 2 (observational causal inference & cohort comparisons) + Archetype 1 (classical tabular imputation & empirical plug-in baselines) |
+| Fitted / empirical estimators | `mcEstimate` (`~MC` early-exit tabular regression, `tools/replay/fit_mc_estimate.py`) and `sampleExpected` (`DR` capped empirical plug-in baseline); aim prediction is an exact ballistic ODE physics model |
 | Main measure | PR over a set of battles, as Wargaming's own totals would give it |
 | Accuracy goal (proposed) | A replay-based PR within 25 points of the one from Wargaming's totals for the same battles |
 

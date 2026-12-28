@@ -53,7 +53,8 @@ function inData(cur) {
   const rows = a.players.map(p => {
     const r = p.res, rel = inRel(m, p), sk = inSkills(p);
     const canHeal = (p.cn && 'regenCrew' in p.cn) || (p.build && (p.build.co || []).some(c => /RegenCrew/i.test(c))) || heals.has(p.e);
-    const pr = r && rated ? prParts(state.expected, p.ship, r.dmg, r.kills, rel === 'enemy' ? lost : won) : null;      // PR is of the player's own damage, kills and result
+    const teamWon = m.winner != null ? m.winner === p.team : (rel === 'enemy' ? lost : won);
+    const pr = r && rated ? prParts(state.expected, p.ship, r.dmg, r.kills, teamWon) : null;      // PR is of the player's own damage, kills and result
     const mi = full ? mcInputs(p, ctx, { rated, ended, seen: m.seen, shipName: inShip }) : { none: '' }, mc = mcFrom(mi, p.ship, state.expected);   // the list keeps mi (libExtra)
     const kills = r ? r.kills : (a.deaths || []).filter(d => d[2] === p.e).length;
     return { p, rel, mate: rel === 'ally' && myDiv > 0 && p.div === myDiv, div: div.get(p.e) || '', sk, pr, mc, mi, used: used.get(p.e) || {},
@@ -284,7 +285,7 @@ function inView(cur) {
   };
   const main = `${inTop(cur, D)}<div class="in-scroll"><table class="rp-sb sb in-sb"><thead><tr>${cols.map(th).join('')}</tr></thead><tbody>${team(false)}${team(true)}</tbody></table></div>
     <p class="pl-note">Click a row for that player in the inspector; ↑ and ↓ move along the rows. Right-click a row for its actions, and a heading to choose the columns; drag a heading to move its column.
-      PR and MC use the WoWS Numbers averages; like the toolkit, PR counts the recording player’s result for everyone. Observed damage, heals and bursts hold only what the recorder’s client saw.</p>`;
+      PR and MC use the WoWS Numbers averages; PR rates each player on their own damage, kills and team result. Observed damage, heals and bursts hold only what the recorder’s client saw.</p>`;
   return Object.assign({ main }, inSidePane(cur, D));
 }
 

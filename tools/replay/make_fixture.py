@@ -262,7 +262,7 @@ class Anonymiser(object):
     def results(self, r):
         c, public = self.consts, {}
         for acc, row in (r.get('playersPublicInfo') or {}).items():
-            new = dict(zip(c.CLIENT_PUBLIC_RESULTS, row))
+            new = dict(zip(c.CLIENT_PUBLIC_RESULTS, row, strict=False))
             for k, v in new.items():
                 if k.endswith('db_id'):                                # the player, and who sank them
                     new[k] = self.account(v)
@@ -279,8 +279,8 @@ class Anonymiser(object):
                     new[k] = None
             public[str(self.account(int(acc)))] = [new[k] for k in c.CLIENT_PUBLIC_RESULTS[:len(row)]]
         self.secrets.update(x for x in (r.get('arenaUniqueID'), r.get('accountDBID')) if x)
-        common = [v if k in COMMON else None for k, v in zip(c.COMMON_RESULTS, r.get('commonList') or [])]
-        private = [self.earnings(k, v) for k, v in zip(c.PLAYER_PRIVATE_RESULTS, r.get('privateDataList') or [])]
+        common = [v if k in COMMON else None for k, v in zip(c.COMMON_RESULTS, r.get('commonList') or [], strict=False)]
+        private = [self.earnings(k, v) for k, v in zip(c.PLAYER_PRIVATE_RESULTS, r.get('privateDataList') or [], strict=False)]
         return {'playersPublicInfo': public, 'commonList': common, 'privateDataList': private}
 
     def earnings(self, key, v):
@@ -374,7 +374,8 @@ def expect():
 
 
 if __name__ == '__main__':
-    logging.disable(logging.CRITICAL)
+    logging.getLogger().setLevel(logging.CRITICAL + 1)
+    logging.getLogger('replay_unpack').setLevel(logging.CRITICAL + 1)
     args = sys.argv[1:]
     cut = float(args.pop(args.index('--cut') + 1)) if '--cut' in args else None
     names = [a for a in args if not a.startswith('--')]

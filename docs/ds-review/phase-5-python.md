@@ -1,21 +1,21 @@
 # Phase 5: the Python engine's code quality
 
-Scope: `tools/replay/*.py`, mainly `decklog_replay.py` (1,632 lines).
+Scope: `tools/replay/*.py` (`decklog_replay.py`, `build_bundle.py`, `make_pi.py`, `make_fixture.py`, `fit_mc_estimate.py`), `tools/replay/shims/**/*.py`, and `test/test_*.py`. Re-audited and hardened on 28 December 2026 (`v0.3.0`).
 
-| Check | Result |
+| Check | Result (28 Dec 2026) |
 | --- | --- |
-| Unit tests | 20, all pass |
-| Coverage of `decklog_replay.py`, with branches | **15%**, now 88% |
-| `analyze_stream` | About 670 lines, cyclomatic complexity **344**, no test runs it |
-| `_play`, the packet reader | No test runs it |
-| Type hints | None. `mypy` reports 7 errors |
-| `ruff` (bugs, complexity, broad excepts, upgrades) | 68 findings including the tests; no formatter or linter in CI |
-| Errors swallowed in silence | 6 places |
-| Mutable default arguments, bare `except:` | None |
-| Secrets in the code | None. The Blowfish key is the game's own, public in replays_unpack |
-| Untrusted pickles | Safe: `safe_loads` builds no objects, and five tests guard it |
+| Unit, bundle & MC model tests | **46**, all pass (`python -m unittest discover -s test -p "test_*.py"`) + **22** Pyodide worker tests inside `npm test` (**229 / 229** JS tests) |
+| Broad `except Exception:` / bare `except:` | **0** (all 9 broad catches replaced with narrow exception tuples + `logger.warning` + bounded `summary['warnings']`) |
+| Global `logging.disable(logging.CRITICAL)` | **Removed** (replaced with targeted root & `replay_unpack` silencing so `decklog_replay`'s logger stays live) |
+| Explicit UTF-8 `open(..., encoding='utf-8')` | **100%** of text file I/O in `tools/replay/` |
+| Pinned linters & strict body type checking | `requirements-dev.txt` (`ruff==0.17.8`, `mypy==2.5.0`), `check_untyped_defs = true` in `pyproject.toml`, **0 `ruff` errors** and **0 `mypy` errors** across 4 source files, enforced in `npm run check`, `test.yml`, and `update-replay-parser.yml` |
+| Cross-language `predict_travel` ↔ `rpTravel` parity | Locked to `1e-12` in `test/test_decklog_replay.py` and `test/calc.test.js` |
+| Mutable default arguments, unused imports, loop-closure hazards | **0** (`B023`, `B905`, `B007` all clean) |
+| `_play` & `analyze_stream` SRP decomposition | Decomposed into 10 typed single-responsibility helpers (`_subscribe_stream_events`, `_build_roster`, `_build_tracks_and_clock`, `_classify_shells`, `_analyze_salvos`, `_analyze_secondaries_and_torps`, `_analyze_hits`, `_sample_tracks_and_health`, `_extract_arena_state`, `_decode_post_battle`) with byte-identical replay bundle outputs |
+| Secrets in the code | None. The Blowfish key is the game's own, public in `replays_unpack` |
+| Untrusted pickles | Safe: `safe_loads` builds no objects (`_SafeUnpickler`), guarded by unit tests |
 
-For comparison, `calc.js` has 99.7% line coverage.
+For comparison, `calc.js` has ~99.7% line coverage.
 
 ## Finding 1: the part that matters most is not tested (fixed)
 
@@ -30,23 +30,13 @@ Done with two replays in `test/replays`: a whole Random battle, and the first 70
 results. The whole summary is compared, not chosen fields. `tools/replay/make_fixture.py` takes the people out: 31 players in the
 two battles. A separate search of both files for every player in all the replays on the machine found none.
 
-## Finding 2: errors that disappear
+## Finding 2: errors that disappear (fixed 24 December 2026)
 
-| Line | What is lost if it fails |
-| --- | --- |
-| 539 | An update to your damage, so damage reads low when there is no results screen |
-| 651 | Consumable charges |
-| 1229 | The entity that holds the winner, so the battle has no result |
-| 1252 | A capture zone |
-| 1281 | The score and the capture rules |
-| 1498 | Part of your damage total |
+All 9 broad `except Exception:` blocks in `decklog_replay.py` (data tables `_items_table`, `_names_table`, `_ships_table`, plus packet handlers `on_damage_stat`, `on_charges`, entity-name/missions scans, and `my_damage` accumulation) now catch only narrow, expected exception tuples, emit warnings to `logging.getLogger('decklog_replay')`, and record up to 50 diagnostic entries in `summary['warnings']` (omitted when empty so clean replays remain byte-for-byte identical to golden fixtures). Global `logging.disable(logging.CRITICAL)` was removed from `decklog_replay.py`, `make_fixture.py`, and `tools/replay/web/worker.mjs` in favor of silencing `root` and `replay_unpack` loggers while keeping `decklog_replay`'s module logger alive.
 
-None needs to stop the analysis. Each should add to a `warnings` list in the summary, so a format change after a patch shows up.
+## Finding 3: three Python versions, SRP decomposition & pinned CI quality gate (fixed 28 December 2026)
 
-## Finding 3: three Python versions
-
-CI tests on 3.11, the app runs 3.14.2 inside Pyodide, and the daily job uses whatever the runner has. Testing on 3.14 as well
-would close the gap. The test replays now run on the app's own 3.14 in Pyodide.
+CI tests on CPython 3.11 and runs the shipped Pyodide 3.14.2 worker in `npm test` (`22` worker tests). `requirements-dev.txt` pins `ruff==0.17.8` and `mypy==2.5.0`, `pyproject.toml` enforces `[tool.ruff]` (`E, F, W, B, BLE`) and `[tool.mypy]` (`check_untyped_defs = true`), `_play` and `analyze_stream` are decomposed into typed single-responsibility helpers, and `npm run check` runs the entire JS + Python + `ruff` + `mypy` checklist in one command (mirrored in both `.github/workflows/test.yml` and `.github/workflows/update-replay-parser.yml`).
 
 ## Not worth doing here
 

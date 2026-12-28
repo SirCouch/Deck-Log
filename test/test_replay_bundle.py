@@ -292,7 +292,9 @@ class ReplayBundleTest(unittest.TestCase):
 
     def test_no_version_holds_the_definitions_of_an_older_one(self):
         versions = self.index['versions']
-        for earlier, later in zip(versions, versions[1:]):
+        self.assertIsInstance(self.index.get('minEngine'), int)
+        self.assertLessEqual(self.index['minEngine'], self.index['engine'])
+        for earlier, later in zip(versions, versions[1:], strict=False):
             with self.subTest(version=later):
                 self.assertEqual(self.backwards(earlier, later), '', 'The definitions published as %s look like those of a version before %s. Look at what '
                                  'the parser project has in versions/%s; if a patch really took so much away, analyse a replay of it first.' % (later, earlier, later))
