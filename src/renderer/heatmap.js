@@ -14,16 +14,13 @@ const HM = { recs: null, job: null, broken: '', map: LS.get('hmMap', ''), on: Ob
 const hmOpen = () => rpHost() && RP.tab === 'maps';
 async function hmFor(a) {
   const m = a.meta, mp = rpMapUsable(await rpLoadMap(m.map), m);
-  return Object.assign(heatRecord(a, (mp && mp.size) || m.size), { v: HM_V });
+  const rec = Object.assign(heatRecord(a, (mp && mp.size) || m.size), { v: HM_V });
+  return rec.ps.length ? rec : Object.assign(rec, { none: 1 });
 }
-// Called by rpStore for each battle as it is analysed.
-async function hmStore(a) {
-  let rec = { v: HM_V, ps: [] };
-  try { rec = await hmFor(a); } catch (e) { /* a battle it cannot read is left out */ }
-  await DB.put('rp:hm:' + a.id, rec);
-  if (HM.recs) HM.recs.set(a.id, rec);
-}
-const hmNeedWork = () => !HM.broken && (!HM.recs || !RP.list.every(r => { const x = HM.recs.get(r.id); return x && x.v === HM_V; }));
+// For rpStore, which keeps the record with the battle: a battle it cannot read has an empty one.
+const hmRecord = a => hmFor(a).catch(() => ({ v: HM_V, ps: [], none: 1 }));
+const hmGood = x => !!x && x.v === HM_V && (!!x.none || (x.ps || []).length > 0);        // empty without none: made while the battle was still being stored
+const hmNeedWork = () => !HM.broken && (!HM.recs || !RP.list.every(r => hmGood(HM.recs.get(r.id))));
 function hmPrepare() {
   if (HM.job) return HM.job;
   HM.job = (async () => {
@@ -31,15 +28,8 @@ function hmPrepare() {
       await rpBoot();
       const recs = HM.recs || new Map((await DB.range('rp:hm:')).map(([k, v]) => [k.slice('rp:hm:'.length), v]));
       HM.recs = recs;
-      const stale = RP.list.filter(r => { const x = recs.get(r.id); return !x || x.v !== HM_V; });
-      for (let i = 0; i < stale.length; i++) {
-        const el = $('#hm-prep'); if (el) el.textContent = `Adding ${int(stale.length - i)} battle${stale.length - i === 1 ? '' : 's'}`;
-        const a = await DB.read('rp:' + stale[i].id).catch(() => null);
-        let rec = { v: HM_V, ps: [] };
-        try { if (rpKnown(a)) rec = await hmFor(a); } catch (e) { /* a battle it cannot read is left out */ }
-        recs.set(stale[i].id, rec);
-        await DB.put('rp:hm:' + stale[i].id, rec);
-      }
+      await rpRemake(recs, RP.list.filter(r => !hmGood(recs.get(r.id))), { prefix: 'rp:hm:', ok: hmGood, make: hmFor, none: { v: HM_V, ps: [], none: 1 },
+        say: n => { const el = $('#hm-prep'); if (el) el.textContent = `Adding ${plural(n, 'battle')}`; } });
     } catch (e) { HM.broken = String((e && e.message) || e); }
   })().finally(() => { HM.job = null; if (hmOpen()) render(); });
   return HM.job;

@@ -130,3 +130,35 @@ test('contentPolicy lets the page load its own files and reach Wargaming, and no
   assert.ok(mock.endsWith('https://api.worldofwarships.asia http://127.0.0.1:4321'));
   assert.equal(F.TYPES['.html'], 'text/html; charset=utf-8');
 });
+
+test('validateExpected enforces schema bounds, minimum count, monotonicity, and drop guard', () => {
+  const mk = (n, extra = {}) => {
+    const data = Object.assign({}, extra);
+    for (let i = 1; i <= n; i++) data[String(i)] = { average_damage_dealt: 50000, average_frags: 0.9, win_rate: 51 };
+    return { time: 1700000100, data };
+  };
+  const good = F.validateExpected(mk(250, {
+    badDmg: { average_damage_dealt: -10, average_frags: 1, win_rate: 50 },
+    badWr: { average_damage_dealt: 50000, average_frags: 1, win_rate: 150 },
+    badFrags: { average_damage_dealt: 50000, average_frags: 99, win_rate: 50 },
+  }), null);
+  assert.equal(Object.keys(good.data).length, 250);
+  assert.throws(() => F.validateExpected(mk(150), null), /too few ships/);
+  assert.throws(() => F.validateExpected({ time: 1700000000, data: mk(250).data }, mk(250)), /older/);
+  assert.throws(() => F.validateExpected({ time: 1700000200, data: mk(205).data }, mk(400)), /dropped/);
+  const okUpdate = F.validateExpected({ time: 1700000200, data: mk(350).data }, mk(400));
+  assert.equal(Object.keys(okUpdate.data).length, 350);
+  assert.equal(okUpdate.time, 1700000200);
+  assert.match(okUpdate.sha, /^[0-9a-f]{12}$/, 'stamps deterministic 12-char content hash');
+  const reordered = { time: 1700000200, data: Object.fromEntries(Object.entries(mk(350).data).reverse()) };
+  assert.equal(F.validateExpected(reordered, null).sha, okUpdate.sha, 'hash is invariant to object key insertion order');
+});
+
+test('writeAtomic flushes and replaces without leaving temporary files behind', () => {
+  const dir = tmp(), target = path.join(dir, 'state.json');
+  F.writeAtomic(target, '{"a":1}');
+  assert.equal(fs.readFileSync(target, 'utf8'), '{"a":1}');
+  F.writeAtomic(target, '{"a":2}');
+  assert.equal(fs.readFileSync(target, 'utf8'), '{"a":2}');
+  assert.deepEqual(fs.readdirSync(dir), ['state.json']);
+});

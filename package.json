@@ -10,6 +10,7 @@
   "scripts": {
     "start": "electron .",
     "test": "node --test test/*.test.js test/*.test.mjs",
+    "check": "npm test && python -m unittest discover -s test -p \"test_*.py\" && python -m ruff check tools/replay/decklog_replay.py tools/replay/build_bundle.py tools/replay/make_pi.py tools/replay/make_fixture.py tools/replay/fit_mc_estimate.py tools/replay/shims test && python -m mypy tools/replay/decklog_replay.py tools/replay/build_bundle.py tools/replay/make_pi.py tools/replay/fit_mc_estimate.py",
     "dist": "electron-builder --win --publish never"
   },
   "decklog": {

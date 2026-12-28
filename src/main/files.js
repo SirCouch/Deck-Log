@@ -2,6 +2,7 @@
 const path = require('path');
 const fs = require('fs');
 const fsp = fs.promises;
+const crypto = require('crypto');
 
 const VERSION_ZIP = /^\d+(_\d+)+\.zip$/;
 
@@ -49,18 +50,43 @@ function readJson(file, fallback) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { return fallback; }
 }
 
-// Write to a temporary file, then rename over the target, so a crash or power cut mid-write
-// leaves the old file rather than half of the new one.
+// Write to a temporary file, flush to disk, then rename over the target, so a crash or power cut
+// mid-write leaves the old file rather than half of the new one.
 function writeAtomic(file, data) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
   try {
-    fs.writeFileSync(tmp, data);
+    const fd = fs.openSync(tmp, 'w');
+    try { fs.writeFileSync(fd, data); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
     fs.renameSync(tmp, file);
   } catch (e) {
     try { fs.unlinkSync(tmp); } catch (e2) { /* nothing to clean up */ }
     throw e;
   }
+}
+
+// Validate a downloaded WoWS Numbers expected-values payload against basic sanity bounds and the
+// previous on-disk copy (if any), rejecting corrupt, truncated, or older payloads before caching.
+function validateExpected(raw, prev, fetchedAt) {
+  if (!raw || typeof raw !== 'object' || !raw.data || typeof raw.data !== 'object') throw new Error('malformed expected values');
+  if (prev && typeof prev.time === 'number' && typeof raw.time === 'number' && raw.time < prev.time) throw new Error('older expected values');
+  const ships = {};
+  for (const id of Object.keys(raw.data).sort()) {
+    const v = raw.data[id];
+    if (!v || typeof v !== 'object') continue;
+    const dmg = Number(v.average_damage_dealt), frags = Number(v.average_frags), wr = Number(v.win_rate);
+    if (!Number.isFinite(dmg) || dmg <= 0 || dmg >= 5e6) continue;
+    if (!Number.isFinite(frags) || frags < 0 || frags >= 20) continue;
+    if (!Number.isFinite(wr) || wr <= 0 || wr > 100) continue;
+    ships[id] = v;
+  }
+  const n = Object.keys(ships).length;
+  if (n < 200) throw new Error('too few ships');
+  const prevN = prev && prev.data && typeof prev.data === 'object' ? Object.keys(prev.data).length : 0;
+  if (prevN >= 200 && n < prevN * 0.7) throw new Error('expected ship count dropped');
+  const time = typeof raw.time === 'number' && Number.isFinite(raw.time) ? raw.time : Math.floor((fetchedAt || Date.now()) / 1000);
+  const sha = crypto.createHash('sha256').update(JSON.stringify(ships)).digest('hex').slice(0, 12);
+  return { time, sha, data: ships };
 }
 
 // Game versions ("15_11_0") with parser data in a folder of <version>.zip files.
@@ -121,4 +147,4 @@ function guessReplayFolder(env = process.env, platform = process.platform) {
   return '';
 }
 
-module.exports = { within, replayPath, assetPath, readJson, writeAtomic, versionsIn, listReplays, guessReplayFolder, ARENA_FILE, arenaFrom, readArena, TYPES, contentPolicy };
+module.exports = { within, replayPath, assetPath, readJson, writeAtomic, validateExpected, versionsIn, listReplays, guessReplayFolder, ARENA_FILE, arenaFrom, readArena, TYPES, contentPolicy };

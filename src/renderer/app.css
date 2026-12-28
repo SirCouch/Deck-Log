@@ -158,6 +158,7 @@ svg.tc{display:block;width:100%;max-width:1300px;height:auto;touch-action:pan-y}
 .chg{font-weight:600;white-space:nowrap}
 .chg.up{color:var(--up)}
 .chg.down{color:var(--down)}
+.chg:not(.up):not(.down){font-weight:400;color:var(--muted)}
 small.chg{display:block;font-size:11.5px;line-height:1.3}
 .periods td{vertical-align:top}
 .check{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:var(--muted)}
@@ -738,6 +739,7 @@ body.fr-dragging,body.fr-dragging *{cursor:grabbing!important;user-select:none}
 .fr-status{flex:none;display:flex;align-items:center;gap:18px;height:27px;padding:0 20px;background:var(--deep);border-top:1px solid var(--line-soft);color:var(--muted);font-size:11.5px;white-space:nowrap;overflow:hidden}
 .fr-status span{flex:none}
 .fr-status .end{margin-left:auto}
+.fr-status .fr-bad{color:var(--danger);font-weight:600}
 
 /* ---------- a player's tab: the rail, the views laid out for the panes (.fit), the inspector ----------
    rl- is the rail in the left pane, pl- the views in the middle, sd- the inspector. A column marked wd
@@ -788,7 +790,7 @@ body.fr-dragging,body.fr-dragging *{cursor:grabbing!important;user-select:none}
   .rl-who h1{font-size:22px}
   .rl-line{display:block;margin-top:2px;color:var(--muted);font-size:12px}
   .rl-rates{grid-area:rates;flex-direction:row;gap:18px}
-  .rl-rate{width:120px}
+  .rl-rate{min-width:120px}.rl-top{white-space:nowrap}
   .rl-v{font-size:24px}
   .rl-stats,.rl-sub{display:none}
   .rl-nav{grid-area:nav;flex-direction:row}
@@ -998,6 +1000,44 @@ th.pl-sh,td.pl-sh{width:26%;text-align:left}
 .hm-top span{color:var(--muted)}
 .hm-opts{display:flex;flex-direction:column;gap:8px;padding-top:12px;border-top:1px solid var(--line-soft)}
 .hm-read{padding:8px 10px;background:var(--bg);border-radius:6px;font-size:12.5px;color:var(--muted)}
+/* Trends: targets and compare. The measure stays in view while the columns scroll under it. A figure's
+   mark against its target is a colour and a shape: filled met, half within a tenth, a ring short. */
+.tg-wrap{margin-top:8px;overflow-x:auto}
+.tg-t{min-width:520px}
+.tg-t th,.tg-t td{vertical-align:top}
+.tg-t thead th{min-width:96px;white-space:normal;line-height:1.2}
+.tg-t thead th:first-child,.tg-t tbody th[scope="row"]{position:sticky;left:0;z-index:1;background:var(--bg)}
+.tg-t tbody th[scope="row"]{min-width:150px;font-weight:600;text-align:left;white-space:normal}
+.tg-t small{display:block;margin-top:2px;color:var(--muted);font-size:11.5px;font-weight:400;white-space:normal}
+.tg-t .tg-g th{padding-top:14px;color:var(--muted);font-size:11px;font-weight:700;letter-spacing:.06em;text-align:left;text-transform:uppercase}
+.tg-tgt{color:var(--muted)}
+.tg-goal{margin:-1px -4px;padding:1px 4px;background:none;border:0;border-radius:4px;color:var(--text);white-space:nowrap}
+.tg-goal:hover{background:var(--surface);text-decoration:underline}
+.tg-sl{color:var(--muted)}
+.tg-v{white-space:nowrap}
+.tg-pip{display:inline-block;width:9px;height:9px;margin-right:5px;vertical-align:0;border:2px solid currentColor;border-radius:50%}
+.tg-hit{color:var(--ally)}
+.tg-hit .tg-pip{background:currentColor}
+.tg-near{color:var(--warn)}
+.tg-near .tg-pip{background:linear-gradient(90deg,currentColor 50%,transparent 50%)}
+.tg-miss{color:var(--enemy)}
+.tg-few small{font-style:italic}
+.tg-t .tg-r{font-variant-numeric:tabular-nums}
+.tg-d{margin-left:4px;font-size:10px;font-style:normal}
+.tg-key .tg-d{margin:0 5px 0 0}
+.tg-say{margin-top:12px;padding:2px 12px;border-left:3px solid var(--line);font-size:12.5px;line-height:1.5}
+.tg-say p{max-width:90ch;margin:8px 0}
+.tg-say span{color:var(--muted)}
+.bl-acts .btn[aria-pressed="true"]{background:var(--text);border-color:var(--text);color:var(--bg)}
+.tg-key{display:flex;flex-wrap:wrap;gap:4px 16px}
+.tg-scope{margin-top:12px}
+.tg-scope .seg{display:flex}
+.tg-scope .seg button{flex:1}
+.tg-row{display:grid;grid-template-columns:minmax(0,1fr) 12px 84px 14px 24px;align-items:center;gap:6px;padding:4px 0;border-bottom:1px solid var(--line-soft)}
+.tg-row label{min-width:0;font-size:12.5px}
+.tg-row label small{display:block;color:var(--muted);font-size:11.5px}
+.tg-row .ctl{width:100%;height:30px;padding:0 6px;text-align:right}
+.tg-sign,.tg-unit{color:var(--muted);font-size:12.5px;text-align:center}
 .fr-side .btn{margin-top:8px}
 /* too narrow for the three at their full width: narrower side panes, and under 900 px the inspector under the middle */
 @container fr (max-width:1179px){
@@ -1283,7 +1323,8 @@ th.pl-sh,td.pl-sh{width:26%;text-align:left}
 .fit .ho-days{height:48px;margin-top:0}
 .ho-trend .trend-said{margin-top:0}
 .ho-rates{display:flex;flex-wrap:wrap;gap:12px 22px}.ho-rates .rl-rate{flex:1 1 130px;min-width:0}.ho-rates .rl-v{font-size:26px}
-.ho-career .ho-q{margin-top:10px}
+.ho-career .ho-q{margin-top:10px}.ho-ses .ho-figs~.ho-q{margin-top:8px}
+.ho-rates .rl-sub:not(:empty){display:block}
 .ho-opened .recent{margin-top:0}
 .ho-welcome{max-width:72ch;padding-bottom:24px}
 @container main (max-width:899px){.ho{grid-template-columns:minmax(0,1fr)}}

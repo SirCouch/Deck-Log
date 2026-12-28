@@ -44,19 +44,20 @@ function inSkills(p) {
   return { pts, n: sk.length, hi, t1, warn, hover, tone: skillTone(pts, warn), known: costs.length === sk.length };
 }
 function inData(cur) {
-  if (cur.inD) return cur.inD;
+  if (cur.inD && cur.inD.ex === state.expected) return cur.inD;     // PR and MC with the averages of now, as the list has them (libMc)
   const a = cur.raw, m = a.meta, any = a.players.some(p => p.res), full = a.players.some(p => p.res && p.res.dx);
-  const rated = ratedBattle(m.gameType || m.mode), ended = m.ended != null || !!m.hasResults, won = m.result === 'win';
+  const rated = ratedBattle(m.gameType || m.mode), ended = m.ended != null || !!m.hasResults, won = m.result === 'win', lost = m.result === 'loss';
   const ctx = mcContext(a.players), div = divisionLetters(a.players), myDiv = (cur.P.get(m.me) || {}).div || 0;
   const heals = new Map(), used = new Map();
   for (const c of a.cons || []) { const u = used.get(c[1]) || {}; u[c[2]] = (u[c[2]] || 0) + 1; used.set(c[1], u); if (c[2] === 'regenCrew') heals.set(c[1], (heals.get(c[1]) || 0) + 1); }
   const rows = a.players.map(p => {
     const r = p.res, rel = inRel(m, p), sk = inSkills(p);
     const canHeal = (p.cn && 'regenCrew' in p.cn) || (p.build && (p.build.co || []).some(c => /RegenCrew/i.test(c))) || heals.has(p.e);
-    const pr = r && rated ? prParts(state.expected, p.ship, r.dmg, r.kills, won) : null;
-    const mc = full ? matchContribution(p, ctx, state.expected, { rated, ended, seen: m.seen, shipName: inShip }) : { none: '' };
+    const teamWon = m.winner != null ? m.winner === p.team : (rel === 'enemy' ? lost : won);
+    const pr = r && rated ? prParts(state.expected, p.ship, r.dmg, r.kills, teamWon) : null;      // PR is of the player's own damage, kills and result
+    const mi = full ? mcInputs(p, ctx, { rated, ended, seen: m.seen, shipName: inShip }) : { none: '' }, mc = mcFrom(mi, p.ship, state.expected);   // the list keeps mi (libExtra)
     const kills = r ? r.kills : (a.deaths || []).filter(d => d[2] === p.e).length;
-    return { p, rel, mate: rel === 'ally' && myDiv > 0 && p.div === myDiv, div: div.get(p.e) || '', sk, pr, mc, used: used.get(p.e) || {},
+    return { p, rel, mate: rel === 'ally' && myDiv > 0 && p.div === myDiv, div: div.get(p.e) || '', sk, pr, mc, mi, used: used.get(p.e) || {},
       v: { name: inName(p), ship: inShip(p), pr: pr ? pr.total : null, mc: mc.total != null ? mc.total : null, bxp: r && r.bxp != null ? r.bxp : null, rxp: r ? r.xp : null, kills,
         odmg: p.od != null ? p.od : null, dmg: r ? r.dmg : null, recv: r && r.rx ? detailSum(r.rx, true) : r && r.rd ? sum(Object.values(r.rd), x => x) : null, spot: r ? r.spot : null, pot: r ? r.pot : null,
         hits: r && r.hx ? relevantHits(r.hx, p.cls) : r ? r.hits : null, heals: canHeal ? heals.get(p.e) || 0 : null, dist: r && r.dist != null ? r.dist : null,
@@ -68,7 +69,7 @@ function inData(cur) {
     for (const k of Object.keys(IN_SHARE)) { t[k] = sum(list, x => x.v[k] || 0); t[k + 'Max'] = Math.max(0, ...list.map(x => x.v[k] || 0)); }
     teams[side] = t;
   }
-  return cur.inD = { rows, teams, any, full, rated, ended, won, by: new Map(rows.map(x => [x.p.e, x])), eco: economics(a.eco), tl: null };
+  return cur.inD = { rows, teams, any, full, rated, ended, won, by: new Map(rows.map(x => [x.p.e, x])), eco: economics(a.eco), tl: null, ex: state.expected };
 }
 const inTeam = (D, row) => D.teams[row.rel === 'enemy' ? 'enemy' : 'ally'];
 function inSorted(D, enemy) {
@@ -94,7 +95,7 @@ function inText(row, k) {
   if (k === 'life') return clockOf(v);
   return int(v);
 }
-const inChip = v => { if (v == null) return `<span class="chip none">-</span>`; const b = PR_BANDS[bandOf(v)]; return `<span class="chip" style="--c:${b.c};--ink:${b.ink}">${v.toFixed(0)}</span>`; };
+const inChip = (v, est, title) => { if (v == null) return `<span class="chip none">-</span>`; const b = PR_BANDS[bandOf(v)]; return `<span class="chip" style="--c:${b.c};--ink:${b.ink}"${title ? ` title="${esc(title)}"` : ''}>${est ? '~' : ''}${v.toFixed(0)}</span>`; };
 function inMixBar(r, received, scale) {
   const mix = damageMix(received ? r.rx : r.dx, received);
   return mix.length ? `<span class="mixbar" style="width:${Math.max(4, Math.round(scale * 100))}%">${mix.map(s => `<i style="width:${(s.share * 100).toFixed(1)}%;background:${s.c}"></i>`).join('')}</span>` : '';
@@ -284,7 +285,7 @@ function inView(cur) {
   };
   const main = `${inTop(cur, D)}<div class="in-scroll"><table class="rp-sb sb in-sb"><thead><tr>${cols.map(th).join('')}</tr></thead><tbody>${team(false)}${team(true)}</tbody></table></div>
     <p class="pl-note">Click a row for that player in the inspector; ↑ and ↓ move along the rows. Right-click a row for its actions, and a heading to choose the columns; drag a heading to move its column.
-      PR and MC use the WoWS Numbers averages; like the toolkit, PR counts the recording player’s result for everyone. Observed damage, heals and bursts hold only what the recorder’s client saw.</p>`;
+      PR and MC use the WoWS Numbers averages; PR rates each player on their own damage, kills and team result. Observed damage, heals and bursts hold only what the recorder’s client saw.</p>`;
   return Object.assign({ main }, inSidePane(cur, D));
 }
 

@@ -5,6 +5,18 @@ name: Update replay parser data
 # repackages them into replay/. Installed copies of the desktop app download new
 # replay/defs/*.zip files from this branch, so they can read replays from new
 # game versions without a new installer.
+#
+# Nothing is proposed unless the new bundle passes the tests: the test battles
+# in test/replays come out the same, a game version without one has not
+# changed anything the engine reads, and the parser data already published for
+# such a version has not changed at all (an app would read its battles again
+# with it, and nothing would show if two names had been swapped: add a replay
+# of that version with make_fixture.py, or look at the change and commit the
+# bundle by hand). Because pull requests opened with GITHUB_TOKEN do not
+# trigger pull_request workflows, the read-only build and ui jobs run the full
+# Test suite (unit, bundle, static checks, pictures and scripted walk) before
+# handing the tested bundle to propose, which fetches any existing branch lease
+# and opens or updates a pull request rather than pushing straight to main.
 
 on:
   schedule:
@@ -12,34 +24,131 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: update-replay-parser
   cancel-in-progress: true
 
 jobs:
-  update:
+  build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.check.outputs.changed }}
+      parser: ${{ steps.parser.outputs.at }}
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
       - name: Fetch the parser project
+        id: parser
         run: |
           git clone --depth 1 https://github.com/Monstrofil/replays_unpack.git /tmp/replays_unpack
-          git -C /tmp/replays_unpack log -1 --format='parser at %h, %cd' --date=short
+          echo "at=$(git -C /tmp/replays_unpack log -1 --format='%h of %cd' --date=short)" | tee -a "$GITHUB_OUTPUT"
 
       - name: Rebuild engine and game definitions
-        run: python3 tools/replay/build_bundle.py /tmp/replays_unpack replay
+        run: python tools/replay/build_bundle.py /tmp/replays_unpack replay
 
-      - name: Commit if changed
+      - name: Test the new bundle
+        run: |
+          npm test
+          python -m unittest discover -s test -p "test_*.py"
+          pip install --quiet -r requirements-dev.txt
+          ruff check tools/replay/decklog_replay.py tools/replay/build_bundle.py tools/replay/make_pi.py tools/replay/make_fixture.py tools/replay/fit_mc_estimate.py tools/replay/shims test
+          mypy tools/replay/decklog_replay.py tools/replay/build_bundle.py tools/replay/make_pi.py tools/replay/fit_mc_estimate.py
+
+      - name: Check for bundle changes
+        id: check
+        run: |
+          if git status --porcelain replay | grep -q .; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "No change."
+          fi
+
+      - name: Upload tested bundle
+        if: steps.check.outputs.changed == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: replay-bundle
+          path: replay/
+          retention-days: 1
+
+  ui:
+    needs: build
+    if: needs.build.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Download tested bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: replay-bundle
+          path: replay/
+
+      - name: Playwright
+        run: npm install --no-save playwright && npx playwright install --with-deps chromium
+
+      - name: Pictures
+        run: node tools/ui/shots.js
+
+      - name: Walk
+        run: node tools/ui/walk.js --out tools/ui/out/walk
+
+  propose:
+    needs: [build, ui]
+    if: needs.build.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download tested bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: replay-bundle
+          path: replay/
+
+      - name: Open or update pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PARSER: ${{ needs.build.outputs.parser }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin update-replay-parser:refs/remotes/origin/update-replay-parser || true
+          git checkout -B update-replay-parser
           git add replay
           if git diff --cached --quiet; then
             echo "No change."
-          else
-            git commit -m "Update replay parser data"
-            git push
+            exit 0
+          fi
+          git commit -m "Update replay parser data" -m "Monstrofil/replays_unpack $PARSER"
+          git push --force-with-lease origin update-replay-parser
+          if ! gh pr view update-replay-parser --json state --jq .state 2>/dev/null | grep -q OPEN; then
+            gh pr create \
+              --head update-replay-parser \
+              --title "Update replay parser data ($PARSER)" \
+              --body "Automated rebuild from Monstrofil/replays_unpack $PARSER. Unit, bundle contract, static quality (ruff + mypy), screenshot and UI walk checks passed in the read-only build and ui jobs."
           fi
